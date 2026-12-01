@@ -26,6 +26,7 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 | **Multiple inputs** | Text to model (default, no image needed), concept images, reference images/sketches, STL/GLB/OBJ, STEP, Blender bpy scripts |
 | **Model generation** | Cloud: Tencent Hunyuan 3D (`hunyuan`), Tripo AI (`tripo`); self-hosted: `generate_local`; local Blender: `blender_run` executes a bpy script to build a mesh |
 | **Assets and revisions** | Every asset keeps revisions, scripts, references and checks; four-view PNG and an interactive HTML viewer |
+| **Evidence and validation** | Optional specs record named dimensions, tolerances and sources, measured from the STL with pass/fail results; advisory one-view mask likeness with overlays, no vision model required |
 | **Drawings** | Third-angle four-view projection from STEP, exported as SVG / DXF with hidden lines |
 | **Printability** | Watertightness, overhangs and support estimates, thin walls, bed contact, 0–100 score, and 24-orientation ranking |
 | **Slicing** | Drives the OrcaSlicer CLI, with overrides for layer height, infill, walls, temperatures, flow, pressure advance, line width and fans |
@@ -39,11 +40,11 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/); macOS, Linux and Win
 ### Recommended: uvx
 
 ```bash
-uvx --python 3.11 --from print3d==0.1.1 print3d init
-uvx --python 3.11 --from print3d==0.1.1 print3d capabilities
+uvx --python 3.11 --from print3d==0.2.0 print3d init
+uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
 ```
 
-`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install print3d==0.1.1` and then set `command` to `print3d`.
+`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install print3d==0.2.0` and then set `command` to `print3d`.
 
 Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, etc.):
 
@@ -52,7 +53,7 @@ Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, e
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.1.1", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -81,7 +82,7 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the OS and dependencies. If uv is missing, install it the official way. If Python is too old, tell me; do not change the system Python.
-2. Run: uvx --python 3.11 --from print3d==0.1.1 print3d init.
+2. Run: uvx --python 3.11 --from print3d==0.2.0 print3d init.
 3. Run print3d capabilities (or uv run print3d capabilities for a source install) and report the CAD, render, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed. If missing, only report it; do not download large installers automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing it.
@@ -122,12 +123,17 @@ uv sync
 `command` must be discoverable by the Agent and must not contain `~`; on Windows use the absolute path to `.venv\Scripts\print3d.exe` and write backslashes as `\\` in JSON. A source install is for development only; regular users should use `uvx` above.
 
 
+## Versions and downloads
+
+Each release uses its own Git tag and GitHub Release; published versions are never overwritten or moved. The current source version is 0.2.0. The previous 0.1.1 release remains available from [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) with its wheel, sdist and `SHA256SUMS`. Pin the exact version when you need a fixed install.
+
 ## Supported
 
 - **Inputs**: text with dimensions, concept images, reference images and sketches, STL/GLB/OBJ, STEP files, Blender bpy scripts.
 - **Modelling and generation**: build123d parametric CAD; Tencent Hunyuan 3D and Tripo AI in the cloud; TripoSR, Hunyuan3D, ComfyUI and other self-hosted models that can write an STL; local Blender via `blender_run` executing a bpy script.
 - **Complex shapes**: organic sculpting, characters and complex surfaces can go through the Blender bpy (`blender_run`) or mesh (`mesh_fit`) path; these workflows are more involved than parametric modelling and depend on the Agent and the Blender script.
 - **Assets**: revisions, four-view previews, interactive HTML viewer, SVG/DXF drawings, STL/STEP/script export.
+- **Evidence and validation**: specs with named dimensions, tolerances and sources, plus STL measurement reports; `model_validate` returns per-dimension verdicts; `model_likeness` offers one-view IoU, overlays and pose diagnostics (advisory). Two-dimensional bboxes do not replace hole, wall or assembly measurements.
 - **Printability**: watertightness and open-edge checks, overhang and support estimates, thin-wall checks, bed contact, placement scoring and 24-orientation ranking.
 - **Slicing and printing**: OrcaSlicer; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
@@ -139,7 +145,7 @@ uv sync
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests, but have not been fully verified on that hardware,only tested on the Snapmaker U1.
-- **A stable release**: the project is Alpha. `0.1.1` is published on PyPI; use `uvx` as described above.
+- **A stable release**: the project is Alpha. The release number for this version is `0.2.0`; once published, use the pinned `uvx` command above.
 
 ## License
 

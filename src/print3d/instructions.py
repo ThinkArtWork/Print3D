@@ -31,6 +31,19 @@ Two modelling paths, both stored as versioned assets:
    `model_preview` to look at the result.  Repeat until the part is watertight
    and matches the request.
 
+For image-driven parts, record what "correct" means before claiming success:
+- `model_write` accepts a `spec` with a task profile and named dimensions
+  (`bbox_x`, `bbox_y`, `bbox_z`, `bbox_max`, `bbox_min`, `volume_cm3`), plus a
+  reference `mask` for one declared orthographic view.
+- `model_build` measures the built STL and returns a `validation` report when
+  the revision has a spec.  `model_validate` repeats or overrides that check;
+  only measured/user dimensions can block, listing/assumed values are advisory.
+- `model_likeness` compares one view with the mask (IoU + overlay).  It is
+  advisory, not 3D truth, and never blocks slicing automatically.
+
+If the spec cannot answer the question (holes, wall thickness, assembly fit),
+say so and use a coupon or physical check; do not infer those from a bbox.
+
 `model_show` returns a stored revision's script and provenance.  Built artifacts
 (model.stl, model.step) live in the workspace; previews are returned inline as
 PNG content.

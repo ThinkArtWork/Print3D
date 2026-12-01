@@ -10,8 +10,8 @@
 >
 > 文中命令统一写 `print3d`：
 >
-> - 已用 `uv tool install print3d==0.1.1` 安装：直接运行；
-> - 只想临时运行：用 `uvx --python 3.11 --from print3d==0.1.1 print3d ...`；
+> - 已用 `uv tool install print3d==0.2.0` 安装：直接运行；
+> - 只想临时运行：用 `uvx --python 3.11 --from print3d==0.2.0 print3d ...`；
 > - 从源码开发：在仓库根目录把 `print3d` 换成 `uv run print3d`。
 >
 > 只有源码安装需要在仓库根目录执行；PyPI 安装可以在任意目录运行。
@@ -63,7 +63,7 @@
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from print3d==0.1.1 print3d init。
+2. 运行 uvx --python 3.11 --from print3d==0.2.0 print3d init。
 3. 运行 print3d capabilities（源码安装用 uv run print3d capabilities），报告 CAD、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
@@ -77,14 +77,14 @@
 临时运行，不污染全局环境：
 
 ```bash
-uvx --python 3.11 --from print3d==0.1.1 print3d init
-uvx --python 3.11 --from print3d==0.1.1 print3d capabilities
+uvx --python 3.11 --from print3d==0.2.0 print3d init
+uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
 ```
 
 `uvx` 首次启动会下载 Python/CAD 依赖（约 250 MB），可能超过某些 Agent 的默认启动超时。需要经常使用时，改成持久安装：
 
 ```bash
-uv tool install print3d==0.1.1
+uv tool install print3d==0.2.0
 print3d init
 print3d capabilities
 ```
@@ -175,7 +175,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.1.1", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -187,7 +187,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install print3d==0.1.1` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
+- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install print3d==0.2.0` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
@@ -418,6 +418,8 @@ reference_import(path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp
   → model_build → model_preview        # 预览会把概念图和渲染图并排返回
 ```
 
+需要尺寸验收时，在同一 `model_write` 里加 `spec={...}` 和可选的 `mask="mask.png"`；`model_build` 会返回 `validation`，详见 [6.2 尺寸证据与轮廓比对](#62-尺寸证据与轮廓比对)。注意 spec 的 bbox 只能核对整体包络，孔位、槽宽、壁厚和装配间隙仍需卡尺/切片/实配。
+
 - `reference_import` 只从你给的路径读取，副本存进工作区 `references/`；`image_generate` 需要 OpenAI 兼容的 images API key。`model_write` 的 `reference` 必须是**工作区内**路径（`image_path` 就是），直接传外部绝对路径会被 `path_outside_workspace` 拒绝。
 - Print3D **不内置视觉模型**。看图的是宿主模型；它负责从图片里读比例、孔位和结构，Print3D 负责把图片存进版本、在预览时回传对比。
 - 图片看不到的背面、内部结构和精确尺寸，必须在 prompt 里补，或者改用工程图/STEP。
@@ -526,7 +528,84 @@ generate_local(provider="triposr", image="/path/ref.png", name="scan-fix",
 
 版本有 reference 时，预览会把概念图和渲染图并排返回，方便对比「要的」和「做出来的」。预览图丢失或想换尺寸时可以重跑；它不是交付物。
 
-### 6.2 交互式 viewer
+### 6.2 尺寸证据与轮廓比对
+
+v0.2.0 增加两层**可选**证据。它们不改变建模、切片和打印链路；不传 `spec` 时旧工作流完全不变。
+
+```text
+model_write(..., spec={...}, mask="mask.png")   # 随 revision 保存
+model_build(...)                                  # 自动返回 validation
+model_validate(asset_id)                          # 单独复算尺寸
+model_likeness(asset_id)                          # 单视图 IoU + overlay
+```
+
+#### 任务 profile
+
+`spec.profile` 决定什么算完成：
+
+| profile | 尺寸门禁 | 视觉证据 | 人工复核 |
+| --- | --- | --- | --- |
+| `concept` | 不启用 | 不启用 | 必须 |
+| `photo_replica_planar` | 至少一个命名尺寸 | 默认必需 | 必须 |
+| `organic_reference` | 不启用 | 默认必需 | 必须 |
+| `parametric_part` | 至少一个命名尺寸 | 不启用 | 不需要 |
+| `assembly` | 至少一个命名尺寸 | 不启用 | 必须 |
+
+#### spec 示例
+
+```json
+{
+  "schema_version": 1,
+  "profile": "photo_replica_planar",
+  "dimensions": [
+    {
+      "id": "overall_width",
+      "measure": "bbox_x",
+      "nominal_mm": 120.0,
+      "tolerance_mm": 0.5,
+      "source": "user",
+      "required": true,
+      "note": "卡尺测量，含两侧耳"
+    }
+  ],
+  "visual": {"view": "front", "mm_per_px": 0.25, "required": true}
+}
+```
+
+- `measure` 只支持 `bbox_x`、`bbox_y`、`bbox_z`、`bbox_max`、`bbox_min`、`volume_cm3`（别名 `width`/`depth`/`height`/`max_extent`/`min_extent`/`volume`）。
+- 这些是 STL 坐标系里的轴向包络，**不是**孔位、槽宽、壁厚或配合间隙。需要这些量时，用卡尺/切片/实配，不要用 bbox 猜。
+- `source=measured` 或 `user` 的 required 尺寸超差才 `blocking=true`；`listing`/`assumed` 只告警。
+- spec 可直接内联，也可用 `spec_path` 指向工作区 JSON；两者都随 revision 复制为 `spec.json` 并记录 sha256。
+
+#### 验证状态
+
+`model_validate` / `model_build.validation` 返回：
+
+- `pass`：所有 required 的 trusted 尺寸都在公差内（`complete` 仍可能因视觉证据/人工复核为 false）；
+- `warn`：只有非阻断尺寸超差（listing/assumed，或 `required=false`）；
+- `needs_evidence`：某个 required 尺寸无法测量；完全没传 spec 时 `model_validate` 也返回此状态；
+- `fail`：required 的 measured/user 尺寸超差，`blocking=true`。
+
+`complete=true` 只表示当前证据契约满足，`remaining_evidence` 列出还缺什么。`photo_replica_planar`、`organic_reference`、`assembly` 还要求人工复核，不能只凭数值宣称验收。mask 缺失不会改写 `validation.status`，但会保留在 `remaining_evidence` 中；`model_validate` 不替 `model_likeness` 记分。
+
+#### 轮廓比对
+
+`model_likeness` 比较一个明确视图的 mask：
+
+```text
+model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
+```
+
+- 白色/不透明为物体，黑色/透明为背景；孔洞要保留；
+- 没有 `mm_per_px` 时是 `shape_only`，只比形状，不量尺寸；
+- `iou` 是声明视图的原始值；`shape_iou` 只做诊断；`better_pose` 只是旋转/镜像提示，不会替换 IoU；
+- `severity` 是启发式分级，`advisory=true`、`blocking=false`，不会自动阻断切片；
+- 返回参考图与 overlay PNG。overlay 只写 `cache/likeness/`，不改资产；
+- Print3D **不自动分割照片**。mask 必须由你或宿主提供；没有比例尺/已知尺寸平面时，不要给绝对 `mm_per_px`。
+
+推荐顺序：`model_write(spec, mask) → model_build → model_validate → model_preview → model_likeness → 人工复核 → printability_check → slice_plan`。尺寸失败时先改脚本或证据，不要把 `build.ok` 当验收。
+
+### 6.3 交互式 viewer
 
 构建成功时（`model_build`、`blender_run`、`mesh_fit`、`generate_local` / `generate_cloud`）会自动生成：
 
@@ -543,7 +622,7 @@ assets/<asset_id>/<模型名>-viewer.html   # 同名硬链接，标签页显示�
 model_view(asset_id, revision="v001", confirm="VIEW <asset_id>")
 ```
 
-### 6.3 工程图
+### 6.4 工程图
 
 ```text
 model_drawing(asset_id, confirm="DRAWING <asset_id>")
@@ -552,7 +631,7 @@ model_drawing(asset_id, confirm="DRAWING <asset_id>")
 
 第三角四视图（front/top/right/iso），正交视图带虚线隐藏线，等轴测按惯例不画隐藏线，1:1 真实毫米，带视图标签。适合给供应商或同事看传统图纸；几何仍以 STEP 为准。
 
-### 6.4 导出
+### 6.5 导出
 
 ```text
 asset_export(asset_id, artifact="stl", confirm="EXPORT <asset_id>")

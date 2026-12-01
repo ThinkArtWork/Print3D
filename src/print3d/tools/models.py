@@ -19,6 +19,12 @@ from ..errors import (
     NotFound,
     Print3DError,
 )
+from ..evaluation import (
+    load_spec_file,
+    measure_model,
+    normalise_spec,
+    validation_report,
+)
 from ..images import sniff_image_mime
 from ..jobs import sha256_file
 from ..preview import DEFAULT_VIEWS, render_views
@@ -45,8 +51,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
             "the static safety checks; nothing is executed here. Use asset_id to "
             "append to an existing asset, or name to create one. Optional `reference` "
             "attaches a concept image (the image_path returned by image_generate) to "
-            "this revision so the model has a visual record of the request. WRITES "
-            "files: confirm must be exactly 'WRITE <name>' for a new asset or "
+            "this revision so the model has a visual record of the request. Optional "
+            "`spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
+            "named dimensions with the revision; `mask` stores a reference silhouette. "
+            "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
             "'WRITE <asset_id>' to append. Then call model_build."
         ),
     )
@@ -57,6 +65,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
         asset_id: str = "",
         prompt: str = "",
         reference: str = "",
+        spec: dict[str, Any] | None = None,
+        spec_path: str = "",
+        mask: str = "",
     ) -> dict[str, Any]:
         try:
             target = asset_id or name
@@ -87,6 +98,35 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     hint="See details.issues for line numbers, then call model_write again.",
                     details={"issues": checks["errors"]},
                 )
+
+            if spec is not None and spec_path:
+                raise InvalidArgument(
+                    "Pass either spec (inline JSON) or spec_path, not both",
+                    hint="Inline spec is easiest for MCP clients; spec_path is for a JSON file.",
+                )
+            stored_spec: dict[str, Any] | None = None
+            if spec is not None:
+                stored_spec = normalise_spec(spec)
+            elif spec_path:
+                stored_spec = load_spec_file(
+                    rt.workspace.safe_path(spec_path, must_exist=True)
+                )
+
+            mask_path: Path | None = None
+            if mask:
+                mask_path = rt.workspace.safe_path(mask, must_exist=True)
+                if mask_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+                    raise InvalidArgument(
+                        "mask must be a PNG, JPEG or WebP image",
+                        hint="White or opaque pixels mark the object; holes must stay black/transparent.",
+                        details={"path": mask},
+                    )
+                if sniff_image_mime(mask_path.read_bytes()[:32]) is None:
+                    raise InvalidArgument(
+                        "mask is not a valid image file",
+                        hint="Pass a real PNG/JPEG/WebP silhouette inside the workspace.",
+                        details={"path": mask},
+                    )
 
             reference_path: Path | None = None
             reference_meta: dict[str, Any] = {}
@@ -121,6 +161,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 checks=checks,
                 reference=reference_path,
                 reference_meta=reference_meta,
+                spec=stored_spec,
+                mask=mask_path,
             )
             rt.record_write(f"assets/{manifest['asset_id']}/{record['revision']}/model.py")
             return {
@@ -135,6 +177,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "sha256": record["sha256"],
                 "checks": checks,
                 "reference": record["reference"],
+                "spec": record.get("spec") or {},
+                "mask": record.get("mask") or {},
                 "hint": (
                     f"Call model_build with asset_id {manifest['asset_id']!r} and "
                     f"confirm 'BUILD {manifest['asset_id']}'."
@@ -232,6 +276,24 @@ def register(server: FastMCP, rt: Runtime) -> None:
             )
             rt.record_write(f"assets/{asset_id}/{target}/model.stl")
 
+            validation: dict[str, Any] | None = None
+            spec_path = assets.revision_dir(asset_id, target) / "spec.json"
+            if result.ok and spec_path.is_file():
+                try:
+                    validation = validation_report(
+                        load_spec_file(spec_path),
+                        measure_model(assets.revision_dir(asset_id, target) / "model.stl"),
+                        actual_source="model.stl",
+                    )
+                except (Print3DError, ValueError) as exc:
+                    validation = {
+                        "status": "needs_evidence",
+                        "blocking": False,
+                        "complete": False,
+                        "error": str(exc),
+                        "hint": "The stored spec could not be evaluated; fix it and call model_validate.",
+                    }
+
             viewer: dict[str, Any] = {}
             if result.ok:
                 viewer = _asset_viewer(rt, assets, assets.load(asset_id), selected=target)
@@ -250,6 +312,25 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "Build failed; read error/stderr_tail above, fix model.py and "
                     "call model_write, then model_build again."
                 )
+            elif validation and validation.get("status") == "fail":
+                hint = (
+                    "Build succeeded, but named dimensions failed validation. "
+                    "Read validation.dimensions, fix the script, then call model_write "
+                    "and model_build again; do not treat the build as accepted."
+                )
+            elif validation and validation.get("status") == "needs_evidence":
+                hint = (
+                    "Build succeeded; dimension evidence is still incomplete. "
+                    "Read validation.remaining_evidence and call model_validate."
+                )
+            elif validation and validation.get("remaining_evidence"):
+                remaining = ", ".join(validation["remaining_evidence"])
+                hint = (
+                    f"Build succeeded and the dimension gate is {validation.get('status')}. "
+                    f"Still required before acceptance: {remaining}. Read validation, "
+                    "then run model_likeness or record the human review; do not treat the "
+                    "build alone as accepted."
+                )
             stored_input = assets.stored_input(asset_id, target)
             return {
                 "ok": result.ok,
@@ -260,6 +341,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "duration_s": round(result.duration_s, 2),
                 "timed_out": result.timed_out,
                 "checks": result.checks,
+                "validation": validation,
                 "artifacts": sorted(record["artifacts"]),
                 **({"input": stored_input} if stored_input else {}),
                 "error": result.error,

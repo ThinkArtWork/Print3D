@@ -1,0 +1,306 @@
+"""MCP tools: dimension evidence and advisory silhouette likeness."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+
+from ..assets import AssetStore, validate_asset_id
+from ..errors import InvalidArgument, NotFound, Print3DError
+from ..evaluation import (
+    SPEC_FILE,
+    load_spec_file,
+    measure_model,
+    normalise_spec,
+    spec_sha256,
+    validation_report,
+)
+from ..images import sniff_image_mime
+from ..jobs import sha256_file
+from ..likeness import compare
+from ..runtime import Runtime, tool_error
+from ..workspace import atomic_write_bytes
+from .common import _image_result
+
+
+def _load_stored_spec(assets: AssetStore, asset_id: str, revision: str) -> dict[str, Any] | None:
+    path = assets.revision_dir(asset_id, revision) / SPEC_FILE
+    return load_spec_file(path) if path.is_file() else None
+
+
+def _resolve_spec(
+    rt: Runtime,
+    assets: AssetStore,
+    asset_id: str,
+    revision: str,
+    spec: dict[str, Any] | None,
+    spec_path: str,
+) -> tuple[dict[str, Any] | None, str]:
+    if spec is not None and spec_path:
+        raise InvalidArgument(
+            "Pass either spec (inline JSON) or spec_path, not both",
+            hint="Inline spec is easiest for MCP clients; spec_path is for a JSON file.",
+        )
+    if spec is not None:
+        return normalise_spec(spec), "inline"
+    if spec_path:
+        path = rt.workspace.safe_path(spec_path, must_exist=True)
+        return load_spec_file(path), "inline_path"
+    return _load_stored_spec(assets, asset_id, revision), "stored"
+
+
+def _manifest_revision(assets: AssetStore, asset_id: str, revision: str) -> tuple[dict, str, Path]:
+    manifest = assets.load(asset_id)
+    target = revision or assets.latest_revision(manifest)
+    if not target:
+        raise InvalidArgument(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
+    directory = assets.revision_dir(asset_id, target)
+    return manifest, target, directory
+
+
+def _stored_mask(directory: Path, manifest_record: dict[str, Any]) -> Path | None:
+    record = manifest_record.get("mask") or {}
+    name = str(record.get("file") or "")
+    if name and (directory / name).is_file():
+        return directory / name
+    candidates = sorted(directory.glob("mask.*"))
+    return candidates[0] if candidates else None
+
+
+def _reference_image(directory: Path) -> Path | None:
+    params_path = directory / "params.json"
+    name = ""
+    if params_path.is_file():
+        try:
+            params = json.loads(params_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            params = {}
+        name = str((params.get("reference") or {}).get("file") or "")
+    if name and (directory / name).is_file():
+        return directory / name
+    candidates = sorted(directory.glob("reference.*"))
+    return candidates[0] if candidates else None
+
+
+def register(server: FastMCP, rt: Runtime) -> None:
+    @server.tool(
+        name="model_validate",
+        description=(
+            "Read-only named-dimension validation for a built revision. The revision "
+            "may carry a spec (written by model_write) or receive one inline. Measures "
+            "the real STL, compares bbox_x/bbox_y/bbox_z/bbox_max/bbox_min/volume_cm3 "
+            "with declared nominal values and tolerances, and reports pass/fail/warn/"
+            "needs_evidence per dimension. Only measured/user sources can block; "
+            "listing/assumed values are advisory. This is not a hole, wall-thickness or "
+            "assembly-fit check, and it does not make a model printable by itself."
+        ),
+    )
+    def model_validate(
+        asset_id: str,
+        revision: str = "",
+        spec: dict[str, Any] | None = None,
+        spec_path: str = "",
+    ) -> dict[str, Any]:
+        try:
+            validate_asset_id(asset_id)
+            assets = AssetStore(rt.workspace)
+            manifest, target, directory = _manifest_revision(assets, asset_id, revision)
+            stl = directory / "model.stl"
+            if not stl.is_file():
+                raise NotFound(
+                    f"Revision {target} has no built model yet",
+                    hint=f"Call model_build with asset_id {asset_id!r} first.",
+                )
+            resolved, source = _resolve_spec(
+                rt, assets, asset_id, target, spec, spec_path
+            )
+            actual = measure_model(stl)
+            if resolved is None:
+                return {
+                    "ok": True,
+                    "writes_performed": False,
+                    "asset_id": asset_id,
+                    "revision": target,
+                    "profile": None,
+                    "status": "needs_evidence",
+                    "blocking": False,
+                    "complete": False,
+                    "summary": {
+                        "total": 0,
+                        "pass": 0,
+                        "fail": 0,
+                        "warn": 0,
+                        "needs_evidence": 0,
+                    },
+                    "dimensions": [],
+                    "visual_required": False,
+                    "remaining_evidence": ["spec"],
+                    "evidence": {
+                        "actual_source": "model.stl",
+                        "bbox_mm": actual["bbox_mm"],
+                        "volume_cm3": actual["volume_cm3"],
+                        "triangles": actual["triangles"],
+                    },
+                    "hint": (
+                        "No dimension contract on this revision. Pass spec inline, or "
+                        "attach one with model_write(..., spec={...}); measure_model() "
+                        "still returned the STL bbox above."
+                    ),
+                }
+            report = validation_report(resolved, actual, actual_source="model.stl")
+            record = next(
+                (
+                    item
+                    for item in manifest.get("revisions", [])
+                    if item.get("revision") == target
+                ),
+                {},
+            )
+            stored_spec = record.get("spec") or {}
+            return {
+                "ok": True,
+                "writes_performed": False,
+                "asset_id": asset_id,
+                "revision": target,
+                **report,
+                "spec": {
+                    "source": source,
+                    "sha256": spec_sha256(resolved),
+                    "stored_sha256": stored_spec.get("sha256"),
+                    "profile": resolved["profile"],
+                    "schema_version": resolved["schema_version"],
+                },
+            }
+        except Print3DError as exc:
+            return tool_error(exc)
+        except ValueError as exc:
+            return tool_error(InvalidArgument(f"Could not validate the model: {exc}"))
+
+    @server.tool(
+        name="model_likeness",
+        description=(
+            "Read-only advisory 2D silhouette comparison for one declared view. Uses a "
+            "reference mask (stored on the revision or passed as a workspace path), "
+            "renders the built STL in that orthographic view and returns IoU plus an "
+            "overlay PNG. With mm_per_px it preserves physical scale; without it the "
+            "result is explicitly shape-only. better_pose is a diagnostic (90° rotations "
+            "and mirror). Likeness is view-level evidence, not 3D truth, and never blocks "
+            "slicing automatically."
+        ),
+    )
+    def model_likeness(
+        asset_id: str,
+        mask: str = "",
+        revision: str = "",
+        view: str = "",
+        mm_per_px: float = 0.0,
+        image: str = "",
+    ) -> Any:
+        try:
+            validate_asset_id(asset_id)
+            assets = AssetStore(rt.workspace)
+            manifest, target, directory = _manifest_revision(assets, asset_id, revision)
+            stl = directory / "model.stl"
+            if not stl.is_file():
+                raise NotFound(
+                    f"Revision {target} has no built model yet",
+                    hint=f"Call model_build with asset_id {asset_id!r} first.",
+                )
+            record = next(
+                (
+                    item
+                    for item in manifest.get("revisions", [])
+                    if item.get("revision") == target
+                ),
+                {},
+            )
+            mask_path = (
+                rt.workspace.safe_path(mask, must_exist=True)
+                if mask
+                else _stored_mask(directory, record)
+            )
+            if mask_path is None:
+                raise NotFound(
+                    f"Revision {target} has no reference mask",
+                    hint=(
+                        "Pass mask=<workspace path>, or attach one with model_write(..., "
+                        "mask=...). White/opaque pixels mark the object."
+                    ),
+                )
+            if sniff_image_mime(mask_path.read_bytes()[:32]) is None:
+                raise InvalidArgument("mask is not a valid image file")
+
+            stored_spec: dict[str, Any] = {}
+            spec_path = directory / SPEC_FILE
+            if spec_path.is_file():
+                try:
+                    stored_spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    stored_spec = {}
+            visual = stored_spec.get("visual") or {}
+            chosen_view = view or str(visual.get("view") or "front")
+            selected_mm = float(mm_per_px) if mm_per_px else float(
+                visual.get("mm_per_px") or 0.0
+            )
+            if selected_mm < 0:
+                raise InvalidArgument("mm_per_px must be zero or greater")
+            result = compare(
+                stl,
+                mask_path,
+                view=chosen_view,
+                mm_per_px=selected_mm,
+            )
+            overlay = result.pop("overlay_png")
+            cache = rt.workspace.safe_path(
+                "cache/likeness/"
+                f"{asset_id}_{target}_{sha256_file(stl)[:8]}_"
+                f"{sha256_file(mask_path)[:8]}_{chosen_view}_"
+                f"{str(selected_mm).replace('.', 'p')}.png",
+                create_parents=True,
+            )
+            cached = cache.is_file()
+            if not cached:
+                atomic_write_bytes(cache, overlay, mode=0o644)
+
+            images: list[tuple[bytes, str, str | None]] = []
+            ref_path = (
+                rt.workspace.safe_path(image, must_exist=True)
+                if image
+                else _reference_image(directory)
+            )
+            if ref_path is not None and sniff_image_mime(ref_path.read_bytes()[:32]):
+                images.append(
+                    (
+                        ref_path.read_bytes(),
+                        sniff_image_mime(ref_path.read_bytes()[:32]) or "image/png",
+                        "Reference image (input):",
+                    )
+                )
+            images.append((overlay, "image/png", f"Likeness overlay, view {chosen_view}:"))
+
+            payload = {
+                "ok": True,
+                "writes_performed": False,
+                "asset_id": asset_id,
+                "revision": target,
+                "mask": rt.workspace.rel(mask_path),
+                "overlay_path": rt.workspace.rel(cache),
+                "cached": cached,
+                **result,
+                "hint": (
+                    "Use this as advisory evidence. Check the mask and view first; "
+                    "shape-only IoU is not a size check. A better_pose hint means the "
+                    "declared view or orientation may be wrong."
+                ),
+            }
+            return _image_result(payload, images)
+        except Print3DError as exc:
+            return tool_error(exc)
+        except ValueError as exc:
+            return tool_error(InvalidArgument(f"Could not compare likeness: {exc}"))
+
+
+__all__ = ["register"]

@@ -5,6 +5,8 @@ Layout (inside the workspace)::
     assets/<asset_id>/asset.json          # manifest, one per asset
     assets/<asset_id>/v001/model.py       # the CAD script
     assets/<asset_id>/v001/params.json    # prompt, model, checks, usage
+    assets/<asset_id>/v001/spec.json      # optional task/dimension contract
+    assets/<asset_id>/v001/mask.png       # optional reference silhouette
 
 Revisions are append-only: ``v001``, ``v002`` … so a prompt tweak never
 destroys the version that was printed.
@@ -342,6 +344,8 @@ class AssetStore:
         artifacts: dict[str, Path] | None = None,
         reference: Path | None = None,
         reference_meta: dict[str, Any] | None = None,
+        spec: dict[str, Any] | None = None,
+        mask: Path | None = None,
         kind: str = "build123d",
     ) -> dict[str, Any]:
         """Write the script, provenance and build artifacts; return the revision.
@@ -352,6 +356,8 @@ class AssetStore:
         loop and is written as ``agent_trace.json``.  ``reference`` is a concept
         image (``text -> image -> model`` path): it is copied next to the script
         as ``reference.<ext>`` and its provenance is kept in ``params.json``.
+        ``spec`` is normalised JSON copied to ``spec.json``; ``mask`` is an
+        optional reference silhouette copied into the revision.
         """
 
         manifest = self.load(asset_id)
@@ -390,6 +396,34 @@ class AssetStore:
                 "meta": reference_meta or {},
             }
 
+        spec_record: dict[str, Any] = {}
+        if spec is not None:
+            spec_path = directory / "spec.json"
+            atomic_write_text(
+                spec_path,
+                json.dumps(spec, indent=2, ensure_ascii=False) + "\n",
+                mode=0o644,
+            )
+            spec_record = {
+                "file": spec_path.name,
+                "sha256": sha256_file(spec_path),
+                "schema_version": spec.get("schema_version"),
+                "profile": spec.get("profile"),
+            }
+
+        mask_record: dict[str, Any] = {}
+        if mask is not None:
+            source_path = Path(mask)
+            if not source_path.is_file():
+                raise NotFound(
+                    f"Reference mask not found: {source_path}",
+                    hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
+                )
+            target = directory / f"mask{source_path.suffix.lower() or '.png'}"
+            shutil.copyfile(source_path, target)
+            target.chmod(0o644)
+            mask_record = {"file": target.name, "sha256": sha256_file(target)}
+
         if agent and agent.get("trace"):
             atomic_write_text(
                 directory / TRACE,
@@ -412,6 +446,8 @@ class AssetStore:
             "agent": {k: v for k, v in (agent or {}).items() if k != "trace"},
             "artifacts": stored,
             "reference": reference_record or {},
+            "spec": spec_record,
+            "mask": mask_record,
         }
         atomic_write_text(
             directory / PARAMS,
@@ -433,6 +469,8 @@ class AssetStore:
             "build": build or {},
             "artifacts": stored,
             "reference": reference_record or {},
+            "spec": spec_record,
+            "mask": mask_record,
         }
         manifest.setdefault("revisions", []).append(record)
         manifest["updated_at"] = record["created_at"]

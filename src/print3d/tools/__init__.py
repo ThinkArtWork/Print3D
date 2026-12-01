@@ -13,6 +13,7 @@ from .models import register as register_models
 from .printers import register as register_printers
 from .slicing import register as register_slicing
 from .system import register as register_system
+from .validation import register as register_validation
 
 REGISTRARS = (
     register_system,
@@ -20,6 +21,7 @@ REGISTRARS = (
     register_models,
     register_generating,
     register_analysis,
+    register_validation,
     register_slicing,
     register_printers,
     register_catalog,

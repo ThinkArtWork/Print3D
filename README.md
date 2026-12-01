@@ -28,6 +28,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 | **多种输入** | 文字直接建模（默认，不需要图片）、概念图、参考图/草图、STL/GLB/OBJ、STEP、Blender bpy 脚本 |
 | **模型生成** | 云端：腾讯混元 3D（`hunyuan`）、Tripo AI（`tripo`）；本地部署：`generate_local`；本机 Blender：`blender_run` 执行 bpy 脚本生成 mesh |
 | **资产与版本** | 每个资产保留多个 revision、脚本、参考图和检查结果；四视图 PNG 和可旋转的 HTML 查看器 |
+| **证据与验证** | 可选 spec 记录命名尺寸、公差和来源，从 STL 实测并给出 pass/fail；单视图 mask 轮廓比对（advisory）与 overlay，不依赖视觉模型 |
 | **工程图** | 从 STEP 投影第三角四视图，导出 SVG / DXF，带隐藏线 |
 | **可打印性** | 水密性、悬垂、支撑体积、薄壁、热床接触、0–100 评分，以及 24 向摆放排序 |
 | **切片** | 调用 OrcaSlicer CLI，可覆盖层高、填充、墙数、温度、流量、压力提前、线宽、风扇 |
@@ -41,11 +42,11 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 ### 推荐：uvx
 
 ```bash
-uvx --python 3.11 --from print3d==0.1.1 print3d init
-uvx --python 3.11 --from print3d==0.1.1 print3d capabilities
+uvx --python 3.11 --from print3d==0.2.0 print3d init
+uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
 ```
 
-`uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install print3d==0.1.1` 预热，然后把 `command` 改成 `print3d`。
+`uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install print3d==0.2.0` 预热，然后把 `command` 改成 `print3d`。
 
 把 Print3D 加到 Agent（DSH、Claude Desktop、Codex、WorkBuddy、Trae 等）：
 
@@ -54,7 +55,7 @@ uvx --python 3.11 --from print3d==0.1.1 print3d capabilities
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.1.1", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -83,7 +84,7 @@ export OPENAI_API_KEY=...         # 概念图 / images provider
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from print3d==0.1.1 print3d init。
+2. 运行 uvx --python 3.11 --from print3d==0.2.0 print3d init。
 3. 运行 print3d capabilities（源码安装用 uv run print3d capabilities），报告 CAD、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
@@ -124,12 +125,17 @@ uv sync
 `command` 必须能被 Agent 找到，且不能含 `~`；Windows 换成 `.venv\Scripts\print3d.exe` 的绝对路径，JSON 里的反斜杠要写成 `\\`。源码安装仅用于开发，普通用户优先用上面的 `uvx`。
 
 
+## 版本与历史下载
+
+每次发布使用独立的 Git tag 和 GitHub Release，已发布版本不覆盖、不移动。当前源码版本是 0.2.0；之前的 0.1.1 仍可在 [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) 下载 wheel、sdist 和 `SHA256SUMS`。需要固定版本时，请使用精确版本号安装。
+
 ## 支持什么
 
 - **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
 - **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_run` 执行 bpy 脚本生成 mesh。
 - **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_run`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
 - **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
+- **证据与验证**：spec 命名尺寸/公差/来源与 STL 实测报告；`model_validate` 逐项判定；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
 - **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
 - **切片与打印**：OrcaSlicer；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
@@ -144,7 +150,7 @@ uv sync
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
 - **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证,目前完成的验证的硬件:Snapmaker U1。
-- **正式发行版**：项目仍是 Alpha；`0.1.1` 已发布到 PyPI，可直接用上面的 `uvx` 安装。
+- **正式发行版**：项目仍是 Alpha；本版本的发行号为 `0.2.0`，发布后可用上面的 `uvx` 固定版本安装。
 
 ## License
 
