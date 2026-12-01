@@ -33,6 +33,19 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 | **Printing** | Moonraker/Klipper, OctoPrint, Bambu LAN, PrusaLink and generic HTTP; multiple toolheads and material slots |
 | **Safety** | Workspace path sandbox, static script checks plus subprocess limits, exact confirmation strings, redacted secrets |
 
+## What's new in 0.2.0
+
+Released 2026-12-01. 0.2.0 focuses on “image/reference → verifiable dimensions” without replacing the existing CAD, STEP, slicing or printer paths. Existing calls and assets need no migration.
+
+- **Versioned evidence:** `model_write` accepts a `spec` (or `spec_path`) and an optional `mask`; the normalized `spec.json` and mask are stored with the revision and recorded with SHA-256.
+- **Measured dimensions:** `model_validate` measures the bounding box, axis dimensions and volume from the built STL, then reports each named dimension, tolerance and source as `pass`, `warn`, `needs_evidence` or `fail`; PARAMS reported by the script are not treated as measurements.
+- **Build feedback:** when a spec exists, `model_build` includes the validation result and states which evidence is still missing; a successful build is not automatically an accepted model.
+- **Silhouette likeness:** `model_likeness` compares one orthographic view with a mask, reporting IoU, physical scale, clipping hints, a mirror/90° pose diagnostic and an overlay; it is always advisory and never blocks the existing slice or print path.
+- **Task profiles:** the spec profile distinguishes concept shapes, planar photo replicas, organic references, parametric parts and assemblies; reports separate dimension verdicts from `complete` / `remaining_evidence`.
+- **Docs and verification:** the manuals now cover the spec schema, measurement semantics and likeness limits; the release passed the local full test suite, a real build123d end-to-end run and Windows 11 x64 acceptance.
+
+Boundary: automated measurement currently covers the bounding box, axis dimensions and volume only, not hole positions, wall thickness, internal features or assembly fits. Photo scale and masks are still user-supplied, and IoU is two-dimensional view evidence, not 3D truth. See the [v0.2.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) for the full notes.
+
 ## Install
 
 You need Python 3.11+ and [uv](https://docs.astral.sh/uv/); macOS, Linux and Windows 10/11 x64 are supported. Installing from [PyPI](https://pypi.org/project/Print3D/) is recommended and does not require cloning the repository.
@@ -125,7 +138,7 @@ uv sync
 
 ## Versions and downloads
 
-Each release uses its own Git tag and GitHub Release; published versions are never overwritten or moved. The current source version is 0.2.0. The previous 0.1.1 release remains available from [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) with its wheel, sdist and `SHA256SUMS`. Pin the exact version when you need a fixed install.
+Each release uses its own Git tag and GitHub Release; published versions are never overwritten or moved. The latest 0.2.0 notes and its wheel, sdist and npm tarball are on the [v0.2.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0); PyPI, the npm DSH bundle `print3d-mcp@0.2.0` and the MCP Registry entry are all at 0.2.0. The current source version is 0.2.0. The previous 0.1.1 release remains available from [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) with its wheel, sdist and `SHA256SUMS`. Pin the exact version when you need a fixed install.
 
 ## Supported
 
@@ -144,9 +157,13 @@ Each release uses its own Git tag and GitHub Release; published versions are nev
 - **A hosted multi-tenant modelling platform**: this is a single-user, self-hosted service; do not expose HTTP mode to the public internet.
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
-- **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests, but have not been fully verified on that hardware,only tested on the Snapmaker U1.
-- **A stable release**: the project is Alpha. The release number for this version is `0.2.0`; once published, use the pinned `uvx` command above.
+- **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests but have not been fully verified on that hardware; the Snapmaker U1 is the only hardware-verified target.
+- **A stable release**: the project is Alpha. The release number for this version is `0.2.0`; it is published, and the pinned `uvx` command above installs it.
+
+## Acknowledgements
+
+The dimension evidence, silhouette comparison and evidence-aware acceptance design in 0.2.0 were developed with reference to [mfranzon/print3d](https://github.com/mfranzon/print3d) (MIT), at revision [`3926182`](https://github.com/mfranzon/print3d/tree/392618250977311771607bb3dd854aa89cdae1bf). Thanks to the original author for open-sourcing these mechanisms; the relevant copyright and full license text are preserved in [NOTICE](NOTICE).
 
 ## License
 
-MIT © 2026 ThinkArtWork
+MIT © 2026 ThinkArtWork. See [NOTICE](NOTICE) for third-party reference and license notices.

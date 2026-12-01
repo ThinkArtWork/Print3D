@@ -11,6 +11,11 @@ one orthogonal render of the built STL with a user-supplied reference mask:
 
 The thresholds are starting points, not calibrated acceptance limits.  The
 result is advisory and is never wired into slicing or printing automatically.
+
+The silhouette evidence model and selected diagnostics were developed with
+reference to mfranzon/print3d (MIT), revision
+392618250977311771607bb3dd854aa89cdae1bf.  See the repository NOTICE for the
+upstream copyright and license.
 """
 
 from __future__ import annotations

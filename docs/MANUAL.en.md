@@ -4,9 +4,10 @@
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
-> - To get the project overview first: see "Quick start" and "Tools" in the [README](../README.en.md).
+> - To get the project overview first: see "What's new in 0.2.0" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
+> - Version 0.2.0 adds spec-based dimension evidence, `model_validate` and advisory `model_likeness`; see §6.2 and "What's new in 0.2.0" in the [README](../README.en.md).
 >
 > Commands below are written as `print3d`:
 >
@@ -531,6 +532,8 @@ When a revision has a reference, the preview returns the concept image and the r
 ### 6.2 Dimension evidence and silhouette likeness
 
 v0.2.0 adds two **optional** evidence layers. They do not change modelling, slicing or printing; without `spec` the old workflow is unchanged.
+
+The release adds revision-stored `spec.json` / mask files with SHA-256 records, STL-based dimension and volume measurement through `model_validate`, automatic validation during builds, one-view `model_likeness` with overlays, and profile-specific completion criteria. See [“What's new in 0.2.0” in the README](../README.en.md#whats-new-in-020) for the full change list; the operating details follow.
 
 ```text
 model_write(..., spec={...}, mask="mask.png")   # stored with the revision
@@ -1164,5 +1167,6 @@ If a key has ever been in a shared environment or a log, **rotate** it in the pr
 
 ## 16. More documentation
 
-- [README](../README.en.md) — project overview, features, quick start
+- [README](../README.en.md) — project overview, features, 0.2.0 updates and acknowledgements
+- [NOTICE](../NOTICE) — reference-project attribution, copyright and full MIT license text
 - [Manual (中文)](MANUAL.md) — the Chinese version of this manual
