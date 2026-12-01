@@ -1,0 +1,513 @@
+"""Task profiles, revision specs and named dimension checks.
+
+The image-to-model loop already has *eyes* (``model_preview``) and
+printability checks, but no machine-readable contract for the two questions
+that decide whether a model is usable:
+
+* which dimensions matter, how large they are and how much error is allowed;
+* whether a check is blocking, advisory, or merely missing evidence.
+
+This module deliberately stays small.  A spec is normalised JSON stored next to
+``model.py``; ``model_validate`` measures the built STL and compares it with the
+declared dimensions.  Only axis-aligned bbox extents and volume are supported
+in v1.  Holes, wall thickness and assembly clearances need dedicated probes and
+must not be inferred from a bbox.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .errors import InvalidArgument
+from .preview import load_stl
+
+SPEC_SCHEMA_VERSION = 1
+SPEC_FILE = "spec.json"
+MASK_FILE = "mask.png"
+
+PROFILE_INFO: dict[str, dict[str, Any]] = {
+    "concept": {
+        "label": "Concept shape",
+        "dimensions": False,
+        "visual": False,
+        "human_review": True,
+        "hint": "Concept tasks are judged by a human or the host model; no size gate is applied.",
+    },
+    "photo_replica_planar": {
+        "label": "Photo replica (planar, measured)",
+        "dimensions": True,
+        "visual": True,
+        "human_review": True,
+        "hint": "Needs a known scale, a confirmed view and a reference mask for visual evidence.",
+    },
+    "organic_reference": {
+        "label": "Organic / sculpted reference",
+        "dimensions": False,
+        "visual": True,
+        "human_review": True,
+        "hint": "Use multi-view likeness as diagnostic evidence; final acceptance is human.",
+    },
+    "parametric_part": {
+        "label": "Parametric engineering part",
+        "dimensions": True,
+        "visual": False,
+        "human_review": False,
+        "hint": "Named dimensions are the gate; also review watertightness and printability.",
+    },
+    "assembly": {
+        "label": "Assembly / mating parts",
+        "dimensions": True,
+        "visual": False,
+        "human_review": True,
+        "hint": (
+            "Bbox checks do not prove a fit. Pair this with a coupon or physical "
+            "assembly check; dedicated fit probes are deferred."
+        ),
+    },
+}
+
+MEASUREMENTS = {
+    "bbox_x": "axis-aligned X extent, mm",
+    "bbox_y": "axis-aligned Y extent, mm",
+    "bbox_z": "axis-aligned Z extent, mm",
+    "bbox_max": "largest axis-aligned extent, mm",
+    "bbox_min": "smallest axis-aligned extent, mm",
+    "volume_cm3": "enclosed mesh volume, cm^3",
+}
+MEASUREMENT_ALIASES = {
+    "width": "bbox_x",
+    "depth": "bbox_y",
+    "height": "bbox_z",
+    "max_extent": "bbox_max",
+    "min_extent": "bbox_min",
+    "volume": "volume_cm3",
+}
+EVIDENCE_SOURCES = {"measured", "user", "listing", "assumed"}
+TRUSTED_SOURCES = {"measured", "user"}
+DIMENSION_ID_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$")
+VISUAL_VIEWS = {"iso", "front", "top", "bottom", "right", "left", "back"}
+
+
+def _number(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise InvalidArgument(f"{name} must be a number", details={"value": value})
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise InvalidArgument(f"{name} must be a number", details={"value": value}) from exc
+    if not math.isfinite(number):
+        raise InvalidArgument(f"{name} must be finite", details={"value": value})
+    return number
+
+
+def normalise_spec(raw: Any) -> dict[str, Any]:
+    """Validate and normalise a spec; return a JSON-safe dict with defaults."""
+
+    if not isinstance(raw, dict):
+        raise InvalidArgument(
+            "spec must be a JSON object",
+            hint="Pass a dict with profile and dimensions, or use spec_path.",
+        )
+    allowed = {"schema_version", "profile", "dimensions", "visual", "notes"}
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise InvalidArgument(
+            f"Unknown spec field(s): {', '.join(unknown)}",
+            hint=f"Allowed top-level fields: {', '.join(sorted(allowed))}.",
+        )
+
+    schema_version = raw.get("schema_version", SPEC_SCHEMA_VERSION)
+    if schema_version != SPEC_SCHEMA_VERSION:
+        raise InvalidArgument(
+            f"Unsupported spec schema_version: {schema_version!r}",
+            hint=f"This Print3D build understands schema_version {SPEC_SCHEMA_VERSION}.",
+        )
+
+    profile = raw.get("profile")
+    if profile not in PROFILE_INFO:
+        raise InvalidArgument(
+            f"Unknown task profile: {profile!r}",
+            hint=f"Use one of: {', '.join(sorted(PROFILE_INFO))}.",
+        )
+
+    dimensions_raw = raw.get("dimensions", [])
+    if not isinstance(dimensions_raw, list):
+        raise InvalidArgument("spec.dimensions must be a list")
+    dimensions: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(dimensions_raw):
+        label = f"spec.dimensions[{index}]"
+        if not isinstance(item, dict):
+            raise InvalidArgument(f"{label} must be an object")
+        dimension_allowed = {
+            "id",
+            "measure",
+            "kind",
+            "nominal_mm",
+            "nominal",
+            "tolerance_mm",
+            "tolerance",
+            "source",
+            "required",
+            "note",
+        }
+        dimension_unknown = sorted(set(item) - dimension_allowed)
+        if dimension_unknown:
+            raise InvalidArgument(
+                f"{label} has unknown field(s): {', '.join(dimension_unknown)}",
+                hint=(
+                    "Allowed dimension fields: id, measure, nominal_mm, "
+                    "tolerance_mm, source, required, note."
+                ),
+            )
+        dimension_id = item.get("id")
+        if not isinstance(dimension_id, str) or not DIMENSION_ID_RE.fullmatch(dimension_id):
+            raise InvalidArgument(
+                f"{label}.id is invalid",
+                hint="Use a short identifier such as width or hole_pitch.",
+                details={"id": dimension_id},
+            )
+        if dimension_id in seen:
+            raise InvalidArgument(f"Duplicate dimension id: {dimension_id}")
+        seen.add(dimension_id)
+
+        measure = item.get("measure", item.get("kind"))
+        if not isinstance(measure, str) or not measure:
+            raise InvalidArgument(
+                f"{label}.measure is required",
+                hint=f"Supported measures: {', '.join(MEASUREMENTS)}.",
+            )
+        measure = MEASUREMENT_ALIASES.get(measure.lower(), measure.lower())
+        if measure not in MEASUREMENTS:
+            raise InvalidArgument(
+                f"Unsupported measure: {measure!r}",
+                hint=(
+                    f"Supported measures: {', '.join(MEASUREMENTS)}. "
+                    "Holes and wall thickness need a dedicated probe and are not bbox checks."
+                ),
+            )
+
+        nominal = _number(item.get("nominal_mm", item.get("nominal")), f"{label}.nominal_mm")
+        if nominal <= 0:
+            raise InvalidArgument(f"{label}.nominal_mm must be greater than zero")
+        tolerance = _number(
+            item.get("tolerance_mm", item.get("tolerance")), f"{label}.tolerance_mm"
+        )
+        if tolerance <= 0:
+            raise InvalidArgument(f"{label}.tolerance_mm must be greater than zero")
+
+        source = item.get("source", "assumed")
+        if source not in EVIDENCE_SOURCES:
+            raise InvalidArgument(
+                f"{label}.source is invalid: {source!r}",
+                hint=f"Use one of: {', '.join(sorted(EVIDENCE_SOURCES))}.",
+            )
+        required = item.get("required", True)
+        if not isinstance(required, bool):
+            raise InvalidArgument(f"{label}.required must be true or false")
+        note = item.get("note", "")
+        if not isinstance(note, str):
+            raise InvalidArgument(f"{label}.note must be a string")
+
+        dimensions.append(
+            {
+                "id": dimension_id,
+                "measure": measure,
+                "nominal_mm": nominal,
+                "tolerance_mm": tolerance,
+                "source": source,
+                "required": required,
+                "note": note,
+            }
+        )
+
+    visual_raw = raw.get("visual")
+    visual: dict[str, Any] = {}
+    if visual_raw is not None:
+        if not isinstance(visual_raw, dict):
+            raise InvalidArgument("spec.visual must be an object")
+        visual_allowed = {"view", "mm_per_px", "required", "mask_file"}
+        visual_unknown = sorted(set(visual_raw) - visual_allowed)
+        if visual_unknown:
+            raise InvalidArgument(
+                f"spec.visual has unknown field(s): {', '.join(visual_unknown)}",
+                hint="Allowed visual fields: view, mm_per_px, required, mask_file.",
+            )
+        view = visual_raw.get("view", "front")
+        if view not in VISUAL_VIEWS:
+            raise InvalidArgument(
+                f"Unknown visual view: {view!r}",
+                hint=f"Use one of: {', '.join(sorted(VISUAL_VIEWS))}.",
+            )
+        mm_per_px = visual_raw.get("mm_per_px", 0.0)
+        mm_per_px = _number(mm_per_px, "spec.visual.mm_per_px")
+        if mm_per_px < 0:
+            raise InvalidArgument("spec.visual.mm_per_px must be zero or greater")
+        required = visual_raw.get("required")
+        if required is None:
+            required = bool(PROFILE_INFO[profile]["visual"])
+        if not isinstance(required, bool):
+            raise InvalidArgument("spec.visual.required must be true or false")
+        mask_file = visual_raw.get("mask_file", "")
+        if not isinstance(mask_file, str):
+            raise InvalidArgument("spec.visual.mask_file must be a string")
+        visual = {
+            "view": view,
+            "mm_per_px": mm_per_px,
+            "required": required,
+            "mask_file": mask_file,
+        }
+    else:
+        visual = {
+            "view": "front",
+            "mm_per_px": 0.0,
+            "required": bool(PROFILE_INFO[profile]["visual"]),
+            "mask_file": "",
+        }
+
+    notes = raw.get("notes", "")
+    if not isinstance(notes, str):
+        raise InvalidArgument("spec.notes must be a string")
+
+    if PROFILE_INFO[profile]["dimensions"] and not dimensions:
+        raise InvalidArgument(
+            f"Profile {profile!r} requires at least one named dimension",
+            hint="Add a bbox_x/bbox_y/bbox_z/volume_cm3 dimension, or use the concept profile.",
+        )
+
+    return {
+        "schema_version": SPEC_SCHEMA_VERSION,
+        "profile": profile,
+        "dimensions": dimensions,
+        "visual": visual,
+        "notes": notes,
+    }
+
+
+def spec_sha256(spec: dict[str, Any]) -> str:
+    payload = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_spec_file(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InvalidArgument(
+            f"Cannot read spec JSON: {path.name}",
+            hint="The file must contain one JSON object.",
+        ) from exc
+    return normalise_spec(raw)
+
+
+def measure_model(path: str | Path) -> dict[str, Any]:
+    """Measure the built STL.  This is artifact truth, not script PARAMS truth."""
+
+    triangles = load_stl(path)
+    vertices = triangles.reshape(-1, 3)
+    low = vertices.min(axis=0)
+    high = vertices.max(axis=0)
+    extent = high - low
+    volume_cm3: float | None = None
+    try:
+        signed = float(
+            (triangles[:, 0] * np.cross(triangles[:, 1], triangles[:, 2])).sum() / 6.0
+        )
+        if abs(signed) > 1e-9:
+            volume_cm3 = abs(signed) / 1000.0
+    except (TypeError, ValueError):
+        volume_cm3 = None
+    return {
+        "bbox_mm": [round(float(value), 3) + 0.0 for value in extent],
+        "bbox_min_mm": [round(float(value), 3) + 0.0 for value in low],
+        "bbox_max_mm": [round(float(value), 3) + 0.0 for value in high],
+        "volume_cm3": (
+            round(float(volume_cm3), 3) + 0.0 if volume_cm3 is not None else None
+        ),
+        "triangles": int(len(triangles)),
+    }
+
+
+def _actual_for(measure: str, actual: dict[str, Any]) -> float | None:
+    bbox = actual.get("bbox_mm") or []
+    if measure == "bbox_x" and len(bbox) == 3:
+        return float(bbox[0])
+    if measure == "bbox_y" and len(bbox) == 3:
+        return float(bbox[1])
+    if measure == "bbox_z" and len(bbox) == 3:
+        return float(bbox[2])
+    if measure == "bbox_max" and len(bbox) == 3:
+        return max(float(item) for item in bbox)
+    if measure == "bbox_min" and len(bbox) == 3:
+        return min(float(item) for item in bbox)
+    if measure == "volume_cm3":
+        value = actual.get("volume_cm3")
+        return float(value) if value is not None else None
+    return None
+
+
+def dimension_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
+    """Compare named dimensions with artifact measurements.
+
+    Trusted sources (``measured`` and ``user``) block when they miss tolerance.
+    ``listing`` and ``assumed`` values are advisory only: a catalogue value can
+    be wrong, and an assumption is not evidence.
+    """
+
+    rows: list[dict[str, Any]] = []
+    for dimension in spec["dimensions"]:
+        measured = _actual_for(dimension["measure"], actual)
+        nominal = float(dimension["nominal_mm"])
+        tolerance = float(dimension["tolerance_mm"])
+        source = dimension["source"]
+        if measured is None:
+            status = "needs_evidence"
+            error = None
+            relative_pct = None
+        else:
+            error = measured - nominal
+            relative_pct = (error / nominal * 100.0) if nominal else None
+            within = abs(error) <= tolerance + 1e-9
+            if within:
+                status = "pass"
+            elif source in TRUSTED_SOURCES:
+                status = "fail"
+            else:
+                status = "warn"
+        blocking = status == "fail" and dimension["required"]
+        rows.append(
+            {
+                "id": dimension["id"],
+                "measure": dimension["measure"],
+                "nominal_mm": nominal,
+                "tolerance_mm": tolerance,
+                "actual": round(measured, 3) + 0.0 if measured is not None else None,
+                "error_mm": round(error, 3) + 0.0 if error is not None else None,
+                "relative_error_pct": (
+                    round(relative_pct, 2) + 0.0 if relative_pct is not None else None
+                ),
+                "source": source,
+                "trusted": source in TRUSTED_SOURCES,
+                "required": dimension["required"],
+                "status": status,
+                "blocking": blocking,
+                "note": dimension["note"],
+            }
+        )
+
+    counts = {
+        "total": len(rows),
+        "pass": sum(row["status"] == "pass" for row in rows),
+        "fail": sum(row["status"] == "fail" for row in rows),
+        "warn": sum(row["status"] == "warn" for row in rows),
+        "needs_evidence": sum(row["status"] == "needs_evidence" for row in rows),
+    }
+    blocking = any(row["blocking"] for row in rows)
+    required_missing = any(
+        row["status"] == "needs_evidence" and row["required"] for row in rows
+    )
+    if blocking:
+        status = "fail"
+    elif required_missing:
+        status = "needs_evidence"
+    elif counts["warn"] or counts["fail"]:
+        status = "warn"
+    else:
+        status = "pass"
+    return {
+        "status": status,
+        "blocking": blocking,
+        "counts": counts,
+        "dimensions": rows,
+    }
+
+
+def validation_report(
+    spec: dict[str, Any], actual: dict[str, Any], *, actual_source: str
+) -> dict[str, Any]:
+    """Full dimension evidence package; visual evidence is reported separately."""
+
+    info = PROFILE_INFO[spec["profile"]]
+    if spec["dimensions"]:
+        dimensions = dimension_report(spec, actual)
+    else:
+        dimensions = {
+            "status": "not_applicable",
+            "blocking": False,
+            "counts": {"total": 0, "pass": 0, "fail": 0, "warn": 0, "needs_evidence": 0},
+            "dimensions": [],
+        }
+    visual_required = bool(spec["visual"].get("required"))
+    remaining: list[str] = []
+    if visual_required:
+        remaining.append("model_likeness")
+    if info["human_review"]:
+        remaining.append("human_review")
+    complete = dimensions["status"] in {"pass", "not_applicable"} and not remaining
+    return {
+        "profile": spec["profile"],
+        "profile_label": info["label"],
+        "status": dimensions["status"],
+        "blocking": dimensions["blocking"],
+        "complete": complete,
+        "dimensions_passed": dimensions["status"] == "pass",
+        "summary": dimensions["counts"],
+        "dimensions": dimensions["dimensions"],
+        "visual_required": visual_required,
+        "remaining_evidence": remaining,
+        "evidence": {
+            "actual_source": actual_source,
+            "bbox_mm": actual.get("bbox_mm"),
+            "volume_cm3": actual.get("volume_cm3"),
+            "triangles": actual.get("triangles"),
+        },
+        "hint": _validation_hint(spec, dimensions["status"], remaining),
+    }
+
+
+def _validation_hint(spec: dict[str, Any], status: str, remaining: list[str]) -> str:
+    info = PROFILE_INFO[spec["profile"]]
+    if status == "fail":
+        return (
+            "At least one trusted dimension is outside tolerance. Fix the model or "
+            "correct an unsupported nominal value; do not widen the tolerance without evidence."
+        )
+    if status == "needs_evidence":
+        return (
+            "The model is built, but some required dimensions or measurements are missing. "
+            "Use a supported bbox/volume measure or record the missing evidence explicitly."
+        )
+    if status == "warn":
+        return (
+            "Only advisory dimensions missed tolerance. Treat this as a warning, not proof "
+            "of accuracy; list/x/y values need independent measurement."
+        )
+    if remaining:
+        return f"Dimension gate satisfied. Still required: {', '.join(remaining)}. " + str(
+            info["hint"]
+        )
+    return str(info["hint"])
+
+
+__all__ = [
+    "EVIDENCE_SOURCES",
+    "MASK_FILE",
+    "MEASUREMENTS",
+    "PROFILE_INFO",
+    "SPEC_FILE",
+    "SPEC_SCHEMA_VERSION",
+    "TRUSTED_SOURCES",
+    "dimension_report",
+    "load_spec_file",
+    "measure_model",
+    "normalise_spec",
+    "spec_sha256",
+    "validation_report",
+]

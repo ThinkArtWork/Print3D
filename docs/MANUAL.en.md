@@ -10,8 +10,8 @@
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install print3d==0.1.1`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from print3d==0.1.1 print3d ...`;
+> - installed with `uv tool install print3d==0.2.0`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from print3d==0.2.0 print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -63,7 +63,7 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from print3d==0.1.1 print3d init.
+2. Run: uvx --python 3.11 --from print3d==0.2.0 print3d init.
 3. Run print3d capabilities (or uv run print3d capabilities for a source install) and report CAD, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
@@ -77,14 +77,14 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from print3d==0.1.1 print3d init
-uvx --python 3.11 --from print3d==0.1.1 print3d capabilities
+uvx --python 3.11 --from print3d==0.2.0 print3d init
+uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
 ```
 
 `uvx` downloads Python/CAD dependencies on first start (about 250 MB), which can exceed some Agents' default startup timeout. For regular use, install it persistently instead:
 
 ```bash
-uv tool install print3d==0.1.1
+uv tool install print3d==0.2.0
 print3d init
 print3d capabilities
 ```
@@ -175,7 +175,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.1.1", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -187,7 +187,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install print3d==0.1.1`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
+- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install print3d==0.2.0`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -418,6 +418,8 @@ reference_import(path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp
   → model_build → model_preview        # preview returns the concept image and the render side by side
 ```
 
+When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.png"` to the same `model_write`; `model_build` then returns `validation`. See [6.2 Dimension evidence and silhouette likeness](#62-dimension-evidence-and-silhouette-likeness). A spec bbox only checks the overall envelope: holes, slot widths, wall thickness and assembly clearances still need calipers, a slicer or a physical fit.
+
 - `reference_import` reads only from the path you give and stores a copy in the workspace `references/`; `image_generate` needs an OpenAI-compatible images API key. The `reference` of `model_write` must be a path **inside the workspace** (`image_path` is), and passing an external absolute path directly is rejected with `path_outside_workspace`.
 - Print3D **does not ship a vision model**. It is the host model that looks at the image; it reads proportions, hole positions and structure from the image, while Print3D stores the image on the revision and returns it side by side in the preview for comparison.
 - What the image cannot show — the back, internal structure, exact dimensions — has to be added in the prompt, or you should switch to a drawing/STEP.
@@ -526,7 +528,84 @@ Placeholders: `{prompt}`, `{image}`, `{outdir}`, `{name}`, `{mode}`. `command` /
 
 When a revision has a reference, the preview returns the concept image and the render side by side, which makes it easy to compare "what you asked for" with "what came out". If the preview is lost or you want a different size, just run it again; it is not a deliverable.
 
-### 6.2 Interactive viewer
+### 6.2 Dimension evidence and silhouette likeness
+
+v0.2.0 adds two **optional** evidence layers. They do not change modelling, slicing or printing; without `spec` the old workflow is unchanged.
+
+```text
+model_write(..., spec={...}, mask="mask.png")   # stored with the revision
+model_build(...)                                  # returns validation automatically
+model_validate(asset_id)                          # recompute dimensions
+model_likeness(asset_id)                          # one-view IoU + overlay
+```
+
+#### Task profiles
+
+`spec.profile` decides what counts as complete:
+
+| profile | Dimension gate | Visual evidence | Human review |
+| --- | --- | --- | --- |
+| `concept` | off | off | required |
+| `photo_replica_planar` | at least one named dimension | required by default | required |
+| `organic_reference` | off | required by default | required |
+| `parametric_part` | at least one named dimension | off | not required |
+| `assembly` | at least one named dimension | off | required |
+
+#### Example spec
+
+```json
+{
+  "schema_version": 1,
+  "profile": "photo_replica_planar",
+  "dimensions": [
+    {
+      "id": "overall_width",
+      "measure": "bbox_x",
+      "nominal_mm": 120.0,
+      "tolerance_mm": 0.5,
+      "source": "user",
+      "required": true,
+      "note": "caliper measurement, including both ears"
+    }
+  ],
+  "visual": {"view": "front", "mm_per_px": 0.25, "required": true}
+}
+```
+
+- `measure` supports only `bbox_x`, `bbox_y`, `bbox_z`, `bbox_max`, `bbox_min`, `volume_cm3` (aliases `width`/`depth`/`height`/`max_extent`/`min_extent`/`volume`).
+- These are axis-aligned envelopes in STL coordinates, **not** hole positions, slot widths, wall thickness or assembly clearances. Measure those with calipers, a slicer or a physical fit.
+- A required dimension with `source=measured` or `user` blocks when out of tolerance; `listing`/`assumed` only warns.
+- Pass the spec inline or via `spec_path` to a workspace JSON file; either way it is copied into the revision as `spec.json` with a sha256.
+
+#### Validation status
+
+`model_validate` / `model_build.validation` returns:
+
+- `pass`: every required trusted dimension is within tolerance (`complete` may still be false while visual evidence or human review is outstanding);
+- `warn`: only non-blocking dimensions are out (`listing`/`assumed`, or `required=false`);
+- `needs_evidence`: a required dimension cannot be measured; `model_validate` also returns this when no spec exists;
+- `fail`: a required measured/user dimension is out, `blocking=true`.
+
+`complete=true` only means the current evidence contract is satisfied; `remaining_evidence` lists what is still outstanding. `photo_replica_planar`, `organic_reference` and `assembly` also require human review, so numbers alone cannot declare acceptance. A missing mask does not change `validation.status`, but remains in `remaining_evidence`; `model_validate` does not score `model_likeness` for you.
+
+#### Silhouette comparison
+
+`model_likeness` compares one declared view with a mask:
+
+```text
+model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
+```
+
+- White/opaque is the object, black/transparent is background; holes must stay visible;
+- without `mm_per_px` the result is `shape_only` and does not measure size;
+- `iou` is the declared view's raw value; `shape_iou` is diagnostic; `better_pose` only suggests rotation/mirror and never replaces the IoU;
+- `severity` is heuristic; `advisory=true`, `blocking=false`, so it never blocks slicing automatically;
+- the result includes the reference and an overlay PNG. The overlay is cached under `cache/likeness/`; the asset is not changed;
+- Print3D **does not segment photos**. You or the host must provide the mask; without a scale or a known-size plane, do not supply an absolute `mm_per_px`.
+
+Recommended order: `model_write(spec, mask) → model_build → model_validate → model_preview → model_likeness → human review → printability_check → slice_plan`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
+
+### 6.3 Interactive viewer
 
 On a successful build (`model_build`, `blender_run`, `mesh_fit`, `generate_local` / `generate_cloud`) a viewer is generated automatically:
 
@@ -543,7 +622,7 @@ To refresh it by hand or pick a default revision:
 model_view(asset_id, revision="v001", confirm="VIEW <asset_id>")
 ```
 
-### 6.3 Drawings
+### 6.4 Drawings
 
 ```text
 model_drawing(asset_id, confirm="DRAWING <asset_id>")
@@ -552,7 +631,7 @@ model_drawing(asset_id, confirm="DRAWING <asset_id>")
 
 Third-angle four views (front/top/right/iso); the orthographic views carry dashed hidden lines, while the isometric view omits them by convention; 1:1 real millimetres, with view labels. Good for showing a conventional drawing to a supplier or a colleague; the geometry still comes from the STEP.
 
-### 6.4 Export
+### 6.5 Export
 
 ```text
 asset_export(asset_id, artifact="stl", confirm="EXPORT <asset_id>")
