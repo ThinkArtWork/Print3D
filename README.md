@@ -35,6 +35,19 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 | **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；支持多工具头和多材料槽 |
 | **安全** | 工作区路径沙箱、脚本静态审查 + 子进程资源限额、写操作确认串、密钥脱敏 |
 
+## 0.2.0 更新
+
+2026-12-01 发布。0.2.0 聚焦“图片/参考图 → 可验证尺寸”，不替换原有 CAD、STEP、切片和打印流程；现有调用和旧资产无需迁移。
+
+- **版本化证据**：`model_write` 可接收 `spec` / `spec_path` 与可选 `mask`；标准化后的 `spec.json` 和 mask 会随 revision 保存，并记录 SHA-256。
+- **实测尺寸**：`model_validate` 从生成的 STL 测量包围盒、各轴尺寸和体积，按命名尺寸、公差和来源逐项给出 `pass` / `warn` / `needs_evidence` / `fail`；不把脚本自报的 PARAMS 当作实测。
+- **构建反馈**：`model_build` 在有 spec 时自动附带 validation，并明确还缺哪些证据；构建成功不等于验收通过。
+- **轮廓比对**：`model_likeness` 用单视图 mask 计算 IoU，支持物理尺度、裁剪提示、镜像/90° 姿态诊断和 overlay；始终 advisory，不阻断原有切片/打印。
+- **任务分级**：spec 的 profile 区分概念造型、照片平面复刻、有机参考、参数化件和装配件；报告区分尺寸结论与 `complete` / `remaining_evidence`。
+- **文档与验证**：中英手册增加 spec、测量语义和 likeness 边界；通过本地全量测试、真实 build123d 端到端和 Windows 11 x64 验收。
+
+边界：自动测量目前只覆盖包围盒、轴向尺寸和体积，不替代孔位、壁厚、内部特征和装配配合；照片比例/轮廓仍需人工提供；IoU 是二维视图证据，不是 3D 真值。完整说明见 [v0.2.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0)。
+
 ## 安装
 
 需要 Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)；支持 macOS、Linux、Windows 10/11 x64。推荐从 [PyPI](https://pypi.org/project/Print3D/) 安装，不需要 clone 仓库。
@@ -127,7 +140,7 @@ uv sync
 
 ## 版本与历史下载
 
-每次发布使用独立的 Git tag 和 GitHub Release，已发布版本不覆盖、不移动。当前源码版本是 0.2.0；之前的 0.1.1 仍可在 [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) 下载 wheel、sdist 和 `SHA256SUMS`。需要固定版本时，请使用精确版本号安装。
+每次发布使用独立的 Git tag 和 GitHub Release，已发布版本不覆盖、不移动。最新 0.2.0 的更新说明及 wheel、sdist、npm tarball 见 [v0.2.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0)；PyPI、npm DSH bundle `print3d-mcp@0.2.0` 和 MCP Registry 条目也均为 0.2.0。当前源码版本是 0.2.0；之前的 0.1.1 仍可在 [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) 下载 wheel、sdist 和 `SHA256SUMS`。需要固定版本时，请使用精确版本号安装。
 
 ## 支持什么
 
@@ -149,9 +162,13 @@ uv sync
 
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
-- **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证,目前完成的验证的硬件:Snapmaker U1。
-- **正式发行版**：项目仍是 Alpha；本版本的发行号为 `0.2.0`，发布后可用上面的 `uvx` 固定版本安装。
+- **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证；目前完成真机验证的硬件是 Snapmaker U1。
+- **正式发行版**：项目仍是 Alpha；本版本的发行号为 `0.2.0`，已发布，可用上面的 `uvx` 固定版本安装。
+
+## 致谢
+
+0.2.0 的尺寸证据、轮廓比对和证据化验收设计参考了 [mfranzon/print3d](https://github.com/mfranzon/print3d)（MIT），参考版本为 [`3926182`](https://github.com/mfranzon/print3d/tree/392618250977311771607bb3dd854aa89cdae1bf)。感谢原作者开源这些机制；相关版权与完整许可文本见 [NOTICE](NOTICE)。
 
 ## License
 
-MIT © 2026 ThinkArtWork
+MIT © 2026 ThinkArtWork。第三方参考与许可声明见 [NOTICE](NOTICE)。

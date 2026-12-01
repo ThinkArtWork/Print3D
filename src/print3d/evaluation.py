@@ -12,6 +12,10 @@ This module deliberately stays small.  A spec is normalised JSON stored next to
 declared dimensions.  Only axis-aligned bbox extents and volume are supported
 in v1.  Holes, wall thickness and assembly clearances need dedicated probes and
 must not be inferred from a bbox.
+
+The evidence model and validation workflow were developed with reference to
+mfranzon/print3d (MIT), revision 392618250977311771607bb3dd854aa89cdae1bf.
+See the repository NOTICE for the upstream copyright and license.
 """
 
 from __future__ import annotations

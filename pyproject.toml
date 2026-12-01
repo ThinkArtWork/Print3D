@@ -66,6 +66,7 @@ only-include = [
   "/README.md",
   "/README.en.md",
   "/LICENSE",
+  "/NOTICE",
   "/pyproject.toml",
 ]
 # Hatchling 会强制把仓库根的 .gitignore 放进 sdist，exclude 无法移除；

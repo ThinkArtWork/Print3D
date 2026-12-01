@@ -4,9 +4,10 @@
 
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
-> - 想先了解项目全貌：看 [README](../README.md) 的「快速开始」与「工具一览」。
+> - 想先了解项目全貌：看 [README](../README.md) 的「0.2.0 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
+> - 本版 0.2.0 新增 spec 尺寸证据、`model_validate` 和 advisory 的 `model_likeness`；详见 §6.2 与 README 的「0.2.0 更新」。
 >
 > 文中命令统一写 `print3d`：
 >
@@ -531,6 +532,8 @@ generate_local(provider="triposr", image="/path/ref.png", name="scan-fix",
 ### 6.2 尺寸证据与轮廓比对
 
 v0.2.0 增加两层**可选**证据。它们不改变建模、切片和打印链路；不传 `spec` 时旧工作流完全不变。
+
+本版新增内容包括：随 revision 保存并记录 SHA-256 的 `spec.json` / mask、从 STL 实测尺寸和体积的 `model_validate`、构建时的自动 validation、单视图 `model_likeness` 与 overlay，以及按任务 profile 区分的完成条件。完整变更清单见 [README 的「0.2.0 更新」](../README.md#020-更新)，操作细节如下。
 
 ```text
 model_write(..., spec={...}, mask="mask.png")   # 随 revision 保存
@@ -1154,5 +1157,6 @@ rm -rf ~/.print3d
 
 ## 16. 更多文档
 
-- [README](../README.md) —— 项目概览、功能、快速开始
+- [README](../README.md) —— 项目概览、功能、0.2.0 更新与致谢
+- [NOTICE](../NOTICE) —— 参考项目的署名、版权与完整 MIT 许可文本
 - [Manual (English)](MANUAL.en.md) —— 本手册的英文版
