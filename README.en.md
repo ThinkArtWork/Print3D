@@ -6,7 +6,7 @@
 
 > Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
 
-> **0.4.2 shipped on 2026-12-07 (PyPI / GitHub / npm); the 0.4.3 fixes pass the full macOS suite and are in Windows regression.**
+> **0.5.0 shipped (PyPI / GitHub / npm); both 0.4.3 and 0.5.0 pass the Windows regression.**
 
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -49,7 +49,7 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
-## What's new in 0.5.0 (local build, unpublished)
+## What's new in 0.5.0
 
 - `config.json` writes take a cross-process lock (POSIX `flock`, Windows `msvcrt.locking`): two processes saving printers no longer overwrite each other.
 - `send` re-checks the source mesh even when the slice used `allow_open=True`; open or empty meshes cannot be uploaded.
