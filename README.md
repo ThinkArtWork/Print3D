@@ -91,6 +91,17 @@ uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d doctor
 
 `uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install "print3d[cad]==0.4.2"` 预热，然后把 `command` 改成 `print3d`。
 
+### 备选：npx
+
+已安装 Node 18+ 时可用 npm 启动器（内部回退到同一个 `print3d==0.4.2`）：
+
+```bash
+npx -y print3d-mcp init
+npx -y print3d-mcp doctor
+```
+
+MCP 客户端把 `command` 设为 `npx`、`args` 设为 `["-y", "print3d-mcp", "serve", "--stdio"]`。npm 包默认不带 CAD 依赖；需要建模时设 `PRINT3D_SPEC="print3d[cad]==0.4.2"`。
+
 从 0.3.0 起，PyPI 包拆成核心与 CAD 扩展：`print3d` 只装 MCP 服务、切片和打印控制，`print3d[cad]` 额外装 build123d/OCP（约 250 MB）用于参数化建模。源码开发用 `uv sync --extra dev --extra cad`；只做切片/打印可省略 `cad`，`model_build` 会返回 `cad_extra_missing` 并给出安装命令。安装后先跑 `print3d doctor` 自检。
 
 把 Print3D 加到 Agent（DSH、Claude Desktop、Codex、WorkBuddy、Trae 等）：

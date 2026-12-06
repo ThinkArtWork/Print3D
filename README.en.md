@@ -89,6 +89,17 @@ For slicing and printing only, replace `print3d[cad]` with `print3d` and skip th
 
 `uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install "print3d[cad]==0.4.2"` and then set `command` to `print3d`.
 
+### Alternative: npx
+
+With Node 18+, the npm launcher delegates to the same `print3d==0.4.2`:
+
+```bash
+npx -y print3d-mcp init
+npx -y print3d-mcp doctor
+```
+
+Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package does not include CAD dependencies; set `PRINT3D_SPEC="print3d[cad]==0.4.2"` when you need modelling.
+
 Starting with 0.3.0 the PyPI package is split into core and a CAD extra: `print3d` installs only the MCP server, slicing and printer control; `print3d[cad]` adds build123d/OCP (about 250 MB) for parametric modelling. For a source checkout use `uv sync --extra dev --extra cad`; omit `cad` if you only slice and print — `model_build` then returns `cad_extra_missing` with the install command. Run `print3d doctor` after installing.
 
 Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, etc.):
