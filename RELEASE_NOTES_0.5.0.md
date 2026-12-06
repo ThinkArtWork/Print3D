@@ -2,6 +2,10 @@
 
 0.5.0 收口 0.4.x 起排队的质量项，不改变工具面数量（core 12 / standard 26 / all 28）。
 
+## Breaking changes
+
+- 0.4.0 之前的 19 个旧工具名在 0.5.0 **永久移除**：不注册、不列出、调用即 unknown tool；**没有** `PRINT3D_LEGACY_TOOLS` 兼容开关。迁移见 `docs/MANUAL.md` 的工具表与分组工具。
+
 ## 稳定性与安全
 
 - **配置跨进程锁**：`config.json` 的读取-合并-写入持有 `config.json.lock`（POSIX `flock`、Windows `msvcrt.locking`），两个 MCP 进程或 CLI 同时保存打印机不再互相覆盖。
@@ -11,7 +15,7 @@
 
 ## 工具面与兼容
 
-- 默认只暴露 28 个工具；0.4.0 之前的 19 个旧名在 0.5.0 **已从 MCP 面移除**：不注册、不可调用、不列出。迁移请改用分组工具。
+- 默认只暴露 28 个工具；旧名已移除（见 Breaking changes），不存在兼容开关。
 - 工具分层保持 core 12 / standard 26 / all 28。
 
 ## 测试
@@ -22,4 +26,4 @@
 ## 已知边界
 
 - 打印机/AMS、真实打印仍需硬件；Blender 渲染需要 4.2+。
-- printers 适配器的进一步拆分、工具层错误装饰器尚未完成，留待 0.6。
+- printers 适配器的进一步拆分留待 0.6；工具层错误信封已统一，各工具内部仍保留冗余的 `except Print3DError` 分支。
