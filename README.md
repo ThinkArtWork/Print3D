@@ -8,9 +8,12 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
+> **0.4.2 已发布（2026-12-07）。** 下方安装命令可直接使用；0.4.1 从未公开发布，版本历史见「[版本与历史下载](#版本与历史下载)」。
+
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](https://github.com/ThinkArtWork/Print3D/blob/main/LICENSE)
+[![ThinkArtWork/Print3D MCP server](https://glama.ai/mcp/servers/ThinkArtWork/Print3D/badges/score.svg)](https://glama.ai/mcp/servers/ThinkArtWork/Print3D)
 
 macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3D/blob/main/docs/MANUAL.md) · [English](https://github.com/ThinkArtWork/Print3D/blob/main/README.en.md)
 
@@ -28,42 +31,49 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 | --- | --- |
 | **参数化建模** | 用 build123d 写脚本，输出 STL + STEP，返回水密性、壁厚、包围盒等真实几何检查 |
 | **多种输入** | 文字直接建模（默认，不需要图片）、概念图、参考图/草图、STL/GLB/OBJ、STEP、Blender bpy 脚本 |
-| **模型生成** | 云端：腾讯混元 3D（`hunyuan`）、Tripo AI（`tripo`）；本地部署：`generate_local`；本机 Blender：`blender_run` 执行 bpy 脚本生成 mesh |
+| **模型生成** | 云端：腾讯混元 3D（`hunyuan`）、Tripo AI（`tripo`）；本地部署：`generate_local`；本机 Blender：`blender_scene` 执行 bpy 脚本生成 mesh，并出 Cycles 四视图与 `.blend` |
 | **资产与版本** | 每个资产保留多个 revision、脚本、参考图和检查结果；四视图 PNG 和可旋转的 HTML 查看器 |
-| **证据与验证** | 可选 spec（v2）记录命名尺寸、孔/壁厚特征、公差和来源，STL/STEP 实测并给出 pass/fail；`model_measure` 量孔/壁厚/间隙，`model_diff` 比版本；单视图 mask 轮廓比对（advisory）与 overlay，不依赖视觉模型 |
+| **证据与验证** | 可选 spec（v2）记录命名尺寸、孔/壁厚特征、公差和来源，STL/STEP 实测并给出 pass/fail；`model_measure` 量孔/壁厚/间隙，`model_diff` 比版本，`model_fit` 量两 revision 的间隙/干涉/孔轴配合；单视图 mask 轮廓比对（advisory）与 overlay，不依赖视觉模型 |
 | **工程图** | 从 STEP 投影第三角四视图，导出 SVG / DXF，带隐藏线 |
 | **可打印性** | 水密性、悬垂、支撑体积、薄壁、热床接触、0–100 评分，以及 24 向摆放排序 |
-| **切片** | 调用 OrcaSlicer CLI，可覆盖层高、填充、墙数、温度、流量、压力提前、线宽、风扇 |
+| **切片** | OrcaSlicer / PrusaSlicer / Bambu Studio 适配；可覆盖层高、填充、墙数、温度、流量、压力提前、线宽、风扇 |
 | **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；支持多工具头和多材料槽 |
 | **安全** | 工作区路径沙箱、脚本静态审查 + 子进程资源限额、写操作确认串、密钥脱敏 |
 
-## 0.3.0 更新
+## 0.4.2 更新
 
-2026-12-06 发布。0.3.0 把“生成完的模型”推进到“可测、可验收、可安全打印”，并把安装拆成核心与 CAD 扩展；旧配置、旧资产和旧调用无需迁移。
+2026-12-07 发布。0.4.2 把 Print3D 从“单次工具调用”推进到“可集成的 Agent 服务”：资源与提示词、客户端自动配置、配方/技能包、可分层工具面，以及 PrusaSlicer / Bambu Studio 适配。
 
-- **轻量核心**：`print3d` 不再强制安装 build123d/OCP；需要建模时装 `print3d[cad]`（约 250 MB），只切片/打印可以省掉。`model_build` 缺 CAD 时返回 `cad_extra_missing` 和可直接执行的安装命令。
-- **`print3d doctor`**：一条命令检查 Python、工作区、配置、密钥权限、CAD/Blender、切片器与打印机目标，输出 `pass` / `warn` / `fail` 和修复建议。
-- **可测量的特征（spec v2）**：spec 新增 `features`，支持孔（直径与数量）和最小壁厚；v1 spec 自动升级，旧资产不受影响。
-- **`model_measure`**：从 STEP 实测孔（直径/深度/轴向位置/通孔估计）和平面间隙，从 STL 射线采样壁厚 p5；没有 STEP 时明确返回 `available=false`，不猜。
-- **`model_diff`**：比较两个 revision 的 bbox、体积、增材/减材和采样表面距离，用来回答“改了一版有没有碰到别处”。
-- **打印安全**：`send` 增加打印机级文件锁、幂等键（同一 slice 重复调用不会重复启动）和上传前二次状态检查；G-code 变化会拒绝发送。
-- **工具注解**：所有工具带 `readOnly` / `destructive` / `idempotent` / `openWorld` 提示，Agent 可以据此决定是否先确认。
-- **验证**：本地全量测试、黄金件/负样本 benchmark 和 wheel 元数据检查通过；完整变更见 [v0.3.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0)。
+- **MCP resources / prompts**：只读资源 `print3d://printers`、`print3d://assets`、`print3d://assets/{id}`、`print3d://jobs/{id}`、`print3d://capabilities`；`design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词把流程写进宿主。
+- **工具分层**：`core`（12 个）只暴露“建模→测量→切片→打印”短链路，`standard`（26 个）增加检查/配方/资产/Blender 工具，`all`（28 个）保持完整面；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不再列出；`--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier`。
+- **客户端与分发**：`print3d install-mcp` 自动配置 Claude Desktop / Cursor / Gemini CLI / Windsurf / Claude Code / Codex（默认 dry-run、写前备份、可 `--remove`）；`print3d bundle` 生成 `.mcpb`；提供非 root Dockerfile。
+- **配方 / skill**：五个内置配方（bracket / spacer / enclosure / adapter_bushing / calibration），`recipe_render` 返回可审阅脚本 + spec v2；`print3d-design` 与 `print3d-blender` skill 可安装到 Agent 的 skills 目录。
+- **切片器**：`targets.<name>.slicer` 支持 `prusaslicer`（`--load` + `--export-gcode`）和 `bambustudio`（Orca 兼容 CLI）；Prusa `.ini` 的覆盖参数只给警告。
+- **床尺寸解析**：Bambu JSON 预设沿 `inherits` 合并父级，Prusa 读 `.ini` 的 `bed_shape`；A1 256×256、MK4 250×210 已回归。Prusa 必须使用完整导出的 `.ini`（CLI 的 `--printer-profile` 不可靠），`slice_plan` 会显示解析后的 `bed_mm`。
+- **验证**：本地全量测试与 ruff 通过；PrusaSlicer 2.9.7 与 Bambu Studio 02.09.02.62 真实二进制各跑通 `slice_plan`/`slice_run`；Docker 镜像构建并在容器内验证 `version` 与 `tools --tier core`；Windows 10/11 x64 回归 488 passed / 0 failed（含 GUI attach 正负路径）；完整变更见 [v0.4.2 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
 
-边界：孔来自 STEP 圆柱面，倒角、沉孔或非圆柱孔可能多计；壁厚是射线采样的 p5，不是 GD&T；`model_diff` 是采样距离，不是 CAD 偏差。需要配合/干涉判断时仍要人工复核或做装配检查。
+边界：Prusa/Bambu 适配已用真实二进制跑通切片，但尚未在真实打印机上打印；Bambu 走 Orca 兼容 CLI，不是原生网络协议；`.mcpb` 不是自带解释器的二进制；Docker 镜像内不含切片器/Blender/打印机网络。
 
-## 0.2.0 更新
+## Agent 集成（0.4.2）
 
-2026-12-01 发布。0.2.0 聚焦“图片/参考图 → 可验证尺寸”，不替换原有 CAD、STEP、切片和打印流程；现有调用和旧资产无需迁移。
+- **MCP resources / prompts**：只读资源 `print3d://printers`、`print3d://assets`、`print3d://assets/{id}`、`print3d://jobs/{id}`、`print3d://capabilities`；内置 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词，把“先测量、再切片、后打印”的流程直接交给 Agent。
+- **工具分层**：`print3d serve --stdio --tier core` 只暴露“建模→测量→切片→打印”的短链路；`--tier standard` 增加检查/配方/资产工具；默认 `all` 保持完整工具面。也可用 `PRINT3D_TOOL_TIER` 或 `config.server.tool_tier`。
+- **一键接客户端**：`print3d install-mcp` 先 dry-run 列出 Claude Desktop、Cursor、Gemini CLI、Windsurf、Claude Code、Codex 的配置路径；加 `--client cursor --write` 才写入，写前备份、只合并 `print3d` 条目，`--remove` 可撤销。
+- **`.mcpb` 与 Docker**：`print3d bundle` 生成带 manifest 的 `.mcpb`；`docker build -t print3d .` 构建无密钥、非 root 的镜像（镜像内不含切片器，需挂载工作区并指向宿主机切片器）。
+- **配方与技能包**：`print3d recipe render bracket --params '{"length": 80}'` 输出可审阅的 build123d 脚本和 spec v2；`print3d skill install print3d-design --dest ~/.dsh/skills` 安装配套 Agent skill。
+- **切片器**：目标是 OrcaSlicer 时保持原行为；`targets.<name>.slicer` 设为 `prusaslicer` 或 `bambustudio` 时，分别使用 `--load/--export-gcode` 或 Orca 兼容 CLI。Prusa 的 `.ini` 不支持 JSON 覆盖，覆盖参数会给出警告。
 
-- **版本化证据**：`model_write` 可接收 `spec` / `spec_path` 与可选 `mask`；标准化后的 `spec.json` 和 mask 会随 revision 保存，并记录 SHA-256。
-- **实测尺寸**：`model_validate` 从生成的 STL 测量包围盒、各轴尺寸和体积，按命名尺寸、公差和来源逐项给出 `pass` / `warn` / `needs_evidence` / `fail`；不把脚本自报的 PARAMS 当作实测。
-- **构建反馈**：`model_build` 在有 spec 时自动附带 validation，并明确还缺哪些证据；构建成功不等于验收通过。
-- **轮廓比对**：`model_likeness` 用单视图 mask 计算 IoU，支持物理尺度、裁剪提示、镜像/90° 姿态诊断和 overlay；始终 advisory，不阻断原有切片/打印。
-- **任务分级**：spec 的 profile 区分概念造型、照片平面复刻、有机参考、参数化件和装配件；报告区分尺寸结论与 `complete` / `remaining_evidence`。
-- **文档与验证**：中英手册增加 spec、测量语义和 likeness 边界；通过本地全量测试、真实 build123d 端到端和 Windows 11 x64 验收。
+安装与逐项示例见 [MANUAL §17](docs/MANUAL.md#17-agent-集成与-p2-能力)。
 
-边界：自动测量目前只覆盖包围盒、轴向尺寸和体积，不替代孔位、壁厚、内部特征和装配配合；照片比例/轮廓仍需人工提供；IoU 是二维视图证据，不是 3D 真值。完整说明见 [v0.2.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0)。
+## 历史版本
+
+已发布版本使用独立 tag 与 GitHub Release，不覆盖、不移动；固定版本时用精确版本号安装。
+
+| 版本 | 发布 | 安装 | 说明 |
+| --- | --- | --- | --- |
+| 0.3.0 | 2026-12-06 | `print3d==0.3.0`、`print3d[cad]==0.3.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0) |
+| 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
+| 0.1.1 | — | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
 ## 安装
 
@@ -72,14 +82,14 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 ### 推荐：uvx
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d capabilities
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d doctor
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d doctor
 ```
 
 只做切片/打印时，把上面的 `print3d[cad]` 换成 `print3d`，可省掉约 250 MB 的 CAD 依赖。
 
-`uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install "print3d[cad]==0.3.0"` 预热，然后把 `command` 改成 `print3d`。
+`uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install "print3d[cad]==0.4.2"` 预热，然后把 `command` 改成 `print3d`。
 
 从 0.3.0 起，PyPI 包拆成核心与 CAD 扩展：`print3d` 只装 MCP 服务、切片和打印控制，`print3d[cad]` 额外装 build123d/OCP（约 250 MB）用于参数化建模。源码开发用 `uv sync --extra dev --extra cad`；只做切片/打印可省略 `cad`，`model_build` 会返回 `cad_extra_missing` 并给出安装命令。安装后先跑 `print3d doctor` 自检。
 
@@ -90,7 +100,7 @@ uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d doctor
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.3.0", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.4.2", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -119,7 +129,7 @@ export OPENAI_API_KEY=...         # 概念图 / images provider
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init。
+2. 运行 uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init。
 3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告 CAD、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
@@ -162,17 +172,17 @@ uv sync --extra dev --extra cad
 
 ## 版本与历史下载
 
-每次发布使用独立的 Git tag 和 GitHub Release，已发布版本不覆盖、不移动。最新 0.3.0 的更新说明及 wheel、sdist、npm tarball 见 [v0.3.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0)；PyPI、npm DSH bundle `print3d-mcp@0.3.0` 和 MCP Registry 条目也均为 0.3.0。当前源码版本是 0.3.0；之前的 0.2.0 与 0.1.1 仍可在 [Releases](https://github.com/ThinkArtWork/Print3D/releases) 下载。需要固定版本时，请使用精确版本号安装。
+0.4.2 已发布（2026-12-07）：wheel、sdist 与 npm tarball 随 Release 提供。历史版本见上表。
 
 ## 支持什么
 
 - **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
-- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_run` 执行 bpy 脚本生成 mesh。
-- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_run`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
+- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本生成 mesh（Blender 4.2+，附带 Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`，以及可选的 GUI attach 与版本回退）。
+- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_scene`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
 - **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
 - **证据与验证**：spec 命名尺寸/公差/来源、孔与壁厚特征，STL/STEP 实测报告；`model_validate` 逐项判定；`model_measure` 量孔/壁厚/平面间隙；`model_diff` 比版本；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
 - **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
-- **切片与打印**：OrcaSlicer；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
+- **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
 ## 尚未实现
@@ -185,7 +195,7 @@ uv sync --extra dev --extra cad
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
 - **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证；目前完成真机验证的硬件是 Snapmaker U1。
-- **正式发行版**：项目仍是 Alpha；本版本的发行号为 `0.3.0`，已发布，可用上面的 `uvx` 固定版本安装。
+- **正式发行版**：项目仍是 Alpha；最新发布为 `0.4.2`，可用上面的 `uvx` 固定版本安装。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
 
 ## 致谢
 

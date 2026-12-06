@@ -24,18 +24,23 @@ from .errors import (
     ConfigError,
 )
 from .instructions import INSTRUCTIONS
+from .resources import register_prompts, register_resources
 from .runtime import Runtime, job_payload, tool_error
+from .tiers import normalise_tier
 from .tools import register_all
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
-def build_server(runtime: Runtime | None = None, *, name: str = "print3d") -> FastMCP:
-    """Create the FastMCP application with every M0 tool registered."""
+def build_server(
+    runtime: Runtime | None = None, *, name: str = "print3d", tier: str | None = None
+) -> FastMCP:
+    """Create the FastMCP application with the requested tool tier registered."""
 
     rt = runtime or Runtime.create()
     host = rt.loaded.config.server.host
     port = rt.loaded.config.server.port
+    resolved_tier = normalise_tier(tier or rt.loaded.config.server.tool_tier)
 
     server = FastMCP(
         name=name,
@@ -48,7 +53,9 @@ def build_server(runtime: Runtime | None = None, *, name: str = "print3d") -> Fa
     if hasattr(server, "_mcp_server"):
         server._mcp_server.version = __version__
 
-    register_all(server, rt)
+    register_all(server, rt, tier=resolved_tier)
+    register_resources(server, rt)
+    register_prompts(server, rt)
     return server
 
 
@@ -107,7 +114,12 @@ class BearerAuth:
 
 
 def serve(
-    runtime: Runtime, *, transport: str = "stdio", host: str | None = None, port: int | None = None
+    runtime: Runtime,
+    *,
+    transport: str = "stdio",
+    host: str | None = None,
+    port: int | None = None,
+    tier: str | None = None,
 ) -> None:
     """Run the server over stdio or streamable HTTP.
 
@@ -116,7 +128,7 @@ def serve(
     the design's security section calls out.
     """
 
-    server = build_server(runtime)
+    server = build_server(runtime, tier=tier)
     if transport == "stdio":
         server.run("stdio")
         return
@@ -159,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - convenienc
 __all__ = [
     "Runtime",
     "build_server",
+    "register_prompts",
+    "register_resources",
     "serve",
     "tool_error",
     "job_payload",

@@ -23,8 +23,11 @@ READ_ONLY = frozenset(
     {
         "asset_list",
         "capabilities",
+        "design_rules",
         "job_status",
+        "model_assembly",
         "model_diff",
+        "model_fit",
         "model_likeness",
         "model_measure",
         "model_preview",
@@ -32,9 +35,12 @@ READ_ONLY = frozenset(
         "model_validate",
         "orientation_plan",
         "printability_check",
+        "recipe",
         "printer_list",
         "printer_probe_slots",
         "printer_status",
+        "recipe_list",
+        "recipe_render",
         "slice_capabilities",
         "slice_inspect",
         "slice_plan",
@@ -44,6 +50,7 @@ READ_ONLY = frozenset(
 
 DESTRUCTIVE = frozenset(
     {
+        "printer",
         "printer_cancel",
         "printer_remove",
         "printer_save",
@@ -57,6 +64,7 @@ IDEMPOTENT = frozenset(
         *READ_ONLY,
         "asset_export",
         "model_drawing",
+        "model_report",
         "model_view",
         "printer_save",
         # send deduplicates by (printer, slice, gcode hash, flags) via locks.py.
@@ -67,15 +75,19 @@ IDEMPOTENT = frozenset(
 OPEN_WORLD = frozenset(
     {
         "blender_run",
+        "generate",
         "generate_cloud",
         "generate_local",
+        "image",
         "image_generate",
+        "printer",
         "printer_cancel",
         "printer_probe_slots",
         "printer_remove",
         "printer_save",
         "printer_status",
         "send",
+        "slice",
         "slice_run",
     }
 )
@@ -84,17 +96,23 @@ OPEN_WORLD = frozenset(
 # non-read-only hint instead of silently advertising itself as safe.
 _WRITE_TOOLS = frozenset(
     {
+        "asset",
         "asset_export",
+        "blender_scene",
         "blender_run",
+        "generate",
         "generate_cloud",
         "generate_local",
+        "image",
         "image_generate",
         "mesh_fit",
         "model_build",
         "model_drawing",
+        "model_report",
         "model_view",
         "model_write",
         "reference_import",
+        "slice",
         "slice_run",
     }
 )

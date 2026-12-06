@@ -11,6 +11,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from .. import blender_attach
 from ..assets import AssetStore, validate_asset_id, validate_name
 from ..blender import run_blender
 from ..blender_policy import check_blender_script
@@ -23,11 +24,14 @@ from ..errors import (
     NotFound,
     Print3DError,
 )
+from ..evaluation import normalise_spec
+from ..evidence import evidence
 from ..images import MAX_IMAGE_BYTES, sniff_image_mime
 from ..local_mesh import DEFAULT_TIMEOUT_S as LOCAL_GENERATION_TIMEOUT
 from ..local_mesh import run_local
 from ..mesh import stats_for_stl
 from ..mesh_fit import DEFAULT_MAX_TRIANGLES, SUPPORTED_SUFFIXES, fit_script, target_spec
+from ..render import render_spec
 from ..runner import JobRunner
 from ..runtime import Runtime, tool_error
 from ..script_policy import summarise
@@ -44,7 +48,11 @@ def register(server: FastMCP, rt: Runtime) -> None:
             "Turn a bpy Python script into a printable mesh by running Blender in "
             "background mode (blender -b --factory-startup --python scene.py), then "
             "exporting every mesh object to model.stl + model.glb, writing an "
-            "interactive viewer.html and inspecting it. "
+            "interactive viewer.html, and inspecting it. It also renders preview "
+            "views with Cycles (render='views' by default; 'hero' is one larger "
+            "close-up, 'turntable' adds an orbit GIF, 'none' skips rendering), "
+            "keeps scene.blend unless save_blend=False, and reports scene facts. "
+            "Pass spec= (JSON) to check declared dimensions against the built mesh. "
             "This is the Blender path for text-to-3D: the client model writes the "
             "scene (primitive_*, bmesh, solidify, remesh, ...); for image-to-3D it "
             "looks at the attached image itself and the script can read the same "
@@ -61,6 +69,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
         image: str = "",
         blender_path: str = "",
         timeout_s: int = 0,
+        spec: dict[str, Any] | None = None,
+        render: str = "",
+        save_blend: bool = True,
     ) -> dict[str, Any]:
         try:
             token = validate_asset_id(asset_id) if asset_id else validate_name(name)
@@ -71,6 +82,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     details={"expected": expected},
                 )
 
+            render_options = render_spec(render) if render else None
             issues = check_blender_script(script)
             errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
             if errors:
@@ -102,6 +114,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     )
 
             checks = summarise(issues)
+            spec_doc = normalise_spec(spec) if spec else None
             record = assets.add_revision(
                 manifest["asset_id"],
                 script,
@@ -111,68 +124,99 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 checks={"policy": checks},
                 reference=image_path,
                 reference_meta={"source_path": str(image_path)} if image_path else None,
+                spec=spec_doc,
                 kind="blender",
             )
             revision = record["revision"]
-            render = rt.loaded.config.render
+            render_config = rt.loaded.config.render
             workdir = rt.workspace.safe_path(
                 f"cache/blender/{manifest['asset_id']}_{revision}_{secrets.token_hex(4)}",
                 create_parents=True,
             )
-            result = run_blender(
-                script,
-                workdir=workdir,
-                image=image_path,
-                blender_path=blender_path or render.blender_path,
-                timeout_s=float(timeout_s or render.timeout_s),
-            )
+            try:
+                result = run_blender(
+                    script,
+                    workdir=workdir,
+                    image=image_path,
+                    blender_path=blender_path or render_config.blender_path,
+                    timeout_s=float(timeout_s or render_config.timeout_s),
+                    render=render_options or "views",
+                    save_blend=save_blend,
+                )
+            except Print3DError as exc:
+                assets.fail_revision(
+                    manifest["asset_id"], revision, error=exc.message, hint=exc.hint
+                )
+                return {
+                    **tool_error(exc),
+                    "writes_performed": True,
+                    "asset_id": manifest["asset_id"],
+                    "revision": revision,
+                }
+
+            if not result.ok:
+                assets.fail_revision(
+                    manifest["asset_id"],
+                    revision,
+                    error=result.error or "Blender build failed",
+                    hint=result.hint,
+                    build=result.to_dict(),
+                )
+                return {
+                    "ok": False,
+                    "writes_performed": True,
+                    "asset_id": manifest["asset_id"],
+                    "revision": revision,
+                    **result.to_dict(),
+                    "stdout_tail": result.stdout[-1500:],
+                    "stderr_tail": result.stderr[-1500:],
+                    "hint": (
+                        "Read stderr_tail, fix scene.py, then call blender_run again "
+                        "with asset_id to add the next revision."
+                    ),
+                }
 
             stored: dict[str, Path] = {}
             for stored_name, value in result.artifacts.items():
                 path = Path(value)
                 if path.is_file():
                     stored[Path(stored_name).name] = path
-            if stored:
-                assets.record_build(
-                    manifest["asset_id"],
-                    revision,
-                    build=result.to_dict(),
-                    artifacts=stored,
-                )
-                rt.record_write(f"assets/{manifest['asset_id']}/{revision}/model.stl")
+            assets.record_build(
+                manifest["asset_id"],
+                revision,
+                build=result.to_dict(),
+                artifacts=stored,
+                status="built",
+            )
+            rt.record_write(f"assets/{manifest['asset_id']}/{revision}/model.stl")
 
-            viewer: dict[str, Any] = {}
-            if result.ok:
-                viewer = _asset_viewer(
-                    rt,
-                    assets,
-                    assets.load(manifest["asset_id"]),
-                    selected=revision,
-                )
-
-            hint = (
-                "Review checks, open viewer_file for an interactive look, or call "
-                "model_preview. Fix scene.py and call blender_run with asset_id to "
-                "add the next revision."
-                if result.ok
-                else "Read stderr_tail, fix scene.py, then call blender_run again with asset_id."
+            stl_path = Path(
+                stored.get("model.stl")
+                or assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
+            )
+            pkg = evidence(stl_path, checks=result.checks, spec=spec_doc)
+            viewer = _asset_viewer(
+                rt,
+                assets,
+                assets.load(manifest["asset_id"]),
+                selected=revision,
             )
             return {
-                "ok": result.ok,
+                "ok": True,
                 "writes_performed": True,
                 "asset_id": manifest["asset_id"],
                 "revision": revision,
-                "engine": "blender",
-                "exit_code": result.exit_code,
-                "duration_s": round(result.duration_s, 2),
-                "timed_out": result.timed_out,
-                "checks": result.checks,
+                **result.to_dict(),
                 "artifacts": sorted(stored),
-                "error": result.error,
                 "stdout_tail": result.stdout[-1500:],
                 "stderr_tail": result.stderr[-1500:],
+                "evidence": pkg,
                 **viewer,
-                "hint": hint,
+                "hint": (
+                    "Review evidence and checks, open viewer_file, or call model_preview. "
+                    "Render images are listed in artifacts; pass spec= to have declared "
+                    "dimensions checked against the built mesh."
+                ),
             }
         except Print3DError as exc:
             return tool_error(exc)
@@ -327,6 +371,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 image=image_path,
                 blender_path=blender_path or render_config.blender_path,
                 timeout_s=float(timeout_s or render_config.timeout_s),
+                render="none",
+                save_blend=False,
             )
 
             stored: dict[str, Path] = {}
@@ -575,6 +621,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                             image=image_path,
                             blender_path=rt.loaded.config.render.blender_path,
                             timeout_s=float(rt.loaded.config.render.timeout_s),
+                            render="none",
+                            save_blend=False,
                         )
                         fitted = fit_result.artifacts.get("model.stl")
                         if not fit_result.ok or not fitted or not Path(fitted).is_file():
@@ -830,3 +878,193 @@ def register(server: FastMCP, rt: Runtime) -> None:
             }
         except Print3DError as exc:
             return tool_error(exc)
+
+    @server.tool(
+        name="generate",
+        description=(
+            "Cloud/local generation entry point: action=cloud|local. Provider and "
+            "prompt/image are required; cloud accepts options={size_mm, "
+            "max_dimension_mm, max_triangles, timeout_s}, local accepts options="
+            "{timeout_s}. confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
+        ),
+    )
+    def generate(
+        action: str = "cloud",
+        provider: str = "",
+        name: str = "",
+        confirm: str = "",
+        prompt: str = "",
+        image: str = "",
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        opts = dict(options or {})
+        try:
+            if action == "cloud":
+                size_mm = opts.pop("size_mm", None)
+                return generate_cloud(
+                    provider,
+                    name,
+                    confirm,
+                    prompt=prompt,
+                    image=image,
+                    timeout_s=int(opts.pop("timeout_s", 0)),
+                    size_mm=size_mm,
+                    max_dimension_mm=float(opts.pop("max_dimension_mm", 0.0)),
+                    max_triangles=int(opts.pop("max_triangles", DEFAULT_MAX_TRIANGLES)),
+                )
+            if action == "local":
+                return generate_local(
+                    provider,
+                    name,
+                    confirm,
+                    prompt=prompt,
+                    image=image,
+                    timeout_s=int(opts.pop("timeout_s", 0)),
+                )
+            return tool_error(
+                InvalidArgument(
+                    f"unknown generate action {action!r}",
+                    hint="Use action=cloud|local.",
+                )
+            )
+        except TypeError as exc:
+            return tool_error(InvalidArgument(f"invalid generate options: {exc}"))
+
+    @server.tool(
+        name="blender_scene",
+        description=(
+            "Blender entry point: action=build|attach|rollback|inspect. build is the "
+            "headless pipeline behind blender_run (same script/confirm/spec/render/"
+            "save_blend arguments). attach pings the optional GUI bridge on "
+            "127.0.0.1:9876 (install blender_addon.py in Blender) and, when given a "
+            "script, runs it in the live session. rollback re-opens an earlier "
+            "revision and closes later built ones. inspect returns a revision's "
+            "facts, checks and render evidence without doing work."
+        ),
+    )
+    def blender_scene(
+        action: str = "build",
+        script: str = "",
+        name: str = "",
+        asset_id: str = "",
+        confirm: str = "",
+        image: str = "",
+        blender_path: str = "",
+        timeout_s: int = 0,
+        render: str = "",
+        save_blend: bool = True,
+        spec: dict[str, Any] | None = None,
+        revision: str = "",
+        port: int = blender_attach.DEFAULT_PORT,
+    ) -> dict[str, Any]:
+        if action == "build":
+            return blender_run(
+                script,
+                confirm,
+                name=name,
+                asset_id=asset_id,
+                image=image,
+                blender_path=blender_path,
+                timeout_s=timeout_s,
+                spec=spec,
+                render=render,
+                save_blend=save_blend,
+            )
+        if action == "attach":
+            issues = check_blender_script(script) if script else []
+            errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
+            if errors:
+                return tool_error(
+                    InvalidArgument(
+                        "The bpy script failed safety checks; nothing was executed",
+                        details={"issues": errors},
+                    )
+                )
+            info = blender_attach.probe(port=port)
+            if not script:
+                return {**info, "action": "attach", "writes_performed": False}
+            if not info.get("available"):
+                return {
+                    **info,
+                    "ok": False,
+                    "action": "attach",
+                    "writes_performed": False,
+                }
+            shot = rt.workspace.safe_path(
+                f"cache/blender_attach/{secrets.token_hex(4)}.png", create_parents=True
+            )
+            try:
+                reply = blender_attach.execute(
+                    script, port=port, timeout=30, screenshot=str(shot)
+                )
+            except AdapterUnavailable as exc:
+                return tool_error(exc)
+            screenshot = reply.get("screenshot")
+            return {
+                "ok": bool(reply.get("ok")),
+                "writes_performed": bool(screenshot),
+                "action": "attach",
+                "version": reply.get("version"),
+                "result": reply.get("result"),
+                "objects": reply.get("objects") or [],
+                "screenshot": (
+                    str(Path(screenshot).relative_to(rt.workspace.root))
+                    if screenshot and Path(screenshot).is_relative_to(rt.workspace.root)
+                    else screenshot
+                ),
+                "error": reply.get("error"),
+                "policy_warnings": [issue.as_dict() for issue in issues],
+            }
+        if action == "rollback":
+            assets = AssetStore(rt.workspace)
+            target = revision or assets.latest_revision(assets.load(asset_id))
+            if not target:
+                return tool_error(InvalidArgument(f"Asset {asset_id} has no revisions"))
+            try:
+                restored = assets.rollback(asset_id, target)
+            except Print3DError as exc:
+                return tool_error(exc)
+            rt.record_write(f"rollback {asset_id} {target}")
+            return {
+                "ok": True,
+                "writes_performed": True,
+                "action": "rollback",
+                **restored,
+                "hint": "model_preview and blender_scene inspect now use the restored revision.",
+            }
+        if action == "inspect":
+            assets = AssetStore(rt.workspace)
+            try:
+                manifest = assets.load(asset_id)
+                target = revision or assets.latest_revision(manifest)
+                record = next(
+                    (
+                        item
+                        for item in manifest.get("revisions", [])
+                        if item.get("revision") == target
+                    ),
+                    {},
+                )
+            except Print3DError as exc:
+                return tool_error(exc)
+            return {
+                "ok": True,
+                "writes_performed": False,
+                "action": "inspect",
+                "asset_id": asset_id,
+                "revision": target,
+                "status": record.get("status"),
+                "build": record.get("build"),
+                "checks": (record.get("build") or {}).get("checks"),
+                "facts": (record.get("build") or {}).get("facts"),
+                "render": (record.get("build") or {}).get("render"),
+                "artifacts": record.get("artifacts") or {},
+                "spec": record.get("spec"),
+                "viewer_file": record.get("viewer"),
+            }
+        return tool_error(
+            InvalidArgument(
+                f"unknown blender action {action!r}",
+                hint="Use action=build|attach|rollback|inspect.",
+            )
+        )

@@ -11,6 +11,7 @@ from ..assets import AssetStore, validate_asset_id
 from ..errors import (
     AdapterUnavailable,
     ConfirmationMismatch,
+    InvalidArgument,
     NotFound,
     Print3DError,
 )
@@ -41,9 +42,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="slice_capabilities",
         description=(
-            "Report the configured print targets, whether an OrcaSlicer-compatible "
-            "binary is installed, and whether each target's machine/process/filament "
-            "presets resolve. Read-only."
+            "Report the configured print targets, whether the configured slicer "
+            "(OrcaSlicer, PrusaSlicer or Bambu Studio) is installed, and whether each "
+            "target's machine/process/filament presets resolve. Read-only."
         ),
     )
     def slice_capabilities() -> dict[str, Any]:
@@ -53,15 +54,16 @@ def register(server: FastMCP, rt: Runtime) -> None:
             default_info = probe_slicer(default_binary)
             for name, configured in rt.loaded.config.targets.items():
                 problems: list[str] = []
-                adapter_known = rt.registry.has("slicer", normalise_slicer(configured.slicer))
+                adapter_name = normalise_slicer(configured.slicer)
+                adapter_known = rt.registry.has("slicer", adapter_name)
                 try:
-                    binary = find_slicer(configured.slicer_path)
+                    binary = find_slicer(configured.slicer_path, adapter=adapter_name)
                 except Print3DError as exc:
                     binary = None
                     problems.append(exc.message)
                 if not adapter_known:
                     problems.append(f"no slicer adapter registered for {configured.slicer!r}")
-                info = probe_slicer(binary) if binary is not None else None
+                info = probe_slicer(binary, adapter=adapter_name) if binary is not None else None
                 if info is None:
                     problems.append("no slicer binary found")
                 else:
@@ -243,6 +245,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 datadir=Path(configured.datadir).expanduser() if configured.datadir else None,
                 options=options_summary,
                 toolhead=int(options.toolhead) if options is not None else 0,
+                bed_mm=bed,
             )
             profile_overrides = {
                 "process": options.process_overrides() if options is not None else {},
@@ -255,6 +258,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     stl=stl,
                     outdir=plan_workdir / "output",
                     supports_statistics=bool(info and info.supports_statistics),
+                    adapter=normalise_slicer(configured.slicer),
                 )
                 if binary is not None
                 else []
@@ -293,7 +297,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         name="slice_run",
         description=(
             "Slice a built revision for a configured target with the external "
-            "OrcaSlicer CLI, optionally with process/material options (material implies "
+            "slicer CLI selected by the target, optionally with process/material options (material implies "
             "nozzle/bed temperatures; layer_height, infill, infill_density, walls, "
             "top_shells, bottom_shells, strength override the process preset; flow_ratio and "
             "pressure_advance override the filament flow/PA; line_width / outer_wall_line_width / "
@@ -388,10 +392,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 raise AdapterUnavailable(
                     "No slicer found",
                     hint=(
-                        "Install OrcaSlicer into /Applications, or set targets.<name>.slicer_path."
+                        "Install the configured slicer, or set targets.<name>.slicer_path."
                     ),
                 )
-            info = probe_slicer(binary)
+            info = probe_slicer(binary, adapter=normalise_slicer(configured.slicer))
             if not info.found:
                 raise AdapterUnavailable(
                     f"Slicer did not start: {binary}",
@@ -506,3 +510,46 @@ def register(server: FastMCP, rt: Runtime) -> None:
             }
         except Print3DError as exc:
             return tool_error(exc)
+
+    @server.tool(
+        name="slice",
+        description=(
+            "Slicer entry point: action=capabilities|inspect|plan|run. plan/run take "
+            "asset_id, target and options={material, layer_height, infill, "
+            "infill_density, walls, top_shells, bottom_shells, strength, bed_temp, "
+            "nozzle_temp, flow_ratio, pressure_advance, line_width, arc_fitting, "
+            "fan_speed, build_plate, printer, slot, ...}; run also needs confirm="
+            "'SLICE <asset_id> <target>'. run returns a job_id (poll job_status)."
+        ),
+    )
+    def slice_tool(
+        action: str = "capabilities",
+        asset_id: str = "",
+        target: str = "",
+        confirm: str = "",
+        slice_id: str = "",
+        revision: str = "",
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if action == "capabilities":
+            return slice_capabilities()
+        if action == "inspect":
+            return slice_inspect(slice_id)
+        if action not in {"plan", "run"}:
+            return tool_error(
+                InvalidArgument(
+                    f"unknown slice action {action!r}",
+                    hint="Use action=capabilities|inspect|plan|run.",
+                )
+            )
+        fields = dict(options or {})
+        fields.setdefault("asset_id", asset_id)
+        fields.setdefault("target", target)
+        if revision:
+            fields.setdefault("revision", revision)
+        if action == "run":
+            fields.setdefault("confirm", confirm)
+        try:
+            return slice_plan(**fields) if action == "plan" else slice_run(**fields)
+        except TypeError as exc:
+            return tool_error(InvalidArgument(f"invalid slice options: {exc}"))

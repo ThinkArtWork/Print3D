@@ -2,17 +2,19 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
+> **0.4.2 was released on 2026-12-07.** The 0.4.2 install commands below are live; 0.4.1 was never published publicly.
+
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
-> - To get the project overview first: see "What's new in 0.3.0" and "Features" in the [README](../README.en.md).
+> - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
-> - Version 0.3.0 adds spec v2 features (holes/walls), `model_measure` / `model_diff`, `print3d doctor` and per-printer locking plus idempotency for `send`; the 0.2.0 dimension evidence and `model_likeness` remain the base. See §6.2 and "What's new in 0.3.0" in the [README](../README.en.md).
+> - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §17, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install "print3d[cad]==0.3.0"`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d ...`;
+> - installed with `uv tool install "print3d[cad]==0.4.2"`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -35,6 +37,7 @@
 14. [Common recipes](#14-common-recipes)
 15. [Upgrade, backup and uninstall](#15-upgrade-backup-and-uninstall)
 16. [More documentation](#16-more-documentation)
+17. [Agent integration](#17-agent-integration)
 
 ---
 
@@ -48,7 +51,7 @@
 | System | macOS / Linux / Windows 10–11 x64 | Subprocess isolation on Windows is a Job Object plus a wall-clock timeout, without POSIX `rlimit`; see §11 |
 | [uv](https://docs.astral.sh/uv/) | Recommended | Your own venv + `pip` works too |
 | Disk | About 250 MB and up | build123d / OCP are the bulk of it |
-| Blender (optional) | 3.x+ | Required by `blender_run`, `mesh_fit` |
+| Blender (optional) | 4.2+ | Required by `blender_scene`, `mesh_fit`, `model_preview(quality="render")` |
 | OrcaSlicer (optional) | 2.x | Required by `slice_*`; uses the CLI you already installed |
 
 **No API key is required** for parametric modelling, preview, printability checks and export. Keys only affect optional paths such as concept images and cloud generation.
@@ -64,7 +67,7 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init.
+2. Run: uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report CAD, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
@@ -78,14 +81,14 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d capabilities
 ```
 
 `uvx` downloads Python/CAD dependencies on first start (about 250 MB), which can exceed some Agents' default startup timeout. For regular use, install it persistently instead:
 
 ```bash
-uv tool install "print3d[cad]==0.3.0"
+uv tool install "print3d[cad]==0.4.2"
 print3d init
 print3d capabilities
 ```
@@ -175,7 +178,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.3.0", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.4.2", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -187,7 +190,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install "print3d[cad]==0.3.0"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
+- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install "print3d[cad]==0.4.2"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -322,7 +325,7 @@ It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the sa
 
 | ID | Form | Source | Purpose |
 | --- | --- | --- | --- |
-| `asset_id` | `a_…` | `model_write` / `blender_run` / `generate_*` / `mesh_fit` | One model asset |
+| `asset_id` | `a_…` | `model_write` / `blender_scene` / `generate_*` / `mesh_fit` | One model asset |
 | `revision` | `v001`, `v002`… | Appended by each `model_write` | A snapshot of an asset |
 | `job_id` | `j_…` | Cloud generation, local generation, slicing, sending | Background job |
 | `slice_id` | `s_…` | `slice_run` | The output of one slicing run |
@@ -336,7 +339,7 @@ It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the sa
 - `model_build` only builds the given revision; it does not create a new one;
 - To go back to an old revision: read the old script with `model_show` and `model_write` it as a new revision (history preserved), or just look at the old geometry with `model_view(..., revision="v001")`.
 
-Do not mix modelling backends within one asset: `model_build` creates `build123d` assets, `blender_run` creates `blender` assets, and `generate_*` creates `cloud` / `local` assets. Mixing them raises a type error.
+Do not mix modelling backends within one asset: `model_build` creates `build123d` assets, `blender_scene` creates `blender` assets, and `generate_*` creates `cloud` / `local` assets. Mixing them raises a type error.
 
 ### 4.3 Async jobs
 
@@ -360,7 +363,7 @@ generate_cloud(...) / generate_local(...) / slice_run(...) / send(...)
 | Text description with explicit dimensions | build123d parametric script | `model_write` → `model_build` | STL + STEP + viewer |
 | Text description, concept image first | Concept image + build123d | `image_generate` → `model_write(reference=…)` | Same, with the concept image as reference |
 | Sketch / photo / existing concept image | Reference image + build123d | `reference_import` → `model_write(reference=…)` | Same, with a reference |
-| Organic shapes, complex chamfers, arrays | Blender bpy script | `blender_run` | STL + GLB + viewer |
+| Organic shapes, complex chamfers, arrays | Blender bpy script | `blender_scene` | STL + GLB + Cycles four-view renders + `.blend` + viewer |
 | Existing mesh (STL/GLB/OBJ) that needs real dimensions | Mesh calibration | `mesh_fit` | Calibrated STL + GLB |
 | Existing STEP, one feature to change | STEP input + build123d | `model_write` → `model_build(input=…)` | New revision of STL + STEP |
 | A generation model already on this machine | Local command adapter | `generate_local` | STL asset |
@@ -427,16 +430,27 @@ When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.pn
 ### 5.3 Blender: organic shapes and bpy scripts
 
 ```text
-blender_run(script, name="organic-shell", confirm="BLENDER organic-shell")
-  → Blender runs the bpy script in background mode
-  → exports all MESH objects as model.stl + model.glb
-  → same geometry checks, preview and viewer
+blender_scene(action="build", script, name="organic-shell", confirm="BLENDER organic-shell")
+  → preflight: anything below Blender 4.2 fails with blender_too_old
+  → runs the bpy script in background mode from an empty scene
+  → exports all MESH objects as model.stl + model.glb and saves scene.blend
+  → renders render_iso / front / top / right.png with Cycles
+  → same geometry checks, spec/printability evidence and viewer
 ```
 
 - Suits chamfers, booleans, arrays, modifiers and Blender's own modelling tools; build123d is not involved.
+- Requires Blender 4.2+ (4.0/4.1 are untested, 3.x lacks `wm.stl_export`). `print3d doctor` and `capabilities` report the version found.
 - Only `MESH` objects are exported. Remember to delete helper objects used for boolean cuts, empties, cameras and lights, or they end up in the STL as well.
-- Image input: `blender_run(image="/path/ref.png", ...)`; the script receives the same path after `--` in `sys.argv`.
-- Append a revision with `blender_run(asset_id=<id>, confirm="BLENDER <asset_id>")`.
+- Image input: `blender_scene(action="build", image="/path/ref.png", ...)`; the script receives the same path after `--` in `sys.argv`.
+- Append a revision with `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`.
+- One entry point: `build` creates a revision, `inspect` shows scene facts/evidence, `rollback` restores an older revision (later built revisions become `rolled_back`; files stay on disk), and `attach` drives an open Blender GUI (optional).
+- `attach` needs `src/print3d/blender_addon.py` installed in Blender and the Print3D Bridge addon enabled (listens on `127.0.0.1:9876`). The addon writes a one-time token to `~/.print3d/bridge-token` (override with `PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts loopback peers. The client also verifies the bridge identity and returns `available=false, reason="foreign_bridge"` when another bridge owns port 9876, pointing back to headless builds. Scripts pass the static safety check first; without a GUI `attach` returns `available=false` and headless `build` is unaffected.
+- The old `blender_run` name is still callable but no longer listed.
+- Rendering defaults to `render="views"`: four 400×300, 16 spp Cycles views in about 5 seconds. `"hero"` is one 1200×900, 64 spp close-up; `"turntable"` renders eight orbit frames plus a GIF; `"none"` disables rendering. A failed render never fails the build; it shows up in `warnings` / `render.error`.
+- `save_blend=False` skips `scene.blend`; internal callers such as `mesh_fit` already disable rendering.
+- Scene facts (objects, vertices, faces, dimensions, hidden objects, materials, modifiers, bounding box) go into the revision's `build` record and are archived as `facts.json` in the revision directory.
+- Pass `spec=` (dimension/feature declarations) to get an `evidence` block with geometry, dimensional and printability verdicts, measured the same way as build123d assets.
+- Each run starts from an empty scene, so the `--factory-startup` default cube never leaks into the STL. Without the Cycles addon the render falls back to EEVEE and reports `render_engine_fallback` in `warnings`.
 
 ### 5.4 mesh_fit: generated mesh → real dimensions
 
@@ -524,7 +538,7 @@ Placeholders: `{prompt}`, `{image}`, `{outdir}`, `{name}`, `{mode}`. `command` /
 
 ### 6.1 Four-view preview
 
-`model_preview(asset_id, revision="")` renders the STL into ISO / FRONT / TOP / RIGHT views and returns them to the host as image content. It only writes `cache/previews/` and does not change the asset, so it needs no `confirm`.
+`model_preview(asset_id, revision="", quality="raster")` renders the STL into ISO / FRONT / TOP / RIGHT views and returns them to the host as image content. `quality="raster"` (the default) uses the software rasteriser in milliseconds; `quality="render"` renders with the local Blender Cycles engine (fixed 400×300 four-view preset, about 5–10 seconds). The response's `engine` field names `software-raster` or `blender-cycles`; when Blender is unavailable it falls back to the raster preview and reports `render_error`. It only writes `cache/previews/` and does not change the asset, so it needs no `confirm`.
 
 When a revision has a reference, the preview returns the concept image and the render side by side, which makes it easy to compare "what you asked for" with "what came out". If the preview is lost or you want a different size, just run it again; it is not a deliverable.
 
@@ -532,14 +546,16 @@ When a revision has a reference, the preview returns the concept image and the r
 
 0.2.0 added two **optional** evidence layers; 0.3.0 adds hole/wall features and revision comparison on top. Neither changes modelling, slicing or printing; without `spec` the old workflow is unchanged.
 
-0.2.0 introduced revision-stored `spec.json` / mask files with SHA-256 records, STL-based dimension and volume measurement through `model_validate`, automatic validation during builds, one-view `model_likeness` with overlays, and profile-specific completion criteria. 0.3.0 adds `features` (holes/walls), `model_measure` and `model_diff`; see [“What's new in 0.3.0” in the README](../README.en.md#whats-new-in-030) for the full change list. Operating details follow.
+0.2.0 introduced revision-stored `spec.json` / mask files with SHA-256 records, STL-based dimension and volume measurement through `model_validate`, automatic validation during builds, one-view `model_likeness` with overlays, and profile-specific completion criteria. 0.3.0 adds `features` (holes/walls), `model_measure` and `model_diff`; see [“Version history” in the README](../README.en.md#version-history) for the full change list. Operating details follow.
 
 ```text
 model_write(..., spec={...}, mask="mask.png")   # stored with the revision
 model_build(...)                                  # returns validation automatically
 model_validate(asset_id)                          # recompute dimensions/features
-model_measure(asset_id)                           # walls, STEP holes, planar gaps
+model_measure(asset_id)                           # walls, holes (STEP/STL fallback), gaps
 model_diff(asset_id, from_revision, to_revision)  # geometry delta between revisions
+model_fit(asset_a, asset_b, checks=[...])        # clearance/interference/hole-shaft fit
+model_assembly(parts=[...], gap_mm=0.2)          # multi-part contact graph
 model_likeness(asset_id)                          # one-view IoU + overlay
 ```
 
@@ -574,13 +590,16 @@ model_likeness(asset_id)                          # one-view IoU + overlay
   ],
   "features": [
     {"id": "mounting_hole", "type": "hole", "diameter_mm": 3.4, "count": 4, "tolerance_mm": 0.2, "source": "user"},
+    {"id": "bore", "type": "hole", "diameter_mm": 10.0, "count": 1, "position_mm": [0, 0], "position_tolerance_mm": 0.3, "source": "user"},
     {"id": "wall", "type": "wall", "min_mm": 2.0, "tolerance_mm": 0.3, "source": "user"}
   ]
 }
 ```
 
 - `measure` supports only `bbox_x`, `bbox_y`, `bbox_z`, `bbox_max`, `bbox_min`, `volume_cm3` (aliases `width`/`depth`/`height`/`max_extent`/`min_extent`/`volume`).
-- These are axis-aligned envelopes in STL coordinates, **not** hole positions, slot widths, wall thickness or assembly clearances. Measure those with calipers, a slicer or a physical fit.
+- These are axis-aligned envelopes in STL coordinates, **not** hole positions, slot widths, wall thickness or assembly clearances. Use `features` (v2) or `model_measure` for those; do not infer them from a bbox.
+- `schema_version=2` adds `features`: `hole` matches by diameter (±`tolerance_mm`, default 0.1) and count; `position_mm: [x, y]` is allowed only with `count=1` and matches the hole-axis projection in XY (`position_tolerance_mm`, default 0.5). `wall` compares the p5 ray-cast thickness with `min_mm`. v1 specs stay readable and are upgraded to 2 when saved.
+- With STEP, holes and planar gaps come from B-rep. Without STEP, holes fall back to closed Z-axis section loops in the STL; only holes parallel to Z are found, cylindrical pockets read as blind holes, and the result is labelled `method=stl_sections`.
 - A required dimension with `source=measured` or `user` blocks when out of tolerance; `listing`/`assumed` only warns.
 - Pass the spec inline or via `spec_path` to a workspace JSON file; either way it is copied into the revision as `spec.json` with a sha256.
 
@@ -619,16 +638,20 @@ model_measure(asset_id="a_…", revision="v002")   # bbox/volume + walls + STEP 
 model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 ```
 
-- `holes`/`gaps` in `model_measure` need `model.step` (B-rep); with only an STL they return `available=false` plus the reason while `walls` still works. `min_feature_mm` is the smaller of the wall p5 and the smallest planar gap.
-- Wall thickness is a ray-cast estimate (p5 is conservative), not a CAD tolerance. Holes are classified from STEP cylindrical faces; outer cylinders are excluded, while chamfers/counterbores may be over-counted.
+- `model_measure` reads holes and planar gaps from `model.step` first. Without STEP, holes fall back to Z-axis STL sections (`source=stl_fallback`) while planar gaps still require STEP; `walls` always works. `min_feature_mm` is the smaller of the wall p5 and the smallest planar gap.
+- Wall thickness is a ray-cast estimate (p5 is conservative and now carries `confidence`), not a CAD tolerance. With STEP, holes are classified from cylindrical faces; outer cylinders are excluded, while chamfers/counterbores may be over-counted. The STL fallback finds Z-axis holes only.
 - `model_diff` reports volume/bbox/triangle changes plus sampled surface distance (mean/p95/max). It is a sampled distance, not a CAD deviation.
-- When a spec has `features`, `model_validate` runs the same STEP/STL measurement; without a STEP the feature status is `needs_evidence`, never a false failure.
+- `model_fit` compares two revisions (`asset_a` / `asset_b`) in one STEP coordinate frame: minimum distance, interference volume, and parallel hole/shaft pairing. `checks` accepts `clearance` (closest approach), `interference` (common volume) and `hole_shaft` (hole minus shaft diameter, plus axis offset). Missing STEP, no pair, or no declared check yields `needs_evidence`; unknown is never treated as a pass.
+- `model_report` writes a self-contained `report.html` with the spec verdict, measured dimensions/features, wall confidence, printability and latest slice; open it in a browser and print to PDF. It organizes evidence, not a compliance certificate.
+- When a spec has `features`, `model_validate` runs the same STEP/STL measurement; the feature status is `needs_evidence` only when neither STEP nor STL can supply hole evidence, never a false failure.
 
-Recommended order: `model_write(spec, mask) → model_build → model_validate → model_measure` (when detail is needed) `→ model_preview → model_likeness → human review → printability_check → slice_plan`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
+`model_assembly` measures every pair of 2–6 built parts with the same STEP distance: `min_distance_mm <= gap_mm` is `contact`, shared volume is `interference`, otherwise `clear`; a missing STEP yields `needs_evidence`. It does not do kinematics or tolerance analysis.
+
+Recommended order: `model_write(spec, mask) → model_build → model_validate → model_measure` (when detail is needed) `→ model_fit` (mating parts) `→ model_assembly` (multi-part) `→ model_report` (when a record is needed) `→ model_preview → model_likeness → human review → printability_check → slice_plan`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
 
 ### 6.3 Interactive viewer
 
-On a successful build (`model_build`, `blender_run`, `mesh_fit`, `generate_local` / `generate_cloud`) a viewer is generated automatically:
+On a successful build (`model_build`, `blender_scene`, `mesh_fit`, `generate_local` / `generate_cloud`) a viewer is generated automatically:
 
 ```text
 assets/<asset_id>/viewer.html
@@ -687,6 +710,8 @@ orientation_plan(asset_id, target="u1", limit=3)
 - a 0–100 score plus actionable issues / hints.
 
 `orientation_plan` enumerates 24 axis-aligned orientations (6 down axes × 4 planar spins), ranks them by overhang, support estimate, height and bed contact, and returns the recommended rotation matrix, `down_axis`, `spin_deg` and candidate metrics. It is a recommendation and **never rewrites the asset**; apply the recommended rotation in your slicer or script, then re-run the check.
+
+`design_rules(process="fdm"|"resin")` returns manufacturer design limits with provenance: FDM rules come from the Prusa Knowledge Base and resin rules from Formlabs' Form 4 design specifications. By default only `value_source: "source"` rules are returned; conservative internal defaults (such as hole clearance) are hidden behind the `withheld` counter and only appear with `include_defaults=true`. The tool reports constraints and never modifies a model.
 
 The score is a geometric heuristic, not FEM, and does not replace a real slice. Thin walls are a ray-sampling estimate, and support volume is estimated as "overhang area × height × 0.25"; the slicer's figure is authoritative for the final support.
 
@@ -963,7 +988,7 @@ Use different `--workspace` / `PRINT3D_WORKSPACE` values to isolate assets, jobs
 
 ## 11. Security boundaries
 
-1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset_list`, `model_show`, `printability_check`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
+1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset_list`, `model_show`, `printability_check`, `design_rules`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
 2. **Writes require exact confirmation**: confirmation strings are compared character by character; a mismatch returns `confirmation_mismatch` and writes no files. Do not assemble `confirm` from memory — copy it from `slice_plan` or a tool result.
 3. **Path sandbox**: except for `reference_import` reading an image you specify, every user-supplied path is resolved (symlinks included) and validated; an escape returns `path_outside_workspace`. `asset_export`'s `out_path` cannot write outside the workspace either.
 4. **Script policy + subprocess isolation**: build123d scripts pass an AST allowlist first, then run in a separate process group with CPU/file/handle limits, a timeout SIGKILL and a clean environment. bpy scripts are reviewed and then run the same way. Static review is defence in depth, not a multi-tenant sandbox. On Windows the child runs in a Job Object and a timeout kills the whole tree, but there are no CPU/file-size/handle limits — `capabilities.sandbox` is the authoritative answer.
@@ -1048,8 +1073,13 @@ When troubleshooting, keep the job and asset directories around; do not delete t
 | `print3d capabilities` | Capability report (JSON) |
 | `print3d status` | System status (JSON) |
 | `print3d config` | Effective configuration (secrets redacted) |
-| `print3d tools` | Registered MCP tools (JSON) |
-| `print3d serve [--stdio \| --http] [--host H] [--port P]` | Start the MCP server |
+| `print3d tools [--tier core\|standard\|all]` | Registered MCP tools (JSON) |
+| `print3d serve [--stdio \| --http] [--tier T] [--host H] [--port P]` | Start the MCP server |
+| `print3d install-mcp [--client ID] [--write] [--remove]` | Dry-run / write client MCP config |
+| `print3d bundle [--out FILE]` | Build a `.mcpb` archive |
+| `print3d recipe list\|show\|render` | List/show/render built-in recipes |
+| `print3d report <asset_id> [--revision V]` | Write a single-file acceptance report (`report.html`) |
+| `print3d skill list\|show\|install` | Show/install the agent skill |
 | `print3d job list` / `print3d job show <job_id>` | Inspect jobs |
 | `print3d cad run <script.py> [--workdir DIR] [--timeout S] [--python PATH]` | Run a build123d script locally |
 | `print3d image <prompt> --name NAME [--size 1024x1024] [--out PATH]` | Generate a concept image |
@@ -1185,6 +1215,126 @@ If a key has ever been in a shared environment or a log, **rotate** it in the pr
 
 ## 16. More documentation
 
-- [README](../README.en.md) — project overview, features, 0.3.0 updates, 0.2.0 history and acknowledgements
+- [README](../README.en.md) — project overview, features, 0.4.2 updates, 0.3.0/0.2.0 history and acknowledgements
 - [NOTICE](../NOTICE) — reference-project attribution, copyright and full MIT license text
 - [Manual (中文)](MANUAL.md) — the Chinese version of this manual
+
+---
+
+## 17. Agent integration
+
+> This chapter covers the agent integration added in 0.4.2. Versions 0.3.0 and earlier do not have these commands.
+
+### 17.1 MCP resources
+
+Resources are read-only JSON snapshots, useful before calling tools:
+
+| URI | Content |
+| --- | --- |
+| `print3d://printers` | configured printers, adapters, toolheads and slots; no network probe |
+| `print3d://assets` | the 100 most recent assets and their latest revision |
+| `print3d://assets/{asset_id}` | one asset manifest, revisions, spec and viewer path |
+| `print3d://jobs/{job_id}` | one async job's state, progress and result |
+| `print3d://capabilities` | the same report as the `capabilities` tool |
+
+Resources never contain API keys. Ids are validated; an unknown id returns an MCP error rather than an empty object.
+
+### 17.2 Prompts
+
+Four prompts encode the workflow for the host:
+
+- `design_part(description, dimensions, material, printer)`: requirement → `model_write → model_build → model_measure → model_validate → slice_plan`.
+- `review_print(asset_id, revision, target)`: inspect spec and measurements before slicing.
+- `repair_print(asset_id, issue)`: turn a failure into one measurable change.
+- `choose_recipe(requirement)`: choose among bracket / spacer / enclosure / adapter_bushing / calibration.
+
+Prompts are text; they do not call tools for the agent. The hard limits remain in tool arguments and confirm strings.
+
+### 17.3 Tool tiers
+
+```bash
+print3d tools --tier core
+print3d serve --stdio --tier core
+```
+
+- `core`: model, measure, printability, slice dry-run/run, printer status and `send` — the short "make one part" loop.
+- `standard`: core plus assets, previews, drawings, assembly, diff, likeness, recipes, slice inspection and printer setup.
+- `all`: the full surface (default), including `generate` and `mesh_fit`.
+
+Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools.
+
+### 17.4 Client setup (install-mcp)
+
+```bash
+print3d install-mcp                                # dry run: show paths
+print3d install-mcp --client cursor --write        # merge one client
+print3d install-mcp --client cursor --remove       # dry-run removal
+print3d install-mcp --client cursor --remove --write
+print3d install-mcp --client claude-desktop --path /tmp/claude.json --write
+
+# Codex writes ~/.codex/config.toml, only [mcp_servers.print3d]
+print3d install-mcp --client codex --write
+```
+
+Supported: `claude-desktop`, `cursor`, `gemini`, `windsurf`, `claude-code`, `codex`. A `*.print3d-backup-<UTC>` file is written first; only the `mcpServers.print3d` (Codex: `[mcp_servers.print3d]` in TOML) entry is merged. A different existing entry is refused unless `--force` is passed.
+
+The entry uses the resolved `print3d` executable and `serve --stdio`. If the host cannot find Python/uvx, fix the command as in §2.1.
+
+### 17.5 `.mcpb` and Docker
+
+```bash
+print3d bundle --out dist/print3d.mcpb
+```
+
+The `.mcpb` is a zip with `manifest.json`, `pyproject.toml` and `src/` (including the skill), without tests or caches. The manifest declares a Python entry point and `PYTHONPATH`; it is **not** a self-contained interpreter, so the host still needs Python 3.11+ and the dependencies.
+
+```bash
+docker build -t print3d .
+docker run -i --rm -v print3d-data:/data print3d
+```
+
+The image is `python:3.12-slim` with `.[cad]`, runs as uid 10001 (non-root), and keeps the workspace at `/data`. It contains **no** slicer, Blender or printer network access; real slicing runs on the host or in a derived image.
+
+### 17.6 Recipes and skill
+
+```bash
+print3d recipe list
+print3d recipe show bracket
+print3d recipe render bracket --params '{"length": 80, "hole_d": 4}'
+print3d skill install print3d-design --dest ~/.dsh/skills
+print3d skill install print3d-blender --dest ~/.dsh/skills
+```
+
+`recipe render` returns a script, a spec v2 and static checks; it does not write an asset. Pass the script to `model_write` to create a revision. Unknown, negative or geometrically impossible parameters are rejected. The skill is instructions for the agent, not executable code.
+
+### 17.7 PrusaSlicer and Bambu Studio
+
+Set the target's `slicer` field:
+
+```json
+{
+  "targets": {
+    "mk4": {
+      "printer_model": "Prusa MK4",
+      "slicer": "prusaslicer",
+      "slicer_path": "/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer",
+      "machine": "/absolute/path/to/machine.ini",
+      "process": "/absolute/path/to/process.ini",
+      "filament": "/absolute/path/to/filament.ini"
+    },
+    "bambu": {
+      "printer_model": "Bambu Lab P1S",
+      "slicer": "bambustudio",
+      "slicer_path": "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+      "machine": "/absolute/path/to/machine.json",
+      "process": "/absolute/path/to/process.json",
+      "filament": "/absolute/path/to/filament.json"
+    }
+  }
+}
+```
+
+- `prusaslicer`: `--load` for each `.ini`, then `--export-gcode --output`. JSON process/material overrides do not apply and are reported as a warning. Use a complete PrusaSlicer-exported `.ini`; the CLI `--printer-profile` flag is unreliable, so the bed comes from the `.ini` `bed_shape` and `slice_plan` reports it as `bed_mm`.
+- `bambustudio`: Orca-compatible `--load-settings/--load-filaments/--slice`; profiles stay JSON.
+- `orca`: unchanged.
+- `slice_capabilities` resolves the binary per target, probes `--help` and checks profiles. A missing binary makes `ready: false`; it never silently falls back to Orca.

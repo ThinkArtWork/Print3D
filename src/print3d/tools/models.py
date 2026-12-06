@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from ..assets import INPUT_STEP, AssetStore, validate_asset_id, validate_name
+from ..blender import blender_version, run_blender
 from ..cad import run_script
 from ..drawing import DEFAULT_VIEWS as DRAWING_VIEWS
 from ..drawing import run_drawing
@@ -29,17 +31,43 @@ from ..features import measure_features
 from ..images import sniff_image_mime
 from ..jobs import sha256_file
 from ..preview import DEFAULT_VIEWS, render_views
+from ..render import render_spec
 from ..runtime import Runtime, tool_error
 from ..script_policy import check_script, summarise
 from ..viewer import (
     viewer_alias_path,
 )
-from ..workspace import atomic_write_bytes
+from ..workspace import atomic_write_bytes, atomic_write_text
 from .common import (
     _asset_viewer,
     _image_result,
     _reference_meta,
 )
+
+RENDER_META = "render-meta.json"
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _render_cache_key(digest: str, spec: Any) -> str:
+    """Stable key: mesh, render parameters and the Blender build."""
+
+    key = {
+        "stl": digest,
+        "views": list(spec.views),
+        "width": spec.width,
+        "height": spec.height,
+        "samples": spec.samples,
+        "engine": spec.engine,
+        "blender": blender_version(),
+    }
+    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:10]
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -483,11 +511,12 @@ def register(server: FastMCP, rt: Runtime) -> None:
         description=(
             "Render a built revision's model.stl to a PNG with labelled orthographic "
             "views (iso/front/top/right by default) and return it inline, together "
-            "with the concept reference when the revision has one. Use this after "
-            "model_build to see the real geometry and compare it with the request; "
-            "then fix the script and call model_write/model_build again. Read-only "
-            "for assets: the PNG is cached under cache/previews/ and nothing in the "
-            "revision changes."
+            "with the concept reference when the revision has one. Use "
+            "quality='render' for a Cycles studio render (slower, needs Blender "
+            "4.2+); the default 'raster' path is an instant software render. The "
+            "response names the engine so a raster preview is never mistaken for a "
+            "final render. Read-only for assets: previews are cached under "
+            "cache/previews/."
         ),
     )
     def model_preview(
@@ -496,9 +525,16 @@ def register(server: FastMCP, rt: Runtime) -> None:
         views: str = "",
         width: int = 900,
         height: int = 700,
+        quality: str = "raster",
     ) -> Any:
         try:
             validate_asset_id(asset_id)
+            mode = (quality or "raster").strip().lower()
+            if mode not in {"raster", "render"}:
+                raise InvalidArgument(
+                    "quality must be 'raster' or 'render'",
+                    hint="raster is the instant software preview; render uses Cycles.",
+                )
             assets = AssetStore(rt.workspace)
             manifest = assets.load(asset_id)
             target = revision or assets.latest_revision(manifest)
@@ -527,14 +563,15 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 or DEFAULT_VIEWS
             )
             digest = sha256_file(stl)[:8]
-            cache = rt.workspace.safe_path(
-                f"cache/previews/{asset_id}_{target}_{digest}_{int(width)}x{int(height)}.png",
-                create_parents=True,
-            )
-            cached = cache.is_file()
-            if cached:
-                png = cache.read_bytes()
-            else:
+
+            def raster_preview() -> tuple[bytes, Path, bool]:
+                cache = rt.workspace.safe_path(
+                    f"cache/previews/{asset_id}_{target}_{digest}_{int(width)}x{int(height)}.png",
+                    create_parents=True,
+                )
+                cached = cache.is_file()
+                if cached:
+                    return cache.read_bytes(), cache, True
                 caption = f"{manifest.get('name') or asset_id} {target}"
                 try:
                     png = render_views(
@@ -551,6 +588,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         details={"views": list(wanted)},
                     ) from None
                 atomic_write_bytes(cache, png, mode=0o644)
+                return png, cache, False
 
             images: list[tuple[bytes, str, str | None]] = []
             reference_file = ""
@@ -571,31 +609,107 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     (ref_path.read_bytes(), ref_mime, "Concept reference (what was asked for):")
                 )
 
-            images.append(
-                (
-                    png,
-                    "image/png",
-                    f"Rendered model, revision {target} (views: {', '.join(wanted)}):",
+            render_error: str | None = None
+            engine = "software-raster"
+            image_path: Path
+            pngs: list[Path] = []
+            if mode == "render":
+                spec = render_spec("views")
+                key = _render_cache_key(digest, spec)
+                workdir = rt.workspace.safe_path(
+                    f"cache/previews/{asset_id}_{target}_{digest}_render_{key}",
+                    create_parents=True,
                 )
-            )
+                meta_path = workdir / RENDER_META
+                expected = [workdir / f"render_{view}.png" for view in spec.views]
+                if meta_path.is_file() and all(path.is_file() for path in expected):
+                    meta = _read_json(meta_path)
+                    pngs = expected
+                    engine = f"blender-{str(meta.get('engine') or 'cycles').lower()}"
+                    cached = True
+                else:
+                    try:
+                        result = run_blender(
+                            import_stl=stl,
+                            workdir=workdir,
+                            render=spec,
+                            save_blend=False,
+                            timeout_s=float(rt.loaded.config.render.timeout_s),
+                        )
+                    except Print3DError as exc:  # Blender missing is not a preview failure
+                        render_error = exc.message
+                    else:
+                        shots = (result.render or {}).get("images") or []
+                        pngs = [
+                            workdir / shot["file"]
+                            for shot in shots
+                            if isinstance(shot, dict) and shot.get("file")
+                        ]
+                        pngs = [path for path in pngs if path.is_file()]
+                        if result.ok and pngs:
+                            engine = (
+                                f"blender-"
+                                f"{((result.render or {}).get('engine') or 'cycles').lower()}"
+                            )
+                            atomic_write_text(
+                                meta_path,
+                                json.dumps(
+                                    {
+                                        "engine": (result.render or {}).get("engine"),
+                                        "seconds": (result.render or {}).get("seconds"),
+                                        "version": result.version,
+                                    },
+                                    sort_keys=True,
+                                ),
+                                mode=0o644,
+                            )
+                            cached = False
+                        else:
+                            render_error = result.error or (
+                                (result.render or {}).get("error") or "no rendered images"
+                            )
+            if pngs:
+                for path in pngs:
+                    images.append(
+                        (
+                            path.read_bytes(),
+                            "image/png",
+                            f"Cycles render ({path.stem.removeprefix('render_')}, "
+                            f"revision {target}):",
+                        )
+                    )
+                image_path = pngs[0]
+            if not pngs:
+                png, image_path, cached = raster_preview()
+                engine = "software-raster"
+                images.append(
+                    (
+                        png,
+                        "image/png",
+                        f"Rendered model, revision {target} (views: {', '.join(wanted)}):",
+                    )
+                )
+
             viewer_file = viewer_alias_path(
                 assets.asset_dir(asset_id),
                 name=str(manifest.get("name") or ""),
                 asset_id=asset_id,
             )
-            payload = {
+            payload: dict[str, Any] = {
                 "ok": True,
                 "writes_performed": False,
                 "asset_id": asset_id,
                 "revision": target,
-                "image_path": rt.workspace.rel(cache),
+                "quality": mode,
+                "engine": engine,
+                "image_path": rt.workspace.rel(image_path),
                 "viewer_path": rt.workspace.rel(viewer_file) if viewer_file.is_file() else None,
                 "viewer_file": str(viewer_file) if viewer_file.is_file() else None,
                 "cached": cached,
                 "views": list(wanted),
                 "width": int(width),
                 "height": int(height),
-                "bytes": len(png),
+                "bytes": sum(len(block[0]) for block in images),
                 "reference": rt.workspace.rel(directory / reference_file)
                 if reference_file
                 else None,
@@ -605,6 +719,12 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "model_write (new revision) then model_build again."
                 ),
             }
+            if render_error:
+                payload["render_error"] = render_error
+                payload["hint"] = (
+                    "quality='render' failed, so this is the software raster preview. "
+                    "Read render_error, then check Blender 4.2+ and render.blender_path."
+                )
             return _image_result(payload, images)
         except Print3DError as exc:
             return tool_error(exc)

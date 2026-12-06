@@ -95,17 +95,99 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_install_mcp(args: argparse.Namespace) -> int:
+    from .install import install, plan_clients
+
+    if not args.client:
+        rows = plan_clients(path=args.path)
+        _print_json(
+            {
+                "ok": True,
+                "write": args.write,
+                "clients": rows,
+                "hint": (
+                    "Pass --client <id> --write to install. Without --write this is a dry run."
+                    if not args.write
+                    else "Pass --client <id> to choose which client config to change."
+                ),
+            }
+        )
+        return 0
+    results = [
+        install(
+            client,
+            path=args.path,
+            write=args.write,
+            remove=args.remove,
+            force=args.force,
+        )
+        for client in args.client
+    ]
+    _print_json({"ok": True, "write": args.write, "results": results})
+    return 0
+
+
+def cmd_bundle(args: argparse.Namespace) -> int:
+    from .bundle import build_bundle
+
+    _print_json(build_bundle(args.out))
+    return 0
+
+
+def cmd_recipe(args: argparse.Namespace) -> int:
+    from .recipes import RECIPES, list_recipes, render_recipe
+
+    if args.recipe_command == "list":
+        _print_json(list_recipes())
+        return 0
+    if args.recipe_command == "show":
+        try:
+            recipe = RECIPES[args.name]
+        except KeyError:
+            _print_json({"ok": False, "error": error_payload(Print3DError(f"unknown recipe {args.name!r}"))})
+            return 2
+        _print_json(
+            {
+                "ok": True,
+                "name": recipe.name,
+                "title": recipe.title,
+                "description": recipe.description,
+                "params": recipe.params,
+            }
+        )
+        return 0
+    params = json.loads(args.params) if args.params else None
+    _print_json(render_recipe(args.name, params))
+    return 0
+
+
+def cmd_skill(args: argparse.Namespace) -> int:
+    from .skills import SKILLS, install_skill, read_skill
+
+    if args.skill_command == "list":
+        _print_json({"ok": True, "skills": list(SKILLS)})
+        return 0
+    if args.skill_command == "show":
+        _print_json(read_skill(args.name))
+        return 0
+    dest = args.dest or str(Path.home() / ".dsh" / "skills")
+    _print_json(install_skill(args.name, dest, force=args.force))
+    return 0
+
+
 def cmd_tools(args: argparse.Namespace) -> int:
     import asyncio
 
     from .server import Runtime, build_server
 
     runtime = Runtime.create(workspace=_workspace(args), config_path=args.config)
-    server = build_server(runtime)
+    server = build_server(runtime, tier=args.tier)
+    tier = getattr(args, "tier", None) or runtime.loaded.config.server.tool_tier
     tools = sorted(asyncio.run(server.list_tools()), key=lambda t: t.name)
     _print_json(
         {
             "ok": True,
+            "tier": tier,
             "count": len(tools),
             "tools": [
                 {"name": t.name, "description": t.description, "input_schema": t.inputSchema}
@@ -121,7 +203,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     runtime = Runtime.create(workspace=_workspace(args), config_path=args.config)
     transport = "stdio" if args.stdio or not args.http else "http"
-    serve(runtime, transport=transport, host=args.host, port=args.port)
+    serve(runtime, transport=transport, host=args.host, port=args.port, tier=args.tier)
     return 0
 
 
@@ -279,6 +361,16 @@ def cmd_preview(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    from .report import build_report
+    from .runtime import Runtime
+
+    ws, _, _ = _load(args)
+    rt = Runtime.create(workspace=ws, config_path=args.config)
+    _print_json(build_report(rt, args.asset_id, args.revision or ""))
+    return 0
+
+
 def cmd_view(args: argparse.Namespace) -> int:
     import webbrowser
 
@@ -409,10 +501,52 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_doctor)
 
+    p = sub.add_parser(
+        "install-mcp",
+        parents=[common],
+        help="show or write this server into common agent client configs",
+    )
+    p.add_argument("--client", action="append", choices=["claude-desktop", "cursor", "gemini", "windsurf", "claude-code", "codex"])
+    p.add_argument("--path", default=None, help="explicit config file (single client)")
+    p.add_argument("--write", action="store_true", help="apply the change (default: dry run)")
+    p.add_argument("--remove", action="store_true", help="remove the print3d entry")
+    p.add_argument("--force", action="store_true", help="replace a different existing entry")
+    p.set_defaults(func=cmd_install_mcp)
+
+    p = sub.add_parser("bundle", parents=[common], help="build a .mcpb archive")
+    p.add_argument("-o", "--out", default=None)
+    p.set_defaults(func=cmd_bundle)
+
+    p = sub.add_parser("recipe", parents=[common], help="list, show or render built-in recipes")
+    rsub = p.add_subparsers(dest="recipe_command", required=True)
+    rp = rsub.add_parser("list", help="list recipes")
+    rp.set_defaults(func=cmd_recipe)
+    rp = rsub.add_parser("show", help="show one recipe")
+    rp.add_argument("name")
+    rp.set_defaults(func=cmd_recipe)
+    rp = rsub.add_parser("render", help="render a recipe to a build123d script")
+    rp.add_argument("name")
+    rp.add_argument("--params", default=None, help="JSON object of overrides")
+    rp.set_defaults(func=cmd_recipe)
+
+    p = sub.add_parser("skill", parents=[common], help="show or install the bundled agent skill")
+    ssub = p.add_subparsers(dest="skill_command", required=True)
+    sp = ssub.add_parser("list", help="list bundled skills")
+    sp.set_defaults(func=cmd_skill)
+    sp = ssub.add_parser("show", help="print a skill")
+    sp.add_argument("name")
+    sp.set_defaults(func=cmd_skill)
+    sp = ssub.add_parser("install", help="copy a skill into an agent skills directory")
+    sp.add_argument("name")
+    sp.add_argument("--dest", default=None)
+    sp.add_argument("--force", action="store_true")
+    sp.set_defaults(func=cmd_skill)
+
     p = sub.add_parser("config", parents=[common], help="print resolved config (keys redacted)")
     p.set_defaults(func=cmd_config)
 
     p = sub.add_parser("tools", parents=[common], help="print registered MCP tools (JSON)")
+    p.add_argument("--tier", default=None, help="core / standard / all (default: config)")
     p.set_defaults(func=cmd_tools)
 
     p = sub.add_parser("serve", parents=[common], help="run the MCP server")
@@ -421,6 +555,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--http", action="store_true", help="streamable HTTP transport")
     p.add_argument("--host", default=None)
     p.add_argument("--port", type=int, default=None)
+    p.add_argument("--tier", default=None, help="core / standard / all (default: config)")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("job", parents=[common], help="inspect jobs")
@@ -448,6 +583,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--size", default=None, help="e.g. 1024x1024")
     p.add_argument("--out", default=None, help="copy the PNG to this path")
     p.set_defaults(func=cmd_image)
+
+    p = sub.add_parser("report", parents=[common], help="write report.html for a built revision")
+    p.add_argument("asset_id")
+    p.add_argument("--revision", default="")
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("preview", parents=[common], help="render a built model to PNG")
     p.add_argument("asset_id")

@@ -35,7 +35,16 @@ class JobRunner:
     def _execute(self, job_id: str, fn: Callable[[str], dict[str, Any]]) -> None:
         try:
             self.store.transition(job_id, "running")
-        except Exception:
+        except Exception as exc:
+            # A job that never leaves "queued" makes every job_status poll wait
+            # forever.  Mark it failed instead of swallowing the transition.
+            self._fail(
+                job_id,
+                Print3DError(
+                    f"job could not start: {exc}",
+                    hint="The job record could not be updated; retry the operation.",
+                ),
+            )
             return
         try:
             result = fn(job_id) or {}
