@@ -2,7 +2,7 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.4.2 was released on 2026-12-07.** The 0.4.2 install commands below are live; 0.4.1 was never published publicly.
+> **0.4.2 was published on GitHub Releases on 2026-12-07; PyPI sync is pending.** The `uvx` commands below work once the PyPI upload completes; 0.4.1 was never published publicly.
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
