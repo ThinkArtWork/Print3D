@@ -118,13 +118,27 @@ class AssetStore:
         count = len(manifest.get("revisions", []))
         return f"v{count + 1:03d}"
 
-    def latest_revision(self, manifest: dict[str, Any]) -> str | None:
-        """Newest revision that did not fail, so "latest" is always openable.
+    def latest_written(self, manifest: dict[str, Any]) -> str | None:
+        """Newest revision on disk, including failed attempts."""
+
+        revisions = manifest.get("revisions") or []
+        return revisions[-1].get("revision") if revisions else None
+
+    def is_usable(self, manifest: dict[str, Any], revision: str) -> bool:
+        """Whether ``revision`` built successfully and was not rolled back."""
+
+        for item in manifest.get("revisions") or []:
+            if item.get("revision") == revision:
+                return item.get("status") not in {"failed", "rolled_back"}
+        return True
+
+    def latest_usable(self, manifest: dict[str, Any]) -> str | None:
+        """Newest revision a read tool can open; failed revisions are skipped.
 
         Failed attempts stay in the manifest for diagnosis, but a tool that
-        defaults to the latest revision must not land on a directory with no
-        model.  When every revision failed, the last one is still returned so
-        the caller can report its error.
+        defaults to the latest revision must not land on an unbuilt directory.
+        When every revision failed, the last one is still returned so the
+        caller can report its error instead of "no revisions".
         """
 
         revisions = manifest.get("revisions") or []
@@ -132,6 +146,11 @@ class AssetStore:
             if item.get("status") not in {"failed", "rolled_back"}:
                 return item.get("revision")
         return revisions[-1].get("revision") if revisions else None
+
+    def latest_revision(self, manifest: dict[str, Any]) -> str | None:
+        """Alias for :meth:`latest_usable` kept for existing call sites."""
+
+        return self.latest_usable(manifest)
 
     def rollback(self, asset_id: str, revision: str) -> dict[str, Any]:
         """Re-open ``revision`` and close every later built revision.

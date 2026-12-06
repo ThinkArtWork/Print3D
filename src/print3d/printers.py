@@ -47,19 +47,17 @@ BUSY_STATES = {
     "sending",
 }
 
-#: States that are safe for a new upload/print.
-IDLE_STATES = {
-    "standby",
-    "ready",
-    "operational",
+#: States that are safe to receive a new upload/print.  Anything else (unknown,
+#: error, offline, preparing, calibrating, ...) is refused: an unrecognised
+#: state is not the same as an idle printer.
+READY_STATES = {
     "idle",
+    "ready",
+    "standby",
+    "operational",
     "complete",
     "completed",
     "finished",
-    "cancelled",
-    "canceled",
-    "offline",
-    "unknown",
 }
 
 
@@ -81,11 +79,18 @@ class PrinterState:
     def busy(self) -> bool:
         return self.state.lower() in BUSY_STATES
 
+    @property
+    def ready(self) -> bool:
+        """Whether a new upload/print is safe: online and in a known-ready state."""
+
+        return self.online and self.state.lower() in READY_STATES
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "online": self.online,
             "state": self.state,
             "busy": self.busy,
+            "ready": self.ready,
             "detail": self.detail,
             "filename": self.filename,
             "progress": None if self.progress is None else round(self.progress, 4),
@@ -229,7 +234,7 @@ class _HttpPrinter:
             timeout=self.timeout_s,
             transport=self._transport,
             headers=self._headers(),
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
@@ -247,6 +252,18 @@ class _HttpPrinter:
                 details={"error": str(exc)},
                 hint="Check base_url, that the printer is on, and its API is enabled.",
             ) from exc
+        if 300 <= response.status_code < 400:
+            raise AdapterUnavailable(
+                f"{self.id}: {self.adapter} returned a redirect; refusing to follow it",
+                details={
+                    "status": response.status_code,
+                    "location": response.headers.get("location", ""),
+                },
+                hint=(
+                    "Point base_url directly at the printer. Following a redirect "
+                    "would forward the API key or Authorization header to another origin."
+                ),
+            )
         if response.status_code in (401, 403):
             raise AdapterUnavailable(
                 f"{self.id}: {self.adapter} rejected the API key",
@@ -718,7 +735,7 @@ class PrusaLinkPrinter(_HttpPrinter):
             transport=self._transport,
             headers={"Accept": "application/json"},
             auth=httpx.DigestAuth(self.username, self.password),
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     def _file_path(self, filename: str) -> str:
@@ -906,7 +923,7 @@ class HttpPrinter(_HttpPrinter):
             transport=self._transport,
             headers=self._headers(),
             auth=auth,
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     def _values(self, **extra: str) -> dict[str, str]:

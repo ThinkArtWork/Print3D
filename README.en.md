@@ -6,7 +6,7 @@
 
 > Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
 
-> **0.4.2 was released on 2026-12-07 (PyPI / GitHub / npm).**
+> **0.4.2 shipped on 2026-12-07 (PyPI / GitHub / npm); the 0.4.3 fixes pass the full macOS suite and are in Windows regression.**
 
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -48,6 +48,15 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Printability**: watertightness and open-edge checks, overhang and support estimates, thin-wall checks, bed contact, placement scoring and 24-orientation ranking.
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
+
+## Fixes in 0.4.3 (Windows regression in progress)
+
+- Failed builds are now marked `failed` and no longer shadow the last good revision: `model_build` keeps no artifacts on failure, read/slice tools default to the latest usable revision, and naming a failed revision raises.
+- `send` requires an explicit ready state: only online printers in `idle/ready/standby/operational/finished` accept a job; `unknown/offline/error/preparing` are refused.
+- Printer HTTP clients no longer follow redirects: a 3xx is an error, so an API key or custom header is never forwarded to another origin.
+- Negative slice options are errors now (0 still means unset) instead of being silently ignored.
+- `printer_save` merges by default: updating one field keeps existing slots, key env vars and `http` config; pass `mode="replace"` for a full overwrite.
+- B-rep validity (`is_valid=false`) reaches the evidence verdict: a closed mesh on an invalid solid reports `warn`, not pass.
 
 ## What's new in 0.4.2
 

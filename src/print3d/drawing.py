@@ -9,15 +9,13 @@ the asset revision, so the sheet provably matches the model it documents.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import processes
-from .cad import clean_env, kill_group, read_result, tail
+from .cad import clean_env, read_result, tail
 from .errors import InvalidArgument, NotFound
 
 WORKER = Path(__file__).with_name("drawing_worker.py")
@@ -59,34 +57,6 @@ class DrawingResult:
             "timed_out": self.timed_out,
             "hint": self.hint,
         }
-
-    def feedback(self, *, max_output_chars: int = 2000) -> dict[str, Any]:
-        """Compact, model-facing summary."""
-
-        data: dict[str, Any] = {
-            "ok": self.ok,
-            "exit_code": self.exit_code,
-            "duration_s": round(self.duration_s, 2),
-            "checks": self.checks,
-        }
-        if self.files:
-            data["files"] = self.files
-        if self.error:
-            data["error"] = self.error
-        if self.timed_out:
-            data["timed_out"] = True
-        if self.warnings:
-            data["warnings"] = self.warnings
-        if self.stdout.strip():
-            data["stdout_tail"] = tail(self.stdout, max_output_chars)
-        if self.stderr.strip():
-            data["stderr_tail"] = tail(self.stderr, max_output_chars)
-        if not self.ok:
-            data["hint"] = self.hint or (
-                "Simplify the model or request fewer views (views='front,top') and retry."
-            )
-        return data
-
 
 def parse_views(views: str | None) -> list[str]:
     """Normalise a comma-separated view list, keeping the sheet order."""
@@ -158,33 +128,26 @@ def run_drawing(
     if not labels:
         command.append("--no-labels")
 
-    started = time.monotonic()
-    timed_out = False
-    stdout = stderr = ""
-    exit_code: int | None = None
-    try:
-        with processes.child(command, cwd=str(outdir), env=clean_env()) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_group(process)
-                stdout, stderr = process.communicate()
-            exit_code = process.returncode
-    except OSError as exc:
+    bounded = processes.run_bounded(
+        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
+    )
+    if bounded.start_error is not None:
         return DrawingResult(
             ok=False,
-            error=f"could not start the drawing interpreter {interpreter!r}: {exc}",
+            error=(
+                f"could not start the drawing interpreter {interpreter!r}: "
+                f"{bounded.start_error}"
+            ),
             hint="Set config.cad.python to a Python with build123d installed.",
-            duration_s=time.monotonic() - started,
+            duration_s=bounded.duration_s,
         )
-    duration = time.monotonic() - started
-
-    stdout = tail(stdout or "", max_output_chars)
-    stderr = tail(stderr or "", max_output_chars)
+    duration = bounded.duration_s
+    exit_code = bounded.exit_code
+    stdout = tail(bounded.stdout, max_output_chars)
+    stderr = tail(bounded.stderr, max_output_chars)
     payload = read_result(result_path)
 
-    if timed_out:
+    if bounded.timed_out:
         return DrawingResult(
             ok=False,
             exit_code=exit_code,

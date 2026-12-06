@@ -10,7 +10,6 @@ from mcp.server.fastmcp import FastMCP
 from ..assets import AssetStore, validate_asset_id
 from ..errors import (
     AdapterUnavailable,
-    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
@@ -34,11 +33,46 @@ from ..slicers import (
 from .common import (
     _apply_slot,
     _printer_entry,
-    _slice_options,
+    _require_printable,
+    _require_usable_revision,
+    _slice_options_from,
 )
+from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
+    def _prepare(
+        asset_id: str,
+        target: str,
+        revision: str,
+        *,
+        allow_open: bool,
+        action: str,
+    ) -> tuple[Any, AssetStore, str, Path]:
+        """Shared target/asset/STL resolution + print gate for plan and run."""
+        validate_asset_id(asset_id)
+        configured = rt.loaded.config.target(target)
+        assets = AssetStore(rt.workspace)
+        manifest = assets.load(asset_id)
+        rev = revision or assets.latest_revision(manifest) or ""
+        if not rev:
+            raise NotFound(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
+        matches = [item for item in manifest.get("revisions", []) if item.get("revision") == rev]
+        if not matches:
+            raise NotFound(
+                f"Revision {rev} not found on {asset_id}",
+                hint="Call model_show to list revisions.",
+            )
+        _require_usable_revision(manifest, rev)
+        stl = assets.revision_dir(asset_id, rev) / "model.stl"
+        if not stl.is_file():
+            raise NotFound(
+                f"Revision {rev} has no built model yet",
+                hint=f"Call model_build first, then {action}.",
+            )
+        _require_printable(stl, allow_open=allow_open, action=action)
+        return configured, assets, rev, stl
+
     @server.tool(
         name="slice_capabilities",
         description=(
@@ -119,11 +153,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
         name="slice_plan",
         description=(
             "Dry-run a slice: resolve the target presets, report bed size and model "
-            "checks, preview process/material options (material, layer_height, infill, "
-            "infill_density, walls, top_shells, bottom_shells, strength, bed_temp, "
-            "nozzle_temp, build_plate, flow_ratio, pressure_advance, line_width, outer_wall_line_width, inner_wall_line_width, top_surface_line_width, arc_fitting, fan_speed, aux_fan_speed, fan_first_layers), optionally pinned to "
-            "a printer filament slot (printer + slot: multi-tool or AMS). Read-only: it "
-            "reports the overrides and the slot material that slice_run would use."
+            "checks, preview process/material options (options={...}), optionally "
+            "pinned to a printer filament slot (printer + slot). Read-only."
         ),
     )
     def slice_plan(
@@ -132,77 +163,22 @@ def register(server: FastMCP, rt: Runtime) -> None:
         revision: str = "",
         printer: str = "",
         slot: int = -1,
-        build_plate: str = "",
-        material: str = "",
-        layer_height: float = 0,
-        infill: str = "",
-        infill_density: float = -1,
-        walls: int = 0,
-        top_shells: int = 0,
-        bottom_shells: int = 0,
-        strength: str = "",
-        bed_temp: int = 0,
-        nozzle_temp: int = 0,
-        flow_ratio: float = 0,
-        pressure_advance: float = -1,
-        line_width: float = 0,
-        outer_wall_line_width: float = 0,
-        inner_wall_line_width: float = 0,
-        top_surface_line_width: float = 0,
-        arc_fitting: bool = False,
-        fan_speed: int = -1,
-        aux_fan_speed: int = -1,
-        fan_first_layers: int = -1,
+        options: dict[str, Any] | None = None,
+        allow_open: bool = False,
     ) -> dict[str, Any]:
         try:
-            validate_asset_id(asset_id)
-            options = _slice_options(
-                material=material,
-                layer_height=layer_height,
-                infill=infill,
-                infill_density=infill_density,
-                walls=walls,
-                top_shells=top_shells,
-                bottom_shells=bottom_shells,
-                strength=strength,
-                bed_temp=bed_temp,
-                nozzle_temp=nozzle_temp,
-                build_plate=build_plate,
-                flow_ratio=flow_ratio,
-                pressure_advance=pressure_advance,
-                line_width=line_width,
-                outer_wall_line_width=outer_wall_line_width,
-                inner_wall_line_width=inner_wall_line_width,
-                top_surface_line_width=top_surface_line_width,
-                arc_fitting=arc_fitting,
-                fan_speed=fan_speed,
-                aux_fan_speed=aux_fan_speed,
-                fan_first_layers=fan_first_layers,
+            configured, assets, rev, stl = _prepare(
+                asset_id, target, revision, allow_open=allow_open, action="slice_plan"
             )
-            options, slot_info = _apply_slot(
-                rt, options, printer_id=printer, slot=slot, build_plate=build_plate
+            chosen = _slice_options_from(options)
+            chosen, slot_info = _apply_slot(
+                rt,
+                chosen,
+                printer_id=printer,
+                slot=slot,
+                build_plate=chosen.build_plate if chosen is not None else "",
             )
-            options_summary = options.resolved() if options is not None else None
-            configured = rt.loaded.config.target(target)
-            assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            rev = revision or assets.latest_revision(manifest) or ""
-            if not rev:
-                raise NotFound(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
-            matches = [
-                item for item in manifest.get("revisions", []) if item.get("revision") == rev
-            ]
-            if not matches:
-                raise NotFound(
-                    f"Revision {rev} not found on {asset_id}",
-                    hint="Call model_show to list revisions.",
-                )
-            stl = assets.revision_dir(asset_id, rev) / "model.stl"
-            if not stl.is_file():
-                raise NotFound(
-                    f"Revision {rev} has no built model yet",
-                    hint="Call model_build first, then slice_plan.",
-                )
+            options_summary = chosen.resolved() if chosen is not None else None
             problems: list[str] = []
             binary = None
             adapter = None
@@ -220,7 +196,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             bed = parse_machine_bed(machine)
             checks = stats_for_stl(stl)
             warnings: list[str] = []
-            if configured.overrides or options is not None:
+            if configured.overrides or chosen is not None:
                 warnings.append(
                     "overrides are applied to a private copy of the vendor presets at slice time"
                 )
@@ -244,12 +220,12 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 filament=filaments,
                 datadir=Path(configured.datadir).expanduser() if configured.datadir else None,
                 options=options_summary,
-                toolhead=int(options.toolhead) if options is not None else 0,
+                toolhead=int(chosen.toolhead) if chosen is not None else 0,
                 bed_mm=bed,
             )
             profile_overrides = {
-                "process": options.process_overrides() if options is not None else {},
-                "filament": options.filament_overrides() if options is not None else {},
+                "process": chosen.process_overrides() if options is not None else {},
+                "filament": chosen.filament_overrides() if options is not None else {},
             }
             command = (
                 build_command(
@@ -296,17 +272,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="slice_run",
         description=(
-            "Slice a built revision for a configured target with the external "
-            "slicer CLI selected by the target, optionally with process/material options (material implies "
-            "nozzle/bed temperatures; layer_height, infill, infill_density, walls, "
-            "top_shells, bottom_shells, strength override the process preset; flow_ratio and "
-            "pressure_advance override the filament flow/PA; line_width / outer_wall_line_width / "
-            "inner_wall_line_width / top_surface_line_width override extrusion widths; "
-            "arc_fitting emits G2/G3 arcs for rounder holes; fan_speed / aux_fan_speed / "
-            "fan_first_layers control part and auxiliary cooling; build_plate picks the plate; "
-            "printer + slot pin the G-code to a filament slot and take its material/colour). "
-            "Runs as an async job (poll job_status). confirm must be exactly "
-            "'SLICE <asset_id> <target>'."
+            "Slice a built revision for a configured target with the external slicer "
+            "CLI, optionally with options={...} (material implies temperatures; "
+            "printer + slot pin the G-code to a filament slot). Async: poll "
+            "job_status. confirm must be exactly 'SLICE <asset_id> <target>'."
         ),
     )
     def slice_run(
@@ -316,76 +285,25 @@ def register(server: FastMCP, rt: Runtime) -> None:
         revision: str = "",
         printer: str = "",
         slot: int = -1,
-        build_plate: str = "",
         timeout_s: float = 0,
-        material: str = "",
-        layer_height: float = 0,
-        infill: str = "",
-        infill_density: float = -1,
-        walls: int = 0,
-        top_shells: int = 0,
-        bottom_shells: int = 0,
-        strength: str = "",
-        bed_temp: int = 0,
-        nozzle_temp: int = 0,
-        flow_ratio: float = 0,
-        pressure_advance: float = -1,
-        line_width: float = 0,
-        outer_wall_line_width: float = 0,
-        inner_wall_line_width: float = 0,
-        top_surface_line_width: float = 0,
-        arc_fitting: bool = False,
-        fan_speed: int = -1,
-        aux_fan_speed: int = -1,
-        fan_first_layers: int = -1,
+        options: dict[str, Any] | None = None,
+        allow_open: bool = False,
     ) -> dict[str, Any]:
         try:
-            validate_asset_id(asset_id)
             expected = f"SLICE {asset_id} {target}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
-            options = _slice_options(
-                material=material,
-                layer_height=layer_height,
-                infill=infill,
-                infill_density=infill_density,
-                walls=walls,
-                top_shells=top_shells,
-                bottom_shells=bottom_shells,
-                strength=strength,
-                bed_temp=bed_temp,
-                nozzle_temp=nozzle_temp,
-                build_plate=build_plate,
-                flow_ratio=flow_ratio,
-                pressure_advance=pressure_advance,
-                line_width=line_width,
-                outer_wall_line_width=outer_wall_line_width,
-                inner_wall_line_width=inner_wall_line_width,
-                top_surface_line_width=top_surface_line_width,
-                arc_fitting=arc_fitting,
-                fan_speed=fan_speed,
-                aux_fan_speed=aux_fan_speed,
-                fan_first_layers=fan_first_layers,
+            confirm_or_raise(confirm, expected)
+            configured, assets, rev, stl = _prepare(
+                asset_id, target, revision, allow_open=allow_open, action="slice_run"
             )
-            options, slot_info = _apply_slot(
-                rt, options, printer_id=printer, slot=slot, build_plate=build_plate
+            chosen = _slice_options_from(options)
+            chosen, slot_info = _apply_slot(
+                rt,
+                chosen,
+                printer_id=printer,
+                slot=slot,
+                build_plate=chosen.build_plate if chosen is not None else "",
             )
-            options_summary = options.resolved() if options is not None else None
-            configured = rt.loaded.config.target(target)
-            assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            rev = revision or assets.latest_revision(manifest) or ""
-            if not rev:
-                raise NotFound(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
-            stl = assets.revision_dir(asset_id, rev) / "model.stl"
-            if not stl.is_file():
-                raise NotFound(
-                    f"Revision {rev} has no built model yet",
-                    hint="Call model_build first, then slice_run.",
-                )
+            options_summary = chosen.resolved() if chosen is not None else None
             adapter = rt.registry.create("slicer", normalise_slicer(configured.slicer))
             binary = adapter.find(configured.slicer_path)
             if binary is None:
@@ -414,7 +332,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     slice_dir,
                     timeout_s=budget,
                     slicer_path=configured.slicer_path,
-                    options=options,
+                    options=chosen,
                     flow_calibration=printer_cfg.flow_calibration if printer_cfg else None,
                     slots=printer_cfg.slots if printer_cfg else None,
                     toolhead_count=printer_cfg.toolheads if printer_cfg else None,
@@ -429,7 +347,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     slicer=info,
                     options=options_summary,
                 )
-                rt.record_write(f"slices/{slice_id}/slice.json")
                 if not result.ok:
                     raise AdapterUnavailable(
                         result.error or "Slicing failed",
@@ -542,14 +459,35 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     hint="Use action=capabilities|inspect|plan|run.",
                 )
             )
-        fields = dict(options or {})
-        fields.setdefault("asset_id", asset_id)
-        fields.setdefault("target", target)
-        if revision:
-            fields.setdefault("revision", revision)
-        if action == "run":
-            fields.setdefault("confirm", confirm)
+        pool = dict(options or {})
+        asset = asset_id or str(pool.pop("asset_id", "") or "")
+        target_name = target or str(pool.pop("target", "") or "")
+        rev = revision or str(pool.pop("revision", "") or "")
+        printer_name = str(pool.pop("printer", "") or "")
+        slot_number = int(pool.pop("slot", -1) or -1)
+        allow_open = bool(pool.pop("allow_open", False))
+        timeout = float(pool.pop("timeout_s", 0) or 0)
         try:
-            return slice_plan(**fields) if action == "plan" else slice_run(**fields)
+            if action == "plan":
+                return slice_plan(
+                    asset,
+                    target_name,
+                    revision=rev,
+                    printer=printer_name,
+                    slot=slot_number,
+                    options=pool or None,
+                    allow_open=allow_open,
+                )
+            return slice_run(
+                asset,
+                target_name,
+                confirm,
+                revision=rev,
+                printer=printer_name,
+                slot=slot_number,
+                timeout_s=timeout,
+                options=pool or None,
+                allow_open=allow_open,
+            )
         except TypeError as exc:
             return tool_error(InvalidArgument(f"invalid slice options: {exc}"))

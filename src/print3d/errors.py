@@ -31,6 +31,7 @@ class ErrorCode(StrEnum):
     ADAPTER_UNAVAILABLE = "adapter_unavailable"
     CAD_EXTRA_MISSING = "cad_extra_missing"
     BLENDER_TOO_OLD = "blender_too_old"
+    NOT_PRINTABLE = "not_printable"
     JOB_NOT_FOUND = "job_not_found"
     JOB_INVALID_STATE = "job_invalid_state"
     NOT_IMPLEMENTED = "not_implemented"

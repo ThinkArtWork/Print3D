@@ -9,6 +9,7 @@
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
+> - 0.4.3（Windows 回归中）修复失败构建遮蔽上一版、未知打印机状态可发送、跨源重定向泄露密钥、负数切片参数被静默忽略、`printer_save` 更新丢字段，并把 OCC `is_valid` 纳入证据判决；详见 README「0.4.3 修复」。
 > - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。
 >
 > 文中命令统一写 `print3d`：
@@ -448,6 +449,7 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
 - 旧名 `blender_run` 仍可按名调用，但不再出现在 `list_tools` 里。
 - 渲染默认为 `render="views"`：四视图 400×300、16 spp、Cycles，一次约 5 秒；`"hero"` 是 1200×900、64 spp 的单角度特写；`"turntable"` 出 8 帧环绕图和 GIF；`"none"` 关闭渲染。渲染失败不会让构建失败，只会记在 `warnings` / `render.error`。
 - `save_blend=False` 可跳过 `scene.blend`；`mesh_fit` 等内部调用已经关闭渲染，不会多花时间。
+- 导出前自动修复几何：合并重复顶点、重算法线、尝试补洞；修复前后边界/非流形边数写进 `facts.repair`。补不干净时仍会被水密门禁拦下，不会假装成功。
 - 每次运行的场景事实（对象、顶点、面、尺寸、隐藏对象、材质、修改器、包围盒）写进 revision 的 `build` 记录，并在该 revision 目录归档为 `facts.json`。
 - 传 `spec=`（尺寸/特征声明）后，结果里的 `evidence` 会同时给出几何、尺寸、可打印性三个判决，和 build123d 资产用同一套尺子。
 - 场景从空场景开始，`--factory-startup` 的默认立方体不会混进 STL。缺 Cycles addon 时回退 EEVEE，并在 `warnings` 里报 `render_engine_fallback`。
@@ -627,6 +629,7 @@ model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
 - `iou` 是声明视图的原始值；`shape_iou` 只做诊断；`better_pose` 只是旋转/镜像提示，不会替换 IoU；
 - `severity` 是启发式分级，`advisory=true`、`blocking=false`，不会自动阻断切片；
 - 返回参考图与 overlay PNG。overlay 只写 `cache/likeness/`，不改资产；
+- 多视图用 `masks={"front": "front.png", "top": "top.png"}` 一次传每个视图各自的 mask：返回 `views[]`、`mean_iou` 与最差视图 `worst_view`；每个视图独立 overlay；
 - Print3D **不自动分割照片**。mask 必须由你或宿主提供；没有比例尺/已知尺寸平面时，不要给绝对 `mm_per_px`。
 
 #### 特征测量与版本对比
@@ -765,18 +768,21 @@ model_build → printability_check → （有问题）orientation_plan → 改�
 
 ```text
 slice_capabilities()
-slice_plan(asset_id="a_…", target="u1", material="PETG", layer_height=0.24)
+slice_plan(asset_id="a_…", target="u1",
+           options={"material": "PETG", "layer_height": 0.24})
 ```
 
 `slice_plan` 不写文件，返回：解析到的 presets、将执行的命令、几何检查、参数摘要，以及 `slice_run` 需要的**精确确认串**（形如 `SLICE <asset_id> u1`）。
+
+`slice_plan` 与 `slice_run` 默认都有水密门禁：STL 有边界边/非流形边或为空时直接返回 `not_printable`，不会把开口模型送去切片。确属故意开口（例如后续手工补面）时才传 `allow_open=True`；`model_build` / `blender_scene` 的结果里也有 `print_gate` 或几何判决，可在建模阶段就看到。
 
 ### 8.3 运行与检查
 
 ```text
 slice_run(asset_id="a_…", target="u1",
           confirm="SLICE a_… u1",
-          material="PETG", layer_height=0.24,
-          infill="gyroid", infill_density=30, strength="strong")
+          options={"material": "PETG", "layer_height": 0.24,
+                   "infill": "gyroid", "infill_density": 30, "strength": "strong"})
   → job_id
 slice_inspect(slice_id="s_…")
 ```
@@ -850,7 +856,7 @@ printer_save(printer_id="u1", adapter="moonraker", base_url="http://192.168.1.50
              confirm="SAVE PRINTER u1")
 ```
 
-`printer_save` 按 `printer_id` upsert；`printer_remove(printer_id="u1", confirm="REMOVE PRINTER u1")` 删除。
+`printer_save` 按 `printer_id` upsert，默认 `mode="merge"`：只更新传入字段，未传的 `slots`、`api_key_env`、`http`、`model`、`enabled` 等保持原值；需要把打印机重置为调用内容时传 `mode="replace"`。`printer_remove(printer_id="u1", confirm="REMOVE PRINTER u1")` 删除。
 
 ### 9.2 适配器
 
@@ -880,7 +886,7 @@ send(..., start=false)                     # 只上传，不启动
 printer_cancel("u1", confirm="CANCEL PRINT u1")
 ```
 
-`send` 的前置检查：切片成功、G-code 存在、打印机 idle、切片目标的 `printer_model` 与打印机 `model` 一致、耗材槽匹配。任一不满足直接拒绝，不做自动重试。
+`send` 的前置检查：切片成功、G-code 存在、打印机在线且处于 **idle / ready / standby / operational / finished** 之一（`unknown`、`offline`、`error`、`preparing` 一律拒绝，不再把未知状态当作空闲）、切片目标的 `printer_model` 与打印机 `model` 一致、耗材槽匹配。任一不满足直接拒绝，不做自动重试。打印机 HTTP 客户端不跟随 3xx 重定向，避免把 API Key 或自定义头转给其它源。
 
 默认 `start=true`，上传后立即开始。真实打印是不可逆的物理动作，第一次建议：
 
@@ -1125,7 +1131,7 @@ reference_import(path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp
 ```text
 printability_check(asset_id, target="u1")
 → orientation_plan(asset_id, target="u1")
-→ slice_plan(asset_id, "u1", material="PLA")
+→ slice_plan(asset_id, "u1", options={"material": "PLA"})
 → slice_run(..., confirm="SLICE <asset_id> u1")
 → slice_inspect(slice_id)
 → printer_status("u1")

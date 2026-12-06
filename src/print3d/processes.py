@@ -32,7 +32,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -405,6 +407,63 @@ def child(
     finally:
         if IS_WINDOWS:  # pragma: no cover - Windows only
             _release_job(process)
+
+
+@dataclass(frozen=True, slots=True)
+class Bounded:
+    """Outcome of one bounded child run.
+
+    ``start_error`` is set when the program could not be launched at all; the
+    caller keeps ownership of the user-facing wording (interpreter path, config
+    key) because only it knows which component was being started.
+    """
+
+    stdout: str
+    stderr: str
+    exit_code: int | None
+    duration_s: float
+    timed_out: bool
+    start_error: str | None = None
+
+
+def run_bounded(
+    command: Sequence[str],
+    *,
+    cwd: str | os.PathLike[str] | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> Bounded:
+    """Run ``command`` to completion, killing the whole tree on timeout.
+
+    This is the one place that implements the "start isolated, wait with a
+    budget, terminate the group, drain the pipes" sequence shared by the CAD,
+    drawing, feature, fit, slicer, Blender and local-generator workers.
+    """
+
+    started = time.monotonic()
+    try:
+        with child(command, cwd=cwd, env=env) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                terminate_tree(process)
+                stdout, stderr = process.communicate()
+                return Bounded(
+                    stdout or "",
+                    stderr or "",
+                    process.returncode,
+                    time.monotonic() - started,
+                    True,
+                )
+            return Bounded(
+                stdout or "",
+                stderr or "",
+                process.returncode,
+                time.monotonic() - started,
+                False,
+            )
+    except OSError as exc:
+        return Bounded("", "", None, time.monotonic() - started, False, str(exc))
 
 
 # --------------------------------------------------------------- reporting ----

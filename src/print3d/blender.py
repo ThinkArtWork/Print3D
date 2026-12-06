@@ -24,7 +24,6 @@ import os
 import re
 import shutil
 import subprocess
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -334,37 +333,27 @@ def run_blender(
     if extra:
         command.extend(["--", *extra])
 
-    started = time.monotonic()
-    stdout = stderr = ""
-    exit_code: int | None = None
-    try:
-        with processes.child(command, cwd=directory, env=env) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                processes.terminate_tree(process)
-                stdout, stderr = process.communicate()
-                elapsed = time.monotonic() - started
-                return BlenderResult(
-                    ok=False,
-                    exit_code=None,
-                    duration_s=elapsed,
-                    stdout=(stdout or "")[-max_output_chars:],
-                    stderr=(stderr or "")[-max_output_chars:],
-                    timed_out=True,
-                    error=f"Blender exceeded the {timeout_s:g}s budget",
-                    hint=(
-                        "Reduce subdivision/modifier counts or the render size, "
-                        "or raise render.timeout_s."
-                    ),
-                )
-            exit_code = process.returncode
-    except OSError as exc:
-        return BlenderResult(ok=False, error=f"Could not start Blender: {exc}")
-
-    elapsed = time.monotonic() - started
-    stdout = (stdout or "")[-max_output_chars:]
-    stderr = (stderr or "")[-max_output_chars:]
+    bounded = processes.run_bounded(command, cwd=directory, env=env, timeout=timeout_s)
+    if bounded.start_error is not None:
+        return BlenderResult(ok=False, error=f"Could not start Blender: {bounded.start_error}")
+    if bounded.timed_out:
+        return BlenderResult(
+            ok=False,
+            exit_code=None,
+            duration_s=bounded.duration_s,
+            stdout=bounded.stdout[-max_output_chars:],
+            stderr=bounded.stderr[-max_output_chars:],
+            timed_out=True,
+            error=f"Blender exceeded the {timeout_s:g}s budget",
+            hint=(
+                "Reduce subdivision/modifier counts or the render size, "
+                "or raise render.timeout_s."
+            ),
+        )
+    elapsed = bounded.duration_s
+    exit_code = bounded.exit_code
+    stdout = bounded.stdout[-max_output_chars:]
+    stderr = bounded.stderr[-max_output_chars:]
     unsupported = parse_unsupported(stdout)
     if unsupported:
         found = str(unsupported.get("version") or "unknown")

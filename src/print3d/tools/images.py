@@ -10,7 +10,6 @@ from mcp.server.fastmcp import FastMCP
 from ..assets import validate_name
 from ..errors import (
     AdapterUnavailable,
-    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
@@ -21,6 +20,7 @@ from .common import (
     _image_result,
     _image_settings,
 )
+from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -39,11 +39,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             name = validate_name(name)
             expected = f"IMPORT {name}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             source = Path(path).expanduser()
             if not source.is_absolute():
                 source = Path.cwd() / source
@@ -82,7 +78,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 model="upload",
             )
             relative = rt.workspace.rel(store.directory(meta["reference_id"]) / meta["file"])
-            rt.record_write(relative)
             return {
                 "ok": True,
                 "writes_performed": True,
@@ -122,11 +117,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             name = validate_name(name)
             expected = f"IMAGE {name}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             if not isinstance(prompt, str) or not prompt.strip():
                 raise InvalidArgument(
                     "prompt must not be empty",
@@ -164,7 +155,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
             )
             image_path = store.directory(meta["reference_id"]) / meta["file"]
             relative = rt.workspace.rel(image_path)
-            rt.record_write(relative)
 
             payload = {
                 "ok": True,

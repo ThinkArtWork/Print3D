@@ -10,9 +10,7 @@ core install deliberately does not depend on.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,7 +18,7 @@ from typing import Any
 import numpy as np
 
 from . import processes
-from .cad import clean_env, kill_group, read_result, tail
+from .cad import clean_env, read_result, tail
 from .errors import InvalidArgument, NotFound, Print3DError
 from .jobs import sha256_file
 from .printability import _ray_hits, mesh_from_stl
@@ -327,28 +325,6 @@ class StepFeatureResult:
     hint: str | None = None
     stderr: str = ""
 
-    def feedback(self, *, max_output_chars: int = 2000) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "ok": self.ok,
-            "available": self.ok,
-            "holes": self.holes,
-            "hole_count": len(self.holes),
-            "planes": self.planes,
-            "gaps": self.gaps,
-            "min_parallel_gap_mm": self.min_parallel_gap_mm,
-            "duration_s": round(self.duration_s, 2),
-        }
-        if self.error:
-            data["error"] = self.error
-        if self.code:
-            data["error_code"] = self.code
-        if not self.ok and self.hint:
-            data["hint"] = self.hint
-        if self.stderr.strip() and not self.ok:
-            data["stderr_tail"] = tail(self.stderr, max_output_chars)
-        return data
-
-
 def run_step_features(
     step: str | os.PathLike[str],
     *,
@@ -378,30 +354,24 @@ def run_step_features(
         str(step_path),
         str(result_path),
     ]
-    started = time.monotonic()
-    timed_out = False
-    stdout = stderr = ""
-    exit_code: int | None = None
-    try:
-        with processes.child(command, cwd=str(outdir), env=clean_env()) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_group(process)
-                stdout, stderr = process.communicate()
-            exit_code = process.returncode
-    except OSError as exc:
+    bounded = processes.run_bounded(
+        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
+    )
+    if bounded.start_error is not None:
         return StepFeatureResult(
             ok=False,
-            error=f"could not start the feature interpreter {interpreter!r}: {exc}",
+            error=(
+                f"could not start the feature interpreter {interpreter!r}: "
+                f"{bounded.start_error}"
+            ),
             hint="Set config.cad.python to a Python with build123d/OCP installed.",
-            duration_s=time.monotonic() - started,
+            duration_s=bounded.duration_s,
         )
-    duration = time.monotonic() - started
-    stderr = tail(stderr or "", MAX_OUTPUT_CHARS)
+    duration = bounded.duration_s
+    exit_code = bounded.exit_code
+    stderr = tail(bounded.stderr, MAX_OUTPUT_CHARS)
     payload = read_result(result_path)
-    if timed_out:
+    if bounded.timed_out:
         return StepFeatureResult(
             ok=False,
             duration_s=duration,

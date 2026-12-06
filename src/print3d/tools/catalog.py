@@ -10,7 +10,6 @@ from mcp.server.fastmcp import FastMCP
 
 from ..assets import AssetStore, validate_asset_id
 from ..errors import (
-    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
@@ -20,6 +19,7 @@ from ..runtime import Runtime, job_payload, tool_error
 from ..viewer import (
     viewer_alias_path,
 )
+from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -43,11 +43,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_asset_id(asset_id)
             expected = f"EXPORT {asset_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             assets = AssetStore(rt.workspace)
             manifest = assets.load(asset_id)
             target = revision or assets.latest_revision(manifest)

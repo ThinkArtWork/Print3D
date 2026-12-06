@@ -7,14 +7,12 @@ worker measures; the caller decides pass/fail with the declared checks.
 
 from __future__ import annotations
 
-import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import processes
-from .cad import clean_env, kill_group, read_result, tail
+from .cad import clean_env, read_result, tail
 from .errors import NotFound
 
 WORKER = Path(__file__).with_name("fit_worker.py")
@@ -65,30 +63,21 @@ def run_fit(
         str(second),
         str(result_path),
     ]
-    started = time.monotonic()
-    timed_out = False
-    stderr = ""
-    exit_code: int | None = None
-    try:
-        with processes.child(command, cwd=str(outdir), env=clean_env()) as process:
-            try:
-                _stdout, stderr = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_group(process)
-                _stdout, stderr = process.communicate()
-            exit_code = process.returncode
-    except OSError as exc:
+    bounded = processes.run_bounded(
+        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
+    )
+    if bounded.start_error is not None:
         return FitResult(
             ok=False,
-            error=f"could not start the fit interpreter {interpreter!r}: {exc}",
+            error=f"could not start the fit interpreter {interpreter!r}: {bounded.start_error}",
             hint="Set config.cad.python to a Python with build123d/OCP installed.",
-            duration_s=time.monotonic() - started,
+            duration_s=bounded.duration_s,
         )
-    duration = time.monotonic() - started
-    stderr = tail(stderr or "", MAX_OUTPUT_CHARS)
+    duration = bounded.duration_s
+    exit_code = bounded.exit_code
+    stderr = tail(bounded.stderr, MAX_OUTPUT_CHARS)
     payload = read_result(result_path)
-    if timed_out:
+    if bounded.timed_out:
         return FitResult(
             ok=False,
             error=f"fit measurement exceeded the {timeout_s:g}s budget",

@@ -7,9 +7,10 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from ..assets import validate_asset_id
-from ..errors import ConfirmationMismatch, Print3DError
+from ..errors import Print3DError
 from ..report import build_report
 from ..runtime import Runtime, tool_error
+from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -32,11 +33,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_asset_id(asset_id)
             expected = f"REPORT {asset_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             result = build_report(
                 rt,
                 asset_id,
@@ -44,7 +41,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 note=note,
                 compare_revision=compare_revision,
             )
-            rt.record_write(result["file"])
             return result
         except Print3DError as exc:
             return tool_error(exc)

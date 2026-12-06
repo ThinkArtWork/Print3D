@@ -16,7 +16,6 @@ from ..cad import run_script
 from ..drawing import DEFAULT_VIEWS as DRAWING_VIEWS
 from ..drawing import run_drawing
 from ..errors import (
-    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
@@ -41,8 +40,11 @@ from ..workspace import atomic_write_bytes, atomic_write_text
 from .common import (
     _asset_viewer,
     _image_result,
+    _print_gate,
     _reference_meta,
+    _require_usable_revision,
 )
+from .confirm import confirm_or_raise
 
 RENDER_META = "render-meta.json"
 
@@ -101,11 +103,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             target = asset_id or name
             expected = f"WRITE {target}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             if not isinstance(script, str) or not script.strip():
                 raise InvalidArgument(
                     "script must not be empty",
@@ -193,7 +191,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 spec=stored_spec,
                 mask=mask_path,
             )
-            rt.record_write(f"assets/{manifest['asset_id']}/{record['revision']}/model.py")
             return {
                 "ok": True,
                 "writes_performed": True,
@@ -243,11 +240,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_asset_id(asset_id)
             expected = f"BUILD {asset_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             assets = AssetStore(rt.workspace)
             manifest = assets.load(asset_id)
             if manifest.get("kind", "build123d") != "build123d":
@@ -289,21 +282,29 @@ def register(server: FastMCP, rt: Runtime) -> None:
             )
 
             stored: dict[str, Path] = {}
-            for value in result.artifacts.values():
-                path = Path(value)
-                if path.is_file():
-                    stored[f"model{path.suffix or '.stl'}"] = path
+            if result.ok:
+                for value in result.artifacts.values():
+                    path = Path(value)
+                    if path.is_file():
+                        stored[f"model{path.suffix or '.stl'}"] = path
             build = result.to_dict()
             if input_record:
                 build["input"] = input_record
-                rt.record_write(f"assets/{asset_id}/{target}/{INPUT_STEP}")
-            record = assets.record_build(
-                asset_id,
-                target,
-                build=build,
-                artifacts=stored,
-            )
-            rt.record_write(f"assets/{asset_id}/{target}/model.stl")
+            if result.ok:
+                assets.record_build(
+                    asset_id,
+                    target,
+                    build=build,
+                    artifacts=stored,
+                )
+            else:
+                assets.fail_revision(
+                    asset_id,
+                    target,
+                    error=result.error or "Build failed",
+                    hint=result.hint,
+                    build=build,
+                )
 
             validation: dict[str, Any] | None = None
             spec_path = assets.revision_dir(asset_id, target) / "spec.json"
@@ -332,7 +333,11 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     }
 
             viewer: dict[str, Any] = {}
+            print_gate: dict[str, Any] | None = None
             if result.ok:
+                stl_path = assets.revision_dir(asset_id, target) / "model.stl"
+                if stl_path.is_file():
+                    print_gate = _print_gate(stl_path)
                 viewer = _asset_viewer(rt, assets, assets.load(asset_id), selected=target)
 
             hint = (
@@ -348,6 +353,12 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 hint = result.hint or (
                     "Build failed; read error/stderr_tail above, fix model.py and "
                     "call model_write, then model_build again."
+                )
+            elif print_gate and print_gate["status"] == "fail":
+                hint = (
+                    "Build succeeded, but the mesh is not watertight; slicing will refuse "
+                    "it. Read print_gate, fix the script (merge solids, close holes), then "
+                    "call model_write and model_build again."
                 )
             elif validation and validation.get("status") == "fail":
                 hint = (
@@ -379,7 +390,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "timed_out": result.timed_out,
                 "checks": result.checks,
                 "validation": validation,
-                "artifacts": sorted(record["artifacts"]),
+                "print_gate": print_gate,
+                "status": "built" if result.ok else "failed",
+                "artifacts": sorted(stored),
                 **({"input": stored_input} if stored_input else {}),
                 "error": result.error,
                 "error_code": result.code,
@@ -417,11 +430,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_asset_id(asset_id)
             expected = f"DRAWING {asset_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             assets = AssetStore(rt.workspace)
             manifest = assets.load(asset_id)
             target = revision or assets.latest_revision(manifest)
@@ -484,8 +493,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 },
                 files=files,
             )
-            for name in sorted(files):
-                rt.record_write(f"assets/{asset_id}/{target}/{name}")
             drawing = record_out.get("drawing") or {}
             return {
                 "ok": True,
@@ -543,6 +550,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     f"Asset {asset_id} has no revisions",
                     hint="Call model_write first.",
                 )
+            _require_usable_revision(manifest, target)
             directory = assets.revision_dir(asset_id, target)
             stl = directory / "model.stl"
             if not stl.is_file():
@@ -743,11 +751,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             token = validate_asset_id(asset_id)
             expected = f"VIEW {token}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
 
             assets = AssetStore(rt.workspace)
             manifest = assets.load(token)
