@@ -108,10 +108,6 @@ class Workspace:
     def logs_dir(self) -> Path:
         return self.root / "logs"
 
-    @property
-    def audit_log(self) -> Path:
-        return self.logs_dir / "audit.jsonl"
-
     def job_dir(self, job_id: str) -> Path:
         return self.jobs_dir / job_id
 

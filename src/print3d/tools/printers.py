@@ -13,7 +13,6 @@ from ..config import (
 )
 from ..errors import (
     ConfigError,
-    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
@@ -47,6 +46,7 @@ from .common import (
     _printer_capabilities,
     _printer_entry,
 )
+from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -205,7 +205,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
             "single-nozzle AMS machines use one slot per AMS slot. build_plates restricts "
             "the plate ids this printer accepts; plate_keys lists JSON fields to auto-detect "
             "the plate; flow_calibration configures vendor calibration G-code / factors URL. "
-            "WRITES the config: "
+            "mode='merge' (default) keeps omitted fields from an existing printer; "
+            "mode='replace' writes exactly this call. WRITES the config: "
             "confirm must be exactly 'SAVE PRINTER <printer_id>'. Adapters: moonraker, "
             "octoprint, bambu_lan, prusalink, http."
         ),
@@ -216,29 +217,26 @@ def register(server: FastMCP, rt: Runtime) -> None:
         adapter: str = "moonraker",
         base_url: str = "",
         model: str = "",
-        toolheads: int = 1,
+        toolheads: int = 0,
         serial: str = "",
         api_key_env: str = "",
         access_code_env: str = "",
         username: str = "",
         password_env: str = "",
-        storage: str = "local",
+        storage: str = "",
         http: dict[str, Any] | None = None,
         slots: list[dict[str, Any]] | None = None,
         build_plate: str = "",
         build_plates: list[str] | None = None,
         plate_keys: list[str] | None = None,
         flow_calibration: dict[str, Any] | None = None,
-        enabled: bool = True,
+        enabled: bool | None = None,
+        mode: str = "merge",
     ) -> dict[str, Any]:
         try:
             validate_printer_id(printer_id)
             expected = f"SAVE PRINTER {printer_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             chosen = (adapter or "").lower()
             known_adapters = rt.registry.names("printer")
             if chosen not in known_adapters:
@@ -251,24 +249,43 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "base_url is required",
                     hint=("Moonraker: http://printer.local:7125 ; OctoPrint: http://printer.local"),
                 )
-            if not 1 <= int(toolheads) <= 9:
+            style = (mode or "merge").strip().lower()
+            if style not in {"merge", "replace"}:
+                raise InvalidArgument(
+                    f"Unknown mode {mode!r}",
+                    hint="mode='merge' keeps omitted fields; mode='replace' writes the call as-is.",
+                )
+            if style == "merge":
+                existing = next(
+                    (item for item in rt.loaded.config.printers if item.id == printer_id),
+                    None,
+                )
+            else:
+                existing = None
+
+            def keep(value: str, previous: str | None) -> str | None:
+                return value.strip() or previous
+
+            heads = int(toolheads) if toolheads else int(existing.toolheads if existing else 1)
+            if not 1 <= heads <= 9:
                 raise InvalidArgument(
                     "toolheads must be between 1 and 9",
                     hint="Snapmaker U1 has 4 toolheads; a Bambu X3D-style machine can have 9.",
                 )
-            if chosen == "bambu_lan" and not serial.strip():
+            if chosen == "bambu_lan" and not (serial.strip() or (existing.serial if existing else "")):
                 raise InvalidArgument(
                     "bambu_lan printers need a serial",
                     hint="Find the serial under Settings > Device on the printer (or in Bambu Studio).",
                 )
+            merged_http = http if http is not None else dict(existing.http or {}) if existing else {}
             if chosen == "http":
-                validate_http_config(http or {})
-            slot_table = normalise_slots(slots, toolheads=int(toolheads))
-            plate = normalise_build_plate(build_plate)
-            existing = next(
-                (item for item in rt.loaded.config.printers if item.id == printer_id),
-                None,
+                validate_http_config(merged_http)
+            slot_table = (
+                normalise_slots(slots, toolheads=heads)
+                if slots is not None
+                else list(existing.slots or []) if existing else []
             )
+            plate = normalise_build_plate(build_plate) or (existing.build_plate if existing else "")
             if not build_plates and existing is not None:
                 build_plates = list(existing.build_plates or [])
             if not plate_keys and existing is not None:
@@ -282,16 +299,16 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 id=printer_id,
                 adapter=chosen,
                 base_url=base_url.strip(),
-                model=model.strip() or None,
-                toolheads=int(toolheads),
-                serial=serial.strip() or None,
-                enabled=bool(enabled),
-                api_key_env=api_key_env.strip() or None,
-                access_code_env=access_code_env.strip() or None,
-                username=username.strip() or None,
-                password_env=password_env.strip() or None,
-                storage=storage.strip() or "local",
-                http=http or {},
+                model=keep(model, existing.model if existing else None),
+                toolheads=heads,
+                serial=keep(serial, existing.serial if existing else None),
+                enabled=bool(enabled) if enabled is not None else bool(existing.enabled if existing else True),
+                api_key_env=keep(api_key_env, existing.api_key_env if existing else None),
+                access_code_env=keep(access_code_env, existing.access_code_env if existing else None),
+                username=keep(username, existing.username if existing else None),
+                password_env=keep(password_env, existing.password_env if existing else None),
+                storage=storage.strip() or (existing.storage if existing else "local"),
+                http=merged_http,
                 slots=slot_table,
                 build_plate=plate,
                 build_plates=supported_plates,
@@ -302,6 +319,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             return {
                 "ok": True,
                 "writes_performed": True,
+                "mode": style,
                 "printer": entry.model_dump(mode="json", exclude_none=True),
                 "config_path": str(path),
                 "hint": f"Call printer_status({printer_id!r}) to test the connection.",
@@ -320,11 +338,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_printer_id(printer_id)
             expected = f"REMOVE PRINTER {printer_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             _printer_entry(rt, printer_id)
             path = remove_printer(rt.loaded, printer_id)
             return {
@@ -359,11 +373,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             validate_slice_id(slice_id)
             validate_printer_id(printer_id)
             expected = f"PRINT {printer_id} {slice_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             store = SliceStore(rt.workspace)
             record = store.load(slice_id)
             if not record.get("ok"):
@@ -492,6 +502,14 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         f"Printer {printer_id} is busy ({state.state})",
                         hint="Wait for it to finish, or call printer_cancel first.",
                     )
+                if not state.ready:
+                    raise InvalidArgument(
+                        f"Printer {printer_id} is not ready ({state.state})",
+                        hint=(
+                            "Only online printers in idle/ready/standby/finished accept "
+                            "a new job; check printer_status."
+                        ),
+                    )
                 if flow_calibrate:
                     configured = bool((entry.flow_calibration or {}).get("enable_gcode")) and hasattr(
                         adapter, "set_flow_calibrate"
@@ -553,6 +571,12 @@ def register(server: FastMCP, rt: Runtime) -> None:
                                 f"Printer {printer_id} became busy ({current.state}) "
                                 "before the upload started",
                                 hint="Wait for it to finish, then send again.",
+                            )
+                        if not current.ready:
+                            raise InvalidArgument(
+                                f"Printer {printer_id} is not ready ({current.state}) "
+                                "before the upload started",
+                                hint="Check printer_status, then send again.",
                             )
                         if sha256_file(gcode) != gcode_sha256:
                             raise InvalidArgument(
@@ -630,11 +654,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_printer_id(printer_id)
             expected = f"CANCEL PRINT {printer_id}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             entry = _printer_entry(rt, printer_id)
             adapter = build_printer(entry, secrets=rt.secrets)
             adapter.cancel()

@@ -19,14 +19,13 @@ from ..cloud import build_provider, download_model, to_stl
 from ..errors import (
     AdapterUnavailable,
     ConfigError,
-    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
 )
 from ..evaluation import normalise_spec
-from ..evidence import evidence
-from ..images import MAX_IMAGE_BYTES, sniff_image_mime
+from ..evidence import evidence, size_spec
+from ..images import MAX_IMAGE_BYTES
 from ..local_mesh import DEFAULT_TIMEOUT_S as LOCAL_GENERATION_TIMEOUT
 from ..local_mesh import run_local
 from ..mesh import stats_for_stl
@@ -38,7 +37,9 @@ from ..script_policy import summarise
 from ..workspace import atomic_write_bytes
 from .common import (
     _asset_viewer,
+    _image_input,
 )
+from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -76,11 +77,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             token = validate_asset_id(asset_id) if asset_id else validate_name(name)
             expected = f"BLENDER {token}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
 
             render_options = render_spec(render) if render else None
             issues = check_blender_script(script)
@@ -101,17 +98,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
 
             image_path: Path | None = None
             if image:
-                image_path = Path(image).expanduser().resolve()
-                if not image_path.is_file():
-                    raise NotFound(
-                        f"Image not found: {image_path}",
-                        hint="Pass a PNG/JPEG/WebP path or omit image=.",
-                    )
-                if not sniff_image_mime(image_path.read_bytes()):
-                    raise InvalidArgument(
-                        f"Not a PNG/JPEG/WebP image: {image_path.name}",
-                        hint="Convert the reference to PNG or JPEG first.",
-                    )
+                image_path = _image_input(
+                    image, hint="Pass a PNG/JPEG/WebP path or omit image=."
+                )
 
             checks = summarise(issues)
             spec_doc = normalise_spec(spec) if spec else None
@@ -188,7 +177,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 artifacts=stored,
                 status="built",
             )
-            rt.record_write(f"assets/{manifest['asset_id']}/{revision}/model.stl")
 
             stl_path = Path(
                 stored.get("model.stl")
@@ -252,11 +240,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             name = validate_name(name)
             expected = f"FIT {name}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             if bool(source) == bool(asset_id):
                 raise InvalidArgument(
                     "Pass exactly one of source= or asset_id=",
@@ -327,17 +311,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
 
             image_path: Path | None = None
             if image:
-                image_path = Path(image).expanduser().resolve()
-                if not image_path.is_file():
-                    raise NotFound(
-                        f"Image not found: {image_path}",
-                        hint="Pass a PNG/JPEG/WebP path or omit image=.",
-                    )
-                if not sniff_image_mime(image_path.read_bytes()):
-                    raise InvalidArgument(
-                        f"Not a PNG/JPEG/WebP image: {image_path.name}",
-                        hint="Convert the reference to PNG or JPEG first.",
-                    )
+                image_path = _image_input(
+                    image, hint="Pass a PNG/JPEG/WebP path or omit image=."
+                )
 
             manifest = assets.create(name, kind="blender")
             record = assets.add_revision(
@@ -387,10 +363,17 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     build=result.to_dict(),
                     artifacts=stored,
                 )
-                rt.record_write(f"assets/{manifest['asset_id']}/{revision}/model.stl")
 
             viewer: dict[str, Any] = {}
+            accuracy: dict[str, Any] | None = None
             if result.ok:
+                stl_path = assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
+                if stl_path.is_file():
+                    accuracy = evidence(
+                        stl_path,
+                        checks=result.checks,
+                        spec=size_spec(exact, uniform),
+                    )
                 viewer = _asset_viewer(
                     rt,
                     assets,
@@ -398,12 +381,18 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     selected=revision,
                 )
 
-            hint = (
-                "Open viewer_file to inspect the fitted mesh, then call model_preview "
-                "or printability_check."
-                if result.ok
-                else "Read stderr_tail, check the source mesh, then call mesh_fit again."
-            )
+            if not result.ok:
+                hint = "Read stderr_tail, check the source mesh, then call mesh_fit again."
+            elif accuracy and accuracy.get("verdict") == "fail":
+                hint = (
+                    "The fitted mesh failed the automatic accuracy gate: read accuracy.spec "
+                    "for the size deviation, then refit or fix the source mesh."
+                )
+            else:
+                hint = (
+                    "Open viewer_file to inspect the fitted mesh; accuracy already ran "
+                    "geometry/printability checks. Use model_likeness for the reference view."
+                )
             return {
                 "ok": result.ok,
                 "writes_performed": True,
@@ -418,6 +407,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "duration_s": round(result.duration_s, 2),
                 "timed_out": result.timed_out,
                 "checks": result.checks,
+                "accuracy": accuracy,
                 "artifacts": sorted(stored),
                 "error": result.error,
                 "stdout_tail": result.stdout[-1500:],
@@ -456,11 +446,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             name = validate_name(name)
             expected = f"CLOUD {name}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             if not prompt.strip() and not image:
                 raise InvalidArgument(
                     "Provide prompt, image, or both",
@@ -500,17 +486,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
 
             image_path: Path | None = None
             if image:
-                image_path = Path(image).expanduser().resolve()
-                if not image_path.is_file():
-                    raise NotFound(
-                        f"Image not found: {image_path}",
-                        hint="Call reference_import first or pass a valid path.",
-                    )
-                if not sniff_image_mime(image_path.read_bytes()):
-                    raise InvalidArgument(
-                        f"Not a PNG/JPEG/WebP image: {image_path.name}",
-                        hint="Convert the reference to PNG or JPEG first.",
-                    )
+                image_path = _image_input(
+                    image, hint="Call image(action=\"import\") first or pass a valid path."
+                )
                 if image_path.stat().st_size > MAX_IMAGE_BYTES:
                     raise InvalidArgument("The reference image is larger than 12 MB")
 
@@ -668,7 +646,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         artifacts=artifacts,
                         kind="cloud",
                     )
-                    rt.record_write(f"assets/{manifest['asset_id']}/{record['revision']}/model.stl")
                     viewer = _asset_viewer(
                         rt,
                         assets,
@@ -740,11 +717,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             name = validate_name(name)
             expected = f"LOCAL {name}"
-            if confirm != expected:
-                raise ConfirmationMismatch(
-                    f"confirm must be exactly {expected!r}",
-                    details={"expected": expected},
-                )
+            confirm_or_raise(confirm, expected)
             if not prompt.strip() and not image:
                 raise InvalidArgument(
                     "Provide prompt, image, or both",
@@ -782,17 +755,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
 
             image_path: Path | None = None
             if image:
-                image_path = Path(image).expanduser().resolve()
-                if not image_path.is_file():
-                    raise NotFound(
-                        f"Image not found: {image_path}",
-                        hint="Import the picture first (reference_import) or pass a valid path.",
-                    )
-                if not sniff_image_mime(image_path.read_bytes()):
-                    raise InvalidArgument(
-                        f"Not a PNG/JPEG/WebP image: {image_path.name}",
-                        hint="Convert the reference to PNG or JPEG first.",
-                    )
+                image_path = _image_input(
+                    image, hint="Import the picture first (image import) or pass a valid path."
+                )
 
             budget = float(timeout_s or entry.get("timeout_s") or LOCAL_GENERATION_TIMEOUT)
             if budget <= 0:
@@ -841,7 +806,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     artifacts={"model.stl": Path(result.mesh)},
                     kind="local",
                 )
-                rt.record_write(f"assets/{manifest['asset_id']}/{record['revision']}/model.stl")
                 viewer = _asset_viewer(
                     rt,
                     assets,
@@ -1024,7 +988,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 restored = assets.rollback(asset_id, target)
             except Print3DError as exc:
                 return tool_error(exc)
-            rt.record_write(f"rollback {asset_id} {target}")
             return {
                 "ok": True,
                 "writes_performed": True,

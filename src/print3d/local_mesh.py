@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -198,42 +196,33 @@ def run_local(
     env["PRINT3D_LOCAL_OUT"] = str(directory)
     env["PRINT3D_LOCAL_PROVIDER"] = provider_id
 
-    started = time.monotonic()
-    stdout = stderr = ""
-    exit_code: int | None = None
-    try:
-        with processes.child(command, cwd=directory, env=env) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                processes.terminate_tree(process)
-                stdout, stderr = process.communicate()
-                return LocalRunResult(
-                    ok=False,
-                    exit_code=None,
-                    duration_s=time.monotonic() - started,
-                    stdout=(stdout or "")[-MAX_OUTPUT_CHARS:],
-                    stderr=(stderr or "")[-MAX_OUTPUT_CHARS:],
-                    timed_out=True,
-                    command=command,
-                    error=f"Local provider {provider_id!r} exceeded the {timeout_s:g}s budget",
-                    hint=(
-                        "Raise providers.local.<id>.timeout_s or use a smaller "
-                        "model/step count."
-                    ),
-                )
-            exit_code = process.returncode
-    except OSError as exc:
+    bounded = processes.run_bounded(command, cwd=directory, env=env, timeout=timeout_s)
+    if bounded.start_error is not None:
         return LocalRunResult(
             ok=False,
             command=command,
-            error=f"Could not start local provider {provider_id!r}: {exc}",
+            error=f"Could not start local provider {provider_id!r}: {bounded.start_error}",
             hint="Check providers.local.<id>.command and that the file is executable.",
         )
-
-    elapsed = time.monotonic() - started
-    stdout = (stdout or "")[-MAX_OUTPUT_CHARS:]
-    stderr = (stderr or "")[-MAX_OUTPUT_CHARS:]
+    if bounded.timed_out:
+        return LocalRunResult(
+            ok=False,
+            exit_code=None,
+            duration_s=bounded.duration_s,
+            stdout=bounded.stdout[-MAX_OUTPUT_CHARS:],
+            stderr=bounded.stderr[-MAX_OUTPUT_CHARS:],
+            timed_out=True,
+            command=command,
+            error=f"Local provider {provider_id!r} exceeded the {timeout_s:g}s budget",
+            hint=(
+                "Raise providers.local.<id>.timeout_s or use a smaller "
+                "model/step count."
+            ),
+        )
+    elapsed = bounded.duration_s
+    exit_code = bounded.exit_code
+    stdout = bounded.stdout[-MAX_OUTPUT_CHARS:]
+    stderr = bounded.stderr[-MAX_OUTPUT_CHARS:]
     if exit_code != 0:
         return LocalRunResult(
             ok=False,

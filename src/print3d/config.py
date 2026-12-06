@@ -71,7 +71,6 @@ class CadSettings(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     backend: str = "text2cad"
-    cad_server_version: str | None = None
     python: str | None = None
     timeout_s: float = Field(default=120.0, gt=1, le=600)
 
@@ -157,16 +156,6 @@ class Config(BaseModel):
                 hint=f"Configured targets: {', '.join(sorted(self.targets)) or '(none)'}",
             ) from None
 
-    def printer(self, printer_id: str) -> PrinterSettings:
-        for printer in self.printers:
-            if printer.id == printer_id:
-                return printer
-        known = ", ".join(p.id for p in self.printers) or "(none)"
-        raise ConfigError(
-            f"Unknown printer: {printer_id}",
-            hint=f"Configured printers: {known}",
-        )
-
 
 class LoadedConfig:
     """A validated config plus provenance for ``system_status``."""
@@ -230,7 +219,6 @@ def default_config_dict(workspace: str = DEFAULT_WORKSPACE) -> dict[str, Any]:
         },
         "cad": {
             "backend": "text2cad",
-            "cad_server_version": "0.11.10",
             "python": None,
             "timeout_s": 120,
         },

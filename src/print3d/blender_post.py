@@ -78,6 +78,66 @@ def import_stl(path: str) -> list:
     return [obj for obj in bpy.data.objects if obj not in before and obj.type == "MESH"]
 
 
+# --- mesh repair ------------------------------------------------------------
+
+
+def _edge_counts(bm) -> tuple[int, int]:
+    boundary = sum(1 for edge in bm.edges if edge.is_boundary)
+    nonmanifold = sum(1 for edge in bm.edges if not edge.is_manifold)
+    return boundary, nonmanifold
+
+
+def repair_meshes(objects: list) -> list[dict]:
+    """Merge doubles, fix normals and fill holes on the exported geometry.
+
+    Modifiers are applied first, so the repair acts on the same triangles the
+    STL/GLB export would write.  The before/after edge counts are reported in
+    ``facts.repair``; a repair that leaves open edges still fails the host's
+    watertight gate.
+    """
+
+    import bmesh
+
+    summary: list[dict] = []
+    for obj in objects:
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        with contextlib.suppress(Exception):  # conversion is best-effort
+            bpy.ops.object.convert(target="MESH")
+
+        mesh = obj.data
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        before = _edge_counts(bm)
+        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-5)
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        filled = False
+        boundary = [edge for edge in bm.edges if edge.is_boundary]
+        if boundary:
+            try:
+                bmesh.ops.holes_fill(bm, edges=boundary, sides=0)
+                filled = True
+            except Exception:  # non-planar holes stay open rather than being forced
+                filled = False
+        after = _edge_counts(bm)
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.update()
+        summary.append(
+            {
+                "object": obj.name,
+                "boundary_before": before[0],
+                "boundary_after": after[0],
+                "nonmanifold_before": before[1],
+                "nonmanifold_after": after[1],
+                "filled": filled,
+            }
+        )
+    bpy.ops.object.select_all(action="DESELECT")
+    return summary
+
+
 # --- scene facts ------------------------------------------------------------
 
 
@@ -499,6 +559,17 @@ def main() -> None:
     facts = scene_facts(objects, low, high)
     warnings = scene_warnings(objects, facts)
     result["facts"] = facts
+
+    if not imported and options.get("repair", True):
+        try:
+            result["repair"] = repair_meshes(objects)
+            facts["repair"] = result["repair"]
+            for item in result["repair"]:
+                if item["boundary_after"] or item["nonmanifold_after"]:
+                    warnings.append("repair_incomplete")
+                    break
+        except Exception as exc:
+            warnings.append(f"repair_failed: {exc}")
 
     apply_clay(objects)
     if options.get("export", True):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from ..errors import (
     InvalidArgument,
     NotFound,
 )
+from ..images import MAX_IMAGE_BYTES, sniff_image_mime
 from ..runtime import Runtime
 from ..slicers import (
     BUILD_PLATES,
@@ -230,7 +232,52 @@ def _slice_options(
     aux_fan_speed: int = -1,
     fan_first_layers: int = -1,
 ) -> SliceOptions | None:
-    """Build SliceOptions from MCP arguments (0 / -1 mean "unset")."""
+    """Build SliceOptions from MCP arguments (0 / -1 mean "unset").
+
+    A negative value is an error, not "unset": silently dropping it hides a bad
+    argument behind a slice that looks successful.  The ``-1`` defaults on
+    ``infill_density``/``pressure_advance``/fan fields are the sentinel.
+    """
+
+    sentinels = {
+        "infill_density": -1,
+        "pressure_advance": -1,
+        "fan_speed": -1,
+        "aux_fan_speed": -1,
+        "fan_first_layers": -1,
+    }
+    numeric = {
+        "layer_height": layer_height,
+        "infill_density": infill_density,
+        "walls": walls,
+        "top_shells": top_shells,
+        "bottom_shells": bottom_shells,
+        "bed_temp": bed_temp,
+        "nozzle_temp": nozzle_temp,
+        "flow_ratio": flow_ratio,
+        "pressure_advance": pressure_advance,
+        "line_width": line_width,
+        "outer_wall_line_width": outer_wall_line_width,
+        "inner_wall_line_width": inner_wall_line_width,
+        "top_surface_line_width": top_surface_line_width,
+        "fan_speed": fan_speed,
+        "aux_fan_speed": aux_fan_speed,
+        "fan_first_layers": fan_first_layers,
+    }
+    for name, value in numeric.items():
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise InvalidArgument(f"{name} must be a number", details={"value": value}) from None
+        if not math.isfinite(number):
+            raise InvalidArgument(f"{name} must be finite", details={"value": value})
+        if number < 0 and number != sentinels.get(name):
+            raise InvalidArgument(
+                f"{name} must be positive or left unset (got {value})",
+                hint="Omit the option or pass a positive value; 0 means unset.",
+            )
 
     def positive(value: float | int) -> float | None:
         return float(value) if value and value > 0 else None
@@ -250,6 +297,7 @@ def _slice_options(
     )
     options = SliceOptions(
         material=(material or "").strip(),
+        build_plate=(build_plate or "").strip(),
         layer_height=positive(layer_height),
         infill=(infill or "").strip(),
         infill_density=density,
@@ -273,6 +321,103 @@ def _slice_options(
     if options.resolved() == SliceOptions().resolved():
         return None
     return options
+
+
+SLICE_OPTION_KEYS = frozenset(
+    {
+        "material",
+        "layer_height",
+        "infill",
+        "infill_density",
+        "walls",
+        "top_shells",
+        "bottom_shells",
+        "strength",
+        "bed_temp",
+        "nozzle_temp",
+        "build_plate",
+        "flow_ratio",
+        "pressure_advance",
+        "line_width",
+        "outer_wall_line_width",
+        "inner_wall_line_width",
+        "top_surface_line_width",
+        "arc_fitting",
+        "fan_speed",
+        "aux_fan_speed",
+        "fan_first_layers",
+    }
+)
+
+
+def _slice_options_from(raw: dict[str, Any] | None) -> SliceOptions | None:
+    """Build SliceOptions from one JSON object instead of 21 keyword arguments."""
+    if not raw:
+        return None
+    unknown = sorted(set(raw) - SLICE_OPTION_KEYS)
+    if unknown:
+        raise InvalidArgument(
+            f"unknown slice options: {', '.join(unknown)}",
+            hint=f"Allowed: {', '.join(sorted(SLICE_OPTION_KEYS))}.",
+        )
+    return _slice_options(**{key: raw[key] for key in raw})
+
+
+def _print_gate(stl: str | Path) -> dict[str, Any]:
+    """Cheap blocking gate for the print pipeline: empty or open meshes."""
+    from ..printability import mesh_from_stl, printability_report
+
+    triangles, normals, areas = mesh_from_stl(stl)
+    report = printability_report(triangles, normals, areas)
+    blocking = [
+        issue
+        for issue in report["issues"]
+        if issue["severity"] == "error" and issue["code"] in {"empty", "not_watertight"}
+    ]
+    return {
+        "status": "fail" if blocking else ("warn" if report["issues"] else "pass"),
+        "watertight": report["watertight"],
+        "boundary_edges": report["boundary_edges"],
+        "nonmanifold_edges": report["nonmanifold_edges"],
+        "degenerate_triangles": report["degenerate_triangles"],
+        "issues": blocking[:5],
+    }
+
+
+def _require_printable(stl: str | Path, *, allow_open: bool, action: str) -> None:
+    """Refuse to slice an open or empty mesh unless the caller opts in."""
+    if allow_open:
+        return
+    gate = _print_gate(stl)
+    if gate["status"] != "fail":
+        return
+    from ..errors import ErrorCode, Print3DError
+
+    first = gate["issues"][0]["message"] if gate["issues"] else "the mesh is not printable"
+    raise Print3DError(
+        f"{action} refused: {first}",
+        code=ErrorCode.NOT_PRINTABLE,
+        hint=(
+            "Fix the mesh and rebuild, or pass allow_open=True if the open surface is "
+            "intentional. Run printability_check for the full report."
+        ),
+        details={"print_gate": gate},
+    )
+
+
+def _require_usable_revision(manifest: dict[str, Any], revision: str) -> None:
+    """Refuse a revision that failed, even when the caller names it explicitly."""
+
+    for item in manifest.get("revisions") or []:
+        if item.get("revision") != revision:
+            continue
+        if item.get("status") != "failed":
+            return
+        raise InvalidArgument(
+            f"Revision {revision} failed; there is no model to read",
+            hint="Use model_show to pick an earlier built revision, or rebuild it.",
+            details={"status": "failed", "error": item.get("error")},
+        )
 
 
 def _asset_viewer(
@@ -331,3 +476,26 @@ def _asset_viewer(
         "viewer_triangles": info["triangles"],
         "viewer_bytes": info["bytes"],
     }
+
+
+def _image_input(raw: str, *, hint: str) -> Path:
+    """Resolve and validate a user-supplied reference image."""
+    path = Path(raw).expanduser().resolve()
+    if not path.is_file():
+        raise NotFound(
+            f"Image not found: {path}",
+            hint=hint,
+        )
+    if path.stat().st_size > MAX_IMAGE_BYTES:
+        raise InvalidArgument(
+            f"The image is too large ({path.stat().st_size} bytes, limit {MAX_IMAGE_BYTES})",
+            hint="Resize the reference image first.",
+        )
+    with path.open("rb") as handle:
+        head = handle.read(32)
+    if not sniff_image_mime(head):
+        raise InvalidArgument(
+            f"Not a PNG/JPEG/WebP image: {path.name}",
+            hint="Convert the reference to PNG or JPEG first.",
+        )
+    return path

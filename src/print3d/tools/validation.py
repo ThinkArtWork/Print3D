@@ -22,9 +22,10 @@ from ..features import measure_features
 from ..images import sniff_image_mime
 from ..jobs import sha256_file
 from ..likeness import compare
+from ..preview import DEFAULT_VIEWS
 from ..runtime import Runtime, tool_error
 from ..workspace import atomic_write_bytes
-from .common import _image_result
+from .common import _image_result, _require_usable_revision
 
 
 def _load_stored_spec(assets: AssetStore, asset_id: str, revision: str) -> dict[str, Any] | None:
@@ -66,6 +67,7 @@ def _manifest_revision(assets: AssetStore, asset_id: str, revision: str) -> tupl
     target = revision or assets.latest_revision(manifest)
     if not target:
         raise InvalidArgument(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
+    _require_usable_revision(manifest, target)
     directory = assets.revision_dir(asset_id, target)
     return manifest, target, directory
 
@@ -210,6 +212,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         view: str = "",
         mm_per_px: float = 0.0,
         image: str = "",
+        masks: dict[str, str] | None = None,
     ) -> Any:
         try:
             validate_asset_id(asset_id)
@@ -229,6 +232,94 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 ),
                 {},
             )
+            stored_spec: dict[str, Any] = {}
+            spec_path = directory / SPEC_FILE
+            if spec_path.is_file():
+                try:
+                    stored_spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    stored_spec = {}
+            visual = stored_spec.get("visual") or {}
+            chosen_view = view or str(visual.get("view") or "front")
+            selected_mm = float(mm_per_px) if mm_per_px else float(
+                visual.get("mm_per_px") or 0.0
+            )
+            if selected_mm < 0:
+                raise InvalidArgument("mm_per_px must be zero or greater")
+
+            if masks:
+                unknown = sorted(set(masks) - set(DEFAULT_VIEWS))
+                if unknown:
+                    raise InvalidArgument(
+                        f"unknown likeness view(s): {', '.join(unknown)}",
+                        hint=f"Use views from {', '.join(DEFAULT_VIEWS)}.",
+                    )
+                entries: list[dict[str, Any]] = []
+                images: list[tuple[bytes, str, str | None]] = []
+                for view_name, mask_value in sorted(masks.items()):
+                    if not mask_value:
+                        raise InvalidArgument(f"mask for view {view_name!r} is empty")
+                    view_mask = rt.workspace.safe_path(mask_value, must_exist=True)
+                    if sniff_image_mime(view_mask.read_bytes()[:32]) is None:
+                        raise InvalidArgument(f"mask for view {view_name!r} is not a valid image")
+                    single = compare(
+                        stl, view_mask, view=view_name, mm_per_px=selected_mm
+                    )
+                    overlay = single.pop("overlay_png")
+                    cache = rt.workspace.safe_path(
+                        "cache/likeness/"
+                        f"{asset_id}_{target}_{sha256_file(stl)[:8]}_"
+                        f"{sha256_file(view_mask)[:8]}_{view_name}_"
+                        f"{str(selected_mm).replace('.', 'p')}.png",
+                        create_parents=True,
+                    )
+                    cached = cache.is_file()
+                    if not cached:
+                        atomic_write_bytes(cache, overlay, mode=0o644)
+                    entries.append(
+                        {
+                            "view": view_name,
+                            "mask": rt.workspace.rel(view_mask),
+                            "overlay_path": rt.workspace.rel(cache),
+                            "cached": cached,
+                            **{
+                                key: single[key]
+                                for key in (
+                                    "iou",
+                                    "shape_iou",
+                                    "severity",
+                                    "scale_mode",
+                                    "better_pose",
+                                    "warnings",
+                                )
+                                if key in single
+                            },
+                        }
+                    )
+                    images.append(
+                        (overlay, "image/png", f"Likeness overlay, view {view_name}:")
+                    )
+                worst = min(entries, key=lambda item: item["iou"])
+                mean = sum(item["iou"] for item in entries) / len(entries)
+                return _image_result(
+                    {
+                        "ok": True,
+                        "writes_performed": False,
+                        "asset_id": asset_id,
+                        "revision": target,
+                        "views": entries,
+                        "mean_iou": round(mean, 4),
+                        "worst_view": worst["view"],
+                        "worst_iou": worst["iou"],
+                        "mm_per_px": selected_mm or None,
+                        "hint": (
+                            "Per-view advisory evidence; the worst view is the one to fix. "
+                            "Each view needs its own mask, and shape-only IoU is not a size check."
+                        ),
+                    },
+                    images,
+                )
+
             mask_path = (
                 rt.workspace.safe_path(mask, must_exist=True)
                 if mask
@@ -245,20 +336,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
             if sniff_image_mime(mask_path.read_bytes()[:32]) is None:
                 raise InvalidArgument("mask is not a valid image file")
 
-            stored_spec: dict[str, Any] = {}
-            spec_path = directory / SPEC_FILE
-            if spec_path.is_file():
-                try:
-                    stored_spec = json.loads(spec_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    stored_spec = {}
-            visual = stored_spec.get("visual") or {}
-            chosen_view = view or str(visual.get("view") or "front")
-            selected_mm = float(mm_per_px) if mm_per_px else float(
-                visual.get("mm_per_px") or 0.0
-            )
-            if selected_mm < 0:
-                raise InvalidArgument("mm_per_px must be zero or greater")
             result = compare(
                 stl,
                 mask_path,

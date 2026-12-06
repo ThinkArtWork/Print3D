@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .config import (
@@ -30,7 +30,6 @@ class Runtime:
     secrets: Secrets
     store: JobStore
     registry: Registry
-    writes: list[str] = field(default_factory=list)
     runner: JobRunner | None = None
 
     @classmethod
@@ -52,9 +51,6 @@ class Runtime:
             registry=registry or builtin_registry(),
             runner=JobRunner(store),
         )
-
-    def record_write(self, what: str) -> None:
-        self.writes.append(what)
 
 
 def tool_error(exc: BaseException) -> dict[str, Any]:

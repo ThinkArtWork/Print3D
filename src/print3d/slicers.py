@@ -1331,17 +1331,10 @@ def _run_slicer(
 ) -> tuple[int | None, str, str, bool]:
     """Run the slicer CLI once: ``(exit_code, stdout, stderr, timed_out)``."""
 
-    try:
-        with processes.child(command, cwd=str(outdir), env=clean_env()) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=budget)
-            except subprocess.TimeoutExpired:
-                processes.terminate_tree(process)
-                stdout, stderr = process.communicate()
-                return None, stdout or "", stderr or "", True
-            return process.returncode, stdout or "", stderr or "", False
-    except OSError as exc:
-        raise AdapterUnavailable(f"Could not start the slicer: {exc}") from exc
+    bounded = processes.run_bounded(command, cwd=str(outdir), env=clean_env(), timeout=budget)
+    if bounded.start_error is not None:
+        raise AdapterUnavailable(f"Could not start the slicer: {bounded.start_error}")
+    return bounded.exit_code, bounded.stdout, bounded.stderr, bounded.timed_out
 
 
 def _gcode_outputs(outdir: Path) -> list[Path]:

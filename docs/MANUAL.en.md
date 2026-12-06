@@ -9,6 +9,7 @@
 > - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
+> - Version 0.4.3 (Windows regression) fixes failed builds shadowing the last good revision, jobs sent to printers in unknown states, cross-origin redirect leaks, silently ignored negative slice options, and `printer_save` dropping fields; it also feeds OCC `is_valid` into the evidence verdict. See “Fixes in 0.4.3” in the [README](../README.en.md).
 > - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §17, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
 >
 > Commands below are written as `print3d`:
@@ -448,6 +449,7 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
 - The old `blender_run` name is still callable but no longer listed.
 - Rendering defaults to `render="views"`: four 400×300, 16 spp Cycles views in about 5 seconds. `"hero"` is one 1200×900, 64 spp close-up; `"turntable"` renders eight orbit frames plus a GIF; `"none"` disables rendering. A failed render never fails the build; it shows up in `warnings` / `render.error`.
 - `save_blend=False` skips `scene.blend`; internal callers such as `mesh_fit` already disable rendering.
+- Geometry is repaired before export: duplicate vertices merged, normals recalculated, holes filled when possible. Edge counts before/after land in `facts.repair`; a mesh that cannot be closed is still blocked by the watertight gate.
 - Scene facts (objects, vertices, faces, dimensions, hidden objects, materials, modifiers, bounding box) go into the revision's `build` record and are archived as `facts.json` in the revision directory.
 - Pass `spec=` (dimension/feature declarations) to get an `evidence` block with geometry, dimensional and printability verdicts, measured the same way as build123d assets.
 - Each run starts from an empty scene, so the `--factory-startup` default cube never leaks into the STL. Without the Cycles addon the render falls back to EEVEE and reports `render_engine_fallback` in `warnings`.
@@ -627,6 +629,7 @@ model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
 - `iou` is the declared view's raw value; `shape_iou` is diagnostic; `better_pose` only suggests rotation/mirror and never replaces the IoU;
 - `severity` is heuristic; `advisory=true`, `blocking=false`, so it never blocks slicing automatically;
 - the result includes the reference and an overlay PNG. The overlay is cached under `cache/likeness/`; the asset is not changed;
+- multi-view: pass one mask per view with `masks={"front": "front.png", "top": "top.png"}`. The result has `views[]`, `mean_iou` and the weakest `worst_view`, with one overlay per view;
 - Print3D **does not segment photos**. You or the host must provide the mask; without a scale or a known-size plane, do not supply an absolute `mm_per_px`.
 
 #### Feature measurement and revision diff
@@ -765,18 +768,21 @@ Paths must be absolute, and the files must exist and be readable. `slice_capabil
 
 ```text
 slice_capabilities()
-slice_plan(asset_id="a_…", target="u1", material="PETG", layer_height=0.24)
+slice_plan(asset_id="a_…", target="u1",
+           options={"material": "PETG", "layer_height": 0.24})
 ```
 
 `slice_plan` writes no files and returns: the resolved presets, the command that would run, geometry checks, a parameter summary, and the **exact confirmation string** `slice_run` needs (of the form `SLICE <asset_id> u1`).
+
+Both `slice_plan` and `slice_run` are watertight-gated: an STL with boundary or non-manifold edges (or no triangles) returns `not_printable` instead of being sliced. Pass `allow_open=True` only for a deliberately open surface; `model_build` / `blender_scene` report `print_gate` or a geometry verdict earlier in the loop.
 
 ### 8.3 Running and inspecting
 
 ```text
 slice_run(asset_id="a_…", target="u1",
           confirm="SLICE a_… u1",
-          material="PETG", layer_height=0.24,
-          infill="gyroid", infill_density=30, strength="strong")
+          options={"material": "PETG", "layer_height": 0.24,
+                   "infill": "gyroid", "infill_density": 30, "strength": "strong"})
   → job_id
 slice_inspect(slice_id="s_…")
 ```
@@ -850,7 +856,7 @@ printer_save(printer_id="u1", adapter="moonraker", base_url="http://192.168.1.50
              confirm="SAVE PRINTER u1")
 ```
 
-`printer_save` upserts by `printer_id`; `printer_remove(printer_id="u1", confirm="REMOVE PRINTER u1")` deletes.
+`printer_save` upserts by `printer_id` and merges by default (`mode="merge"`): only the fields you pass change; omitted `slots`, `api_key_env`, `http`, `model`, `enabled` and friends keep their values. Pass `mode="replace"` to reset the printer to exactly this call. `printer_remove(printer_id="u1", confirm="REMOVE PRINTER u1")` deletes.
 
 ### 9.2 Adapters
 
@@ -880,7 +886,7 @@ send(..., start=false)                     # upload only, do not start
 printer_cancel("u1", confirm="CANCEL PRINT u1")
 ```
 
-`send`'s preconditions: slicing succeeded, the G-code exists, the printer is idle, the slicing target's `printer_model` matches the printer's `model`, and the filament slots match. If any one fails it refuses outright and does not retry automatically.
+`send`'s preconditions: slicing succeeded, the G-code exists, the printer is online in **idle / ready / standby / operational / finished** (an `unknown`, `offline`, `error` or `preparing` state is refused; unknown no longer counts as idle), the slicing target's `printer_model` matches the printer's `model`, and the filament slots match. If any one fails it refuses outright and does not retry automatically. Printer HTTP clients do not follow 3xx redirects, so an API key or custom header is never forwarded to another origin.
 
 `start=true` by default, so printing starts right after upload. A real print is an irreversible physical action, so the first time:
 
@@ -1135,7 +1141,7 @@ The host model looks at the image; you supply the dimensions and the back-side s
 ```text
 printability_check(asset_id, target="u1")
 → orientation_plan(asset_id, target="u1")
-→ slice_plan(asset_id, "u1", material="PLA")
+→ slice_plan(asset_id, "u1", options={"material": "PLA"})
 → slice_run(..., confirm="SLICE <asset_id> u1")
 → slice_inspect(slice_id)
 → printer_status("u1")

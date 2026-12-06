@@ -2,96 +2,81 @@
 
 INSTRUCTIONS = """\
 Print3D is a self-hosted bridge between MCP agents and the 3D-printing tools on
-this machine.
+this machine: model -> check -> slice -> print.
 
 Safety contract:
-- Read-only tools (capabilities, system_status, job_status, model_show,
-  asset_list, recipe_list, recipe_render, model_measure, model_diff) run
-  without confirmation.
-- Every tool that writes files or talks to a paid service requires the exact
-  `confirm` string documented in its schema.  A wrong string is rejected with
-  code `confirmation_mismatch`, nothing is written.
-- Print3D never sends arbitrary G-code to a printer; slicing output is inspected
-  and confirmed first.
+- Read-only calls (capabilities, system_status, job_status, model_show,
+  model_measure, model_diff, model_validate, model_likeness, printability_check,
+  orientation_plan, design_rules, recipe, asset(action="list"),
+  slice(action="capabilities"|"inspect"), printer(action="list"|"status"|
+  "probe_slots")) never write.
+- Calls that write files or talk to a paid service require the exact `confirm`
+  string documented in their schema. A wrong string returns
+  `confirmation_mismatch` and nothing is written.
+- Print3D never sends arbitrary G-code to a printer; G-code is produced by the
+  configured slicer and confirmed again before upload.
 
-Start with `capabilities` to learn which providers, CAD backends, image
-providers, slicers and printers are available on this host.  `print3d://printers`,
-`print3d://assets`, `print3d://assets/{asset_id}`, `print3d://jobs/{job_id}` and
-`print3d://capabilities` are read-only resources; the `design_part`,
-`review_print`, `repair_print` and `choose_recipe` prompts write the expected
-workflow for you.  The tool surface can be narrowed with `serve --tier
-core|standard|all` (core is the measure-slice-print loop).
+Start with `capabilities`: it reports CAD backends, image providers, Blender,
+slicers and printers actually available on this host. Read-only resources
+(`print3d://printers`, `print3d://assets`, `print3d://jobs/{job_id}`,
+`print3d://capabilities`) and the prompts `design_part`, `review_print`,
+`repair_print`, `choose_recipe` describe the same workflow. Use
+`serve --tier core|standard|all` to narrow the surface (core = review the
+model, slice, print).
 
-Two modelling paths, both stored as versioned assets:
+Modelling, all stored as versioned assets:
 
-1. Text -> concept image -> model:
-   `image_generate` turns the idea into a concept image and stores it as a
-   reference.  Write a build123d script informed by that image, call
-   `model_write` with `reference=<image_path>`, then `model_build` to execute it
-   in a sandbox and read real geometry checks.  `model_preview` renders the
-   built STL back to you as an image (next to the concept image), so you can
-   compare intent with the result and revise.
+1. build123d: `model_write` stores a script (confirm "WRITE <name>");
+   `model_build` executes it in a sandbox (confirm "BUILD <asset_id>") and
+   returns geometry checks, a `print_gate` and, when a spec exists, a
+   `validation` report. Read the checks, fix the script, write a new revision.
+2. Blender: `blender_scene(action="build", script=..., confirm="BLENDER <name>")`
+   runs bpy in a background process, exports STL/GLB, repairs open geometry,
+   renders four Cycles views and records scene facts. Pass `spec=` to get an
+   `evidence` block (geometry, dimensions, printability). `action="inspect"`,
+   `"rollback"` and optional `"attach"` (an already-open GUI with the Print3D
+   Bridge addon) reuse the same asset.
+3. Image/generated meshes: `image(action="generate"|"import")` stores a concept
+   image; `generate(action="cloud"|"local")` runs Tripo/Hunyuan or a local
+   generator as a job, then poll `job_status`. `mesh_fit` repairs, scales and
+   seats an STL/GLB/OBJ to an exact size and returns an `accuracy` block.
+4. `recipe` returns reviewed starting scripts (bracket, spacer, enclosure,
+   adapter bushing, calibration block); `design_rules` returns sourced
+   minimum-wall/overhang/hole values (only rules with a source by default).
 
-2. Text -> model (no image step):
-   write the script directly, call `model_write`, `model_build`, then
-   `model_preview` to look at the result.  Repeat until the part is watertight
-   and matches the request.
+Before claiming a part is correct:
+- `model_write(spec=...)` records named dimensions and features; `model_validate`
+  re-measures the STL and reports pass/fail/needs_evidence per dimension.
+- `model_likeness` compares a declared view with a reference mask (IoU +
+  overlay). Pass one mask per view with `masks={"front": ..., "top": ...}` to
+  get `views[]`, `mean_iou` and `worst_view`. It is advisory and never blocks
+  slicing.
+- `printability_check` reports watertightness, thin walls, overhangs and a
+  score; `orientation_plan` ranks build orientations.
+- `model_measure` reports wall thickness (with confidence) and STEP hole
+  positions; without STEP it falls back to Z-axis STL sections and says so.
+  If the evidence cannot answer the question (side holes, fit, threads), say so
+  and use a coupon or a physical check.
+- `model_fit` compares two revisions (clearance/interference/hole-shaft);
+  `model_assembly` checks 2-6 parts pairwise (contact/interference/clear);
+  `model_report` writes a self-contained HTML record.
 
-For image-driven parts, record what "correct" means before claiming success:
-- `model_write` accepts a spec v2 with a task profile, named dimensions
-  (`bbox_x`, `bbox_y`, `bbox_z`, `bbox_max`, `bbox_min`, `volume_cm3`) and
-  features (`hole` diameter/count/optional position, `wall` minimum), plus a
-  reference `mask` for one declared orthographic view.  Schema v1 specs are
-  still read and upgraded.
-- `model_build` measures the built STL and returns a `validation` report when
-  the revision has a spec.  `model_validate` repeats or overrides that check;
-  only measured/user dimensions can block, listing/assumed values are advisory.
-- `model_likeness` compares one view with the mask (IoU + overlay).  It is
-  advisory, not 3D truth, and never blocks slicing automatically.
+Every successful build also writes `viewer.html` next to `model.stl` and
+returns `viewer_file`; when the host shows file cards, point the user at that
+file instead of describing the model in prose. `model_preview` renders the STL
+back as an image (`quality="render"` uses Blender when installed) and
+`model_view` rebuilds the interactive viewer.
 
-`model_measure` reports wall min/p5 plus confidence and STEP hole position/depth;
-without a STEP file it falls back to Z-axis STL sections and says so.  If the
-spec cannot answer the question (side holes, assembly fit, thread engagement),
-say so and use a coupon or physical check; do not infer those from a bbox.
-
-`model_fit` compares two revisions in one coordinate frame (closest distance,
-interference volume, parallel hole/shaft clearance); `model_report` writes a
-self-contained HTML acceptance report for a revision.
-
-`model_show` returns a stored revision's script and provenance.  Built artifacts
-(model.stl, model.step) live in the workspace; previews are returned inline as
-PNG content.
-
-Every successful build also writes a self-contained interactive viewer
-(`viewer.html`) next to `model.stl` and returns `viewer_file` — `model_build`,
-`blender_run`, and the `generate_local` / `generate_cloud` jobs all do this.
-As soon as a model exists, call `present` with that `viewer_file` so the user
-gets a one-click 3D preview in the conversation; do not wait to be asked.
-`model_preview` also echoes `viewer_file` when it is already there, and
-`model_view` can regenerate it for older revisions.
-
-Two extra engines reuse the same asset + preview loop:
-
-- `blender_run` executes a bpy scene script with Blender in background mode,
-  exports model.stl/model.glb and returns the same geometry checks.  Use it for
-  text-to-3D when Blender's modelling tools fit better than build123d; for
-  image-to-3D, look at the attached image yourself and write the scene.
-- `generate_local` runs a user-installed local generator (configured under
-  providers.local.<id>) as a background job; poll `job_status`, then preview the
-  produced asset.  Print3D downloads no weights and calls no cloud API.
-
-Both accept `image=` for image-driven work; assets remember the reference.
-
-For common functional shapes, start from `recipe_list` and `recipe_render`
-(bracket, spacer, enclosure, adapter bushing, calibration block); review the
-returned script and spec instead of accepting the defaults blindly.
-
-Once the model is accepted, slice it for a configured target: `slice_plan` is a
-read-only dry run that prints the exact confirm string; `slice_run` produces
-G-code asynchronously (poll `job_status`, then `slice_inspect`).  Targets may
-use OrcaSlicer, PrusaSlicer or Bambu Studio (the adapter follows the target's
-`slicer` field).  To print,
-`send` uploads the G-code to a configured printer and starts it by default;
-`printer_status` and `printer_cancel` cover the live state, while
-`printer_list`/`printer_save`/`printer_remove` manage the printer list.
+Slicing and printing:
+- `slice(action="plan")` is a read-only dry run that returns the exact confirm
+  string, resolved presets and geometry checks. `slice(action="run")` produces
+  G-code asynchronously (confirm "SLICE <asset_id> <target>"); poll
+  `job_status`, then `slice(action="inspect")`.
+- Both are watertight-gated by default: an open mesh returns `not_printable`.
+  `allow_open=True` exists only for deliberately open surfaces.
+- `send` uploads a successful slice and starts the print (confirm
+  "PRINT <printer_id> <slice_id>"); `printer(action="status"|"cancel")` covers
+  live state, `printer(action="save"|"remove")` manages configured printers.
+- Targets may use OrcaSlicer, PrusaSlicer or Bambu Studio; the adapter follows
+  the target's `slicer` field.
 """

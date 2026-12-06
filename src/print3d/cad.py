@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -100,32 +98,6 @@ class RunResult:
             "error_code": self.code,
         }
 
-    def feedback(self, *, max_output_chars: int = 2000) -> dict[str, Any]:
-        """Compact, model-facing summary: the numbers matter, not the log."""
-
-        data: dict[str, Any] = {
-            "ok": self.ok,
-            "exit_code": self.exit_code,
-            "duration_s": round(self.duration_s, 2),
-            "checks": self.checks,
-        }
-        if self.error:
-            data["error"] = self.error
-        if self.code:
-            data["error_code"] = self.code
-        if self.timed_out:
-            data["timed_out"] = True
-        if self.stdout.strip():
-            data["stdout_tail"] = tail(self.stdout, max_output_chars)
-        if self.stderr.strip():
-            data["stderr_tail"] = tail(self.stderr, max_output_chars)
-        if not self.ok:
-            data["hint"] = self.hint or (
-                "Fix the script and call write_script again, then run_cad."
-            )
-        return data
-
-
 def tail(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text.strip()
@@ -158,11 +130,6 @@ def clean_env(extra_deny: tuple[str, ...] = ()) -> dict[str, str]:
         }
     )
     return env
-
-
-def kill_group(process: subprocess.Popen[str]) -> None:
-    """Kill the child and everything it started (POSIX session, Windows job)."""
-    processes.terminate_tree(process)
 
 
 def read_result(path: Path) -> dict[str, Any] | None:
@@ -225,36 +192,26 @@ def run_script(
     if input_path is not None:
         command += ["--input", str(input_path)]
 
-    started = time.monotonic()
-    timed_out = False
-    stdout = stderr = ""
-    exit_code: int | None = None
-    try:
-        with processes.child(command, cwd=str(outdir), env=clean_env()) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_group(process)
-                stdout, stderr = process.communicate()
-            exit_code = process.returncode
-    except OSError as exc:
+    bounded = processes.run_bounded(
+        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
+    )
+    if bounded.start_error is not None:
         return RunResult(
             ok=False,
-            error=f"could not start the CAD interpreter {interpreter!r}: {exc}",
+            error=f"could not start the CAD interpreter {interpreter!r}: {bounded.start_error}",
             hint=(
                 "Set config.cad.python to a Python with the CAD extra installed "
                 "(`uv pip install 'print3d[cad]'`), or run `print3d doctor`."
             ),
-            duration_s=time.monotonic() - started,
+            duration_s=bounded.duration_s,
         )
-    duration = time.monotonic() - started
-
-    stdout = tail(stdout or "", max_output_chars)
-    stderr = tail(stderr or "", max_output_chars)
+    duration = bounded.duration_s
+    exit_code = bounded.exit_code
+    stdout = tail(bounded.stdout, max_output_chars)
+    stderr = tail(bounded.stderr, max_output_chars)
     payload = read_result(result_path)
 
-    if timed_out:
+    if bounded.timed_out:
         return RunResult(
             ok=False,
             exit_code=exit_code,
@@ -325,7 +282,6 @@ __all__ = [
     "DEFAULT_TIMEOUT_S",
     "RunResult",
     "clean_env",
-    "kill_group",
     "read_result",
     "run_script",
     "tail",

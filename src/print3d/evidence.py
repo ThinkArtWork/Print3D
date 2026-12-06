@@ -24,6 +24,11 @@ def geometry_verdict(checks: dict[str, Any]) -> str:
 
     if not checks.get("triangles") or not checks.get("watertight"):
         return "fail"
+    if checks.get("is_valid") is False:
+        # The STEP/B-rep kernel rejected the solid even though the tessellation
+        # closed.  That is a warning, not a pass: downstream tools see a mesh,
+        # but the model is not a valid solid.
+        return "warn"
     if checks.get("nonmanifold_edges") or checks.get("degenerate_triangles"):
         return "warn"
     return "pass"
@@ -115,6 +120,8 @@ def evidence(
             "watertight": checks.get("watertight"),
             "boundary_edges": checks.get("boundary_edges"),
             "nonmanifold_edges": checks.get("nonmanifold_edges"),
+            "degenerate_triangles": checks.get("degenerate_triangles"),
+            "is_valid": checks.get("is_valid"),
             "bbox_mm": checks.get("bbox_mm"),
             "volume_cm3": checks.get("volume_cm3"),
         },
@@ -123,3 +130,32 @@ def evidence(
     if declared is not None:
         pkg["spec"] = declared
     return pkg
+
+
+def size_spec(exact: list[float] | None, uniform_mm: float = 0.0) -> dict | None:
+    """Turn a requested fit size into a normalised spec for the accuracy gate."""
+    dimensions: list[dict] = []
+    if exact:
+        for axis, value in zip(("x", "y", "z"), exact, strict=False):
+            dimensions.append(
+                {
+                    "id": axis,
+                    "measure": f"bbox_{axis}",
+                    "nominal_mm": float(value),
+                    "tolerance_mm": 0.5,
+                    "source": "user",
+                }
+            )
+    elif uniform_mm:
+        dimensions.append(
+            {
+                "id": "max",
+                "measure": "bbox_max",
+                "nominal_mm": float(uniform_mm),
+                "tolerance_mm": 0.5,
+                "source": "user",
+            }
+        )
+    if not dimensions:
+        return None
+    return normalise_spec({"profile": "parametric_part", "dimensions": dimensions})

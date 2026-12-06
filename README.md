@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.4.2 已于 2026-12-07 发布（PyPI / GitHub / npm）。**
+> **0.4.2 已于 2026-12-07 发布（PyPI / GitHub / npm）；0.4.3 修复已通过 macOS 全量测试，正在做 Windows 回归。**
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -48,6 +48,15 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
+
+## 0.4.3 修复（Windows 回归中）
+
+- 失败构建现在标记为 `failed`，不再遮蔽上一版：`model_build` 失败不复制产物，`model_preview`/`model_measure`/切片默认跳到最近一个可用 revision，显式指定失败 revision 会报错。
+- `send` 改为显式就绪白名单：只有在线且 `idle/ready/standby/operational/finished` 的打印机接收新任务；`unknown/offline/error/preparing` 拒绝。
+- 打印机 HTTP 客户端不再跟随重定向：3xx 直接报错，避免 API Key/自定义头被转发到其它源。
+- 切片参数负数改为报错（0 仍表示未设置），不再静默忽略。
+- `printer_save` 默认合并：更新一个字段不会清空已配置的槽位、密钥环境变量或 `http` 配置；需要全量覆盖时传 `mode="replace"`。
+- OCC 实体有效性（`is_valid=false`）进入证据判决：网格闭合但实体无效时给 `warn`，不再显示 pass。
 
 ## 0.4.2 更新与 Agent 集成
 
