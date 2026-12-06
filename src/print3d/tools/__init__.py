@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 
 from mcp.server.fastmcp import FastMCP
@@ -13,6 +12,7 @@ from . import tool_hints
 from .analysis import register as register_analysis
 from .assembly import register as register_assembly
 from .catalog import register as register_catalog
+from .common import tool_errors
 from .design import register as register_design
 from .fit import register as register_fit
 from .generating import register as register_generating
@@ -70,33 +70,27 @@ def _install_tier_filter(server: FastMCP, tier: str) -> None:
     server.tool = filtered  # type: ignore[method-assign]
 
 
-def _hide_legacy(server: FastMCP, hidden: frozenset[str]) -> None:
-    """Keep legacy tools callable but out of ``tools/list``.
+def _register(server: FastMCP, rt: Runtime) -> None:
+    """Run the registrars while refusing the pre-0.4.0 tool names.
 
-    FastMCP binds ``list_tools`` inside ``__init__``, so the MCP handler must be
-    re-registered as well as the instance attribute replaced.
+    The functions stay in the code (the grouped tools call them), but they are
+    no longer MCP tools: not listed, not callable.
     """
 
-    original = server.list_tools
+    original = server.tool
 
-    async def listed() -> list:
-        return [tool for tool in await original() if tool.name not in hidden]
+    def filtered(*args: object, **kwargs: object) -> object:
+        name = kwargs.get("name") or ""
+        if name in LEGACY:
+            return lambda fn: fn
+        return original(*args, **kwargs)
 
-    server.list_tools = listed  # type: ignore[method-assign]
-    mcp_server = getattr(server, "_mcp_server", None)
-    if mcp_server is not None:
-        mcp_server.list_tools()(listed)
-
-
-def _drop_legacy(server: FastMCP) -> None:
-    """Remove the pre-0.4 tool names unless the compatibility opt-in is set."""
-    if os.environ.get("PRINT3D_LEGACY_TOOLS") == "1":
-        return
-    manager = getattr(server, "_tool_manager", None)
-    if manager is None:
-        return
-    for name in LEGACY:
-        manager.remove_tool(name)
+    server.tool = filtered  # type: ignore[method-assign]
+    try:
+        for register in REGISTRARS:
+            register(server, rt)
+    finally:
+        server.tool = original  # type: ignore[method-assign]
 
 
 def register_all(server: FastMCP, rt: Runtime, *, tier: str = "all") -> str:
@@ -107,9 +101,9 @@ def register_all(server: FastMCP, rt: Runtime, *, tier: str = "all") -> str:
     tool_hints.install(server)
     if resolved != "all":
         _install_tier_filter(server, resolved)
-    for register in REGISTRARS:
-        register(server, rt)
-    if resolved == "all":
-        _hide_legacy(server, LEGACY)
-        _drop_legacy(server)
+    _register(server, rt)
+    manager = getattr(server, "_tool_manager", None)
+    if manager is not None:
+        for tool in manager._tools.values():
+            tool.fn = tool_errors(tool.fn)
     return resolved

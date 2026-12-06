@@ -54,7 +54,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - `config.json` 写入增加跨进程锁（POSIX `flock` / Windows `msvcrt.locking`），两个进程同时保存打印机不再互相覆盖。
 - `send` 对切片时 `allow_open=True` 的结果再做一次源网格检查：开放/空网格不允许上传。
 - 本机 bridge token 目录在 POSIX 上创建为 `0700`，token 文件保持 `0600`。
-- 旧工具名（0.4.0 之前）默认不再注册、不可调用；需要迁移旧脚本时设 `PRINT3D_LEGACY_TOOLS=1`，该开关计划 0.6 移除。
+- 旧工具名（0.4.0 之前的 19 个）在 0.5.0 已从 MCP 面移除：不再注册、不可调用；迁移请用分组工具（`printer`/`slice`/`asset`/`recipe`/`image`/`generate`/`blender_scene`）。
 - G-code 解析拆到 `print3d/gcode.py`；新增核心旅程、配置并发写、默认工具面测试。
 
 ## 0.4.3 修复（已通过 Windows 回归）

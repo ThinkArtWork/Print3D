@@ -54,7 +54,7 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - `config.json` writes take a cross-process lock (POSIX `flock`, Windows `msvcrt.locking`): two processes saving printers no longer overwrite each other.
 - `send` re-checks the source mesh even when the slice used `allow_open=True`; open or empty meshes cannot be uploaded.
 - The local bridge token directory is created `0700` on POSIX; the token file stays `0600`.
-- Pre-0.4.0 tool names are no longer registered by default; set `PRINT3D_LEGACY_TOOLS=1` to migrate old scripts (removed in 0.6).
+- The 19 pre-0.4.0 tool names are removed from the MCP surface in 0.5.0: not registered, not callable. Migrate to the grouped tools (`printer`/`slice`/`asset`/`recipe`/`image`/`generate`/`blender_scene`).
 - G-code parsing moved to `print3d/gcode.py`; new journey, concurrent-config and default-surface tests.
 
 ## Fixes in 0.4.3 (passed Windows regression)
