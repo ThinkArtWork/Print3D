@@ -6,6 +6,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from ..assets import AssetStore
 from ..config import (
     PrinterSettings,
     remove_printer,
@@ -45,11 +46,27 @@ from ..tiers import allows
 from .common import (
     _printer_capabilities,
     _printer_entry,
+    _require_printable,
 )
 from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
+    def _refuse_open_slice(runtime: Runtime, record: dict[str, Any]) -> None:
+        """Re-check the source mesh: allow_open at slice time must not reach a printer."""
+        asset_id = str(record.get("asset_id") or "")
+        if not asset_id:
+            return
+        assets = AssetStore(runtime.workspace)
+        revision = str(record.get("revision") or "")
+        if not revision:
+            revision = assets.latest_usable(assets.load(asset_id))
+        if not revision:
+            return
+        stl = assets.revision_dir(asset_id, revision) / "model.stl"
+        if stl.is_file():
+            _require_printable(str(stl), allow_open=False, action="send")
+
     @server.tool(
         name="printer_list",
         description=(
@@ -394,6 +411,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     f"G-code file is missing: {gcode}",
                     hint="Slice again; the file may have been removed.",
                 )
+            _refuse_open_slice(rt, record)
             entry = _printer_entry(rt, printer_id)
             sliced_for = record.get("printer_model")
             if entry.model and sliced_for and entry.model != sliced_for:

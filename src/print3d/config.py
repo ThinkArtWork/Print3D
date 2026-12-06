@@ -25,6 +25,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import ConfigError
+from .filelock import exclusive
 from .winacl import wide_readers
 from .workspace import DEFAULT_WORKSPACE, Workspace, atomic_write_text
 
@@ -325,15 +326,32 @@ def _write_config_payload(target: Path, payload: dict[str, Any]) -> None:
     atomic_write_text(target, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o644)
 
 
+def _config_target(loaded: LoadedConfig) -> Path:
+    workspace = loaded.config.workspace or str(DEFAULT_WORKSPACE)
+    return loaded.path or Path(workspace).expanduser() / "config.json"
+
+
+def _fresh_payload(target: Path, fallback: dict[str, Any]) -> dict[str, Any]:
+    """Read the current on-disk payload; fall back to the caller's snapshot."""
+    if not target.is_file():
+        return dict(fallback)
+    try:
+        return _read_json(target)
+    except ConfigError:
+        return dict(fallback)
+
+
 def save_printer(loaded: LoadedConfig, printer: PrinterSettings) -> Path:
     """Upsert one printer into ``config.json`` and refresh ``loaded``."""
-    data = loaded.config.model_dump(mode="json")
-    printers = [p for p in data.get("printers", []) if p.get("id") != printer.id]
-    printers.append(printer.model_dump(mode="json", exclude_none=True))
-    data["printers"] = printers
-    config = Config.model_validate(data)
-    target = loaded.path or Path(config.workspace).expanduser() / "config.json"
-    _write_config_payload(target, data)
+    target = _config_target(loaded)
+    fallback = loaded.config.model_dump(mode="json")
+    with exclusive(target):
+        data = _fresh_payload(target, fallback)
+        printers = [p for p in data.get("printers", []) if p.get("id") != printer.id]
+        printers.append(printer.model_dump(mode="json", exclude_none=True))
+        data["printers"] = printers
+        config = Config.model_validate(data)
+        _write_config_payload(target, data)
     loaded.config = config
     loaded.path = target
     loaded.exists = True
@@ -342,18 +360,23 @@ def save_printer(loaded: LoadedConfig, printer: PrinterSettings) -> Path:
 
 def remove_printer(loaded: LoadedConfig, printer_id: str) -> Path:
     """Remove one printer from ``config.json``; unknown ids are an error."""
-    data = loaded.config.model_dump(mode="json")
-    printers = data.get("printers", [])
-    kept = [p for p in printers if p.get("id") != printer_id]
-    if len(kept) == len(printers):
-        raise ConfigError(
-            f"Unknown printer: {printer_id}",
-            hint=f"Configured printers: {', '.join(p.get('id', '?') for p in printers) or '(none)'}",
-        )
-    data["printers"] = kept
-    config = Config.model_validate(data)
-    target = loaded.path or Path(config.workspace).expanduser() / "config.json"
-    _write_config_payload(target, data)
+    target = _config_target(loaded)
+    fallback = loaded.config.model_dump(mode="json")
+    with exclusive(target):
+        data = _fresh_payload(target, fallback)
+        printers = data.get("printers", [])
+        kept = [p for p in printers if p.get("id") != printer_id]
+        if len(kept) == len(printers):
+            raise ConfigError(
+                f"Unknown printer: {printer_id}",
+                hint=(
+                    "Configured printers: "
+                    f"{', '.join(p.get('id', '?') for p in printers) or '(none)'}"
+                ),
+            )
+        data["printers"] = kept
+        config = Config.model_validate(data)
+        _write_config_payload(target, data)
     loaded.config = config
     loaded.path = target
     loaded.exists = True

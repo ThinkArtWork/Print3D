@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 
 from mcp.server.fastmcp import FastMCP
@@ -87,6 +88,17 @@ def _hide_legacy(server: FastMCP, hidden: frozenset[str]) -> None:
         mcp_server.list_tools()(listed)
 
 
+def _drop_legacy(server: FastMCP) -> None:
+    """Remove the pre-0.4 tool names unless the compatibility opt-in is set."""
+    if os.environ.get("PRINT3D_LEGACY_TOOLS") == "1":
+        return
+    manager = getattr(server, "_tool_manager", None)
+    if manager is None:
+        return
+    for name in LEGACY:
+        manager.remove_tool(name)
+
+
 def register_all(server: FastMCP, rt: Runtime, *, tier: str = "all") -> str:
     """Register tools allowed by ``tier``; returns the normalised tier name."""
 
@@ -99,4 +111,5 @@ def register_all(server: FastMCP, rt: Runtime, *, tier: str = "all") -> str:
         register(server, rt)
     if resolved == "all":
         _hide_legacy(server, LEGACY)
+        _drop_legacy(server)
     return resolved

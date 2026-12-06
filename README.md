@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.4.2 已于 2026-12-07 发布（PyPI / GitHub / npm）；0.4.3 修复已通过 macOS 全量测试，正在做 Windows 回归。**
+> **0.4.2 已发布（PyPI / GitHub / npm）；0.4.3 已通过 Windows 回归；0.5.0 为本地构建、等待 Windows 回归，尚未发布。**
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -49,7 +49,15 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
-## 0.4.3 修复（Windows 回归中）
+## 0.5.0 变更（本地构建，未发布）
+
+- `config.json` 写入增加跨进程锁（POSIX `flock` / Windows `msvcrt.locking`），两个进程同时保存打印机不再互相覆盖。
+- `send` 对切片时 `allow_open=True` 的结果再做一次源网格检查：开放/空网格不允许上传。
+- 本机 bridge token 目录在 POSIX 上创建为 `0700`，token 文件保持 `0600`。
+- 旧工具名（0.4.0 之前）默认不再注册、不可调用；需要迁移旧脚本时设 `PRINT3D_LEGACY_TOOLS=1`，该开关计划 0.6 移除。
+- G-code 解析拆到 `print3d/gcode.py`；新增核心旅程、配置并发写、默认工具面测试。
+
+## 0.4.3 修复（已通过 Windows 回归）
 
 - 失败构建现在标记为 `failed`，不再遮蔽上一版：`model_build` 失败不复制产物，`model_preview`/`model_measure`/切片默认跳到最近一个可用 revision，显式指定失败 revision 会报错。
 - `send` 改为显式就绪白名单：只有在线且 `idle/ready/standby/operational/finished` 的打印机接收新任务；`unknown/offline/error/preparing` 拒绝。
