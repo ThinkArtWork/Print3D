@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.4.2 已发布到 GitHub Releases（2026-12-07）；PyPI 同步待完成。** GitHub 资产可直接下载；PyPI 上传完成后下方 `uvx` 命令生效（当前 PyPI 最新仍是 0.3.0）。0.4.1 从未公开发布，版本历史见「[版本与历史下载](#版本与历史下载)」。
+> **0.4.2 已发布（2026-12-07，PyPI + GitHub Releases）。** 下方 `uvx` 安装命令可直接使用；0.4.1 从未公开发布，版本历史见「[版本与历史下载](#版本与历史下载)」。
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
