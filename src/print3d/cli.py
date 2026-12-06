@@ -81,6 +81,20 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from .doctor import doctor_from_error, run_doctor
+
+    ws = _workspace(args)
+    try:
+        loaded, secrets = load_all(path=args.config, workspace=ws.root)
+    except Print3DError as exc:
+        _print_json(doctor_from_error(exc, ws))
+        return 1
+    report = run_doctor(loaded, secrets, ws, JobStore(ws), builtin_registry())
+    _print_json(report)
+    return 0 if report["ok"] else 1
+
+
 def cmd_tools(args: argparse.Namespace) -> int:
     import asyncio
 
@@ -387,6 +401,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", parents=[common], help="print system status (JSON)")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="check Python, workspace, CAD, Blender, slicer and printers",
+    )
+    p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("config", parents=[common], help="print resolved config (keys redacted)")
     p.set_defaults(func=cmd_config)

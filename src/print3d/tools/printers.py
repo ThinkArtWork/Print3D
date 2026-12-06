@@ -20,6 +20,14 @@ from ..errors import (
     error_payload,
 )
 from ..jobs import sha256_file
+from ..locks import (
+    acquire,
+    clear_marker,
+    read_marker,
+    release,
+    send_key,
+    write_marker,
+)
 from ..printers import (
     build_printer,
     normalise_flow_calibration,
@@ -438,78 +446,175 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "printer has no filament-slot metadata; material/colour cannot be verified"
                 )
             adapter = build_printer(entry, secrets=rt.secrets)
-            state = adapter.status()
-            if state.busy:
-                raise InvalidArgument(
-                    f"Printer {printer_id} is busy ({state.state})",
-                    hint="Wait for it to finish, or call printer_cancel first.",
-                )
-            if flow_calibrate:
-                configured = bool((entry.flow_calibration or {}).get("enable_gcode")) and hasattr(
-                    adapter, "set_flow_calibrate"
-                )
-                if not configured:
-                    raise InvalidArgument(
-                        f"printer {printer_id} has no flow-calibration command configured",
-                        hint=(
-                            "Set printers[].flow_calibration.enable_gcode to your firmware "
-                            "macro (for Snapmaker U1: "
-                            "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer_save."
+            gcode_sha256 = sha256_file(gcode)
+            key = send_key(
+                printer_id,
+                slice_id,
+                gcode_sha256,
+                start=bool(start),
+                flow_calibrate=bool(flow_calibrate),
+            )
+            # Serialise the check-then-submit sequence: two concurrent send calls
+            # must not both observe an idle printer and both start a print.
+            try:
+                lock, token = acquire(rt.workspace, printer_id)
+            except InvalidArgument:
+                # A concurrent send already holds the lock. If it is this same
+                # send, answer idempotently instead of making the caller retry.
+                marker = read_marker(rt.workspace, key)
+                prior = None
+                if marker:
+                    try:
+                        prior = rt.store.load(str(marker.get("job_id") or ""))
+                    except Print3DError:
+                        prior = None
+                if prior is not None and prior.state in {"queued", "running", "succeeded"}:
+                    return {
+                        "ok": True,
+                        "writes_performed": False,
+                        "duplicate": True,
+                        "job_id": prior.id,
+                        "state": prior.state,
+                        "printer_id": printer_id,
+                        "slice_id": slice_id,
+                        "hint": (
+                            "This exact send is already in flight; "
+                            f"poll job_status({prior.id!r}) instead of sending again."
                         ),
+                    }
+                raise
+            submitted = False
+            try:
+                state = adapter.status()
+                if state.busy:
+                    raise InvalidArgument(
+                        f"Printer {printer_id} is busy ({state.state})",
+                        hint="Wait for it to finish, or call printer_cancel first.",
                     )
-            remote_name = f"{slice_id}.gcode"
-            runner = rt.runner
-            if runner is None:  # pragma: no cover - Runtime always builds one
-                raise ConfigError("No job runner is available")
-
-            def work(job_id: str) -> dict[str, Any]:
                 if flow_calibrate:
-                    rt.store.set_progress(job_id, 0.1, message="enabling flow calibration")
-                    adapter.set_flow_calibrate(True)
-                rt.store.set_progress(job_id, 0.2, message="uploading G-code")
-                uploaded = adapter.upload(gcode, name=remote_name)
-                rt.store.set_progress(job_id, 0.7, message="starting print")
-                if start:
-                    adapter.start(uploaded)
+                    configured = bool((entry.flow_calibration or {}).get("enable_gcode")) and hasattr(
+                        adapter, "set_flow_calibrate"
+                    )
+                    if not configured:
+                        raise InvalidArgument(
+                            f"printer {printer_id} has no flow-calibration command configured",
+                            hint=(
+                                "Set printers[].flow_calibration.enable_gcode to your firmware "
+                                "macro (for Snapmaker U1: "
+                                "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer_save."
+                            ),
+                        )
+                marker = read_marker(rt.workspace, key)
+                if marker:
+                    prior = None
+                    try:
+                        prior = rt.store.load(str(marker.get("job_id") or ""))
+                    except Print3DError:
+                        prior = None
+                    if prior is not None and prior.state in {"queued", "running", "succeeded"}:
+                        return {
+                            "ok": True,
+                            "writes_performed": False,
+                            "duplicate": True,
+                            "job_id": prior.id,
+                            "state": prior.state,
+                            "printer_id": printer_id,
+                            "slice_id": slice_id,
+                            "hint": (
+                                f"This exact send was already submitted; "
+                                f"poll job_status({prior.id!r}) instead of sending again."
+                            ),
+                        }
+                    clear_marker(rt.workspace, key)
+                remote_name = f"{slice_id}.gcode"
+                runner = rt.runner
+                if runner is None:  # pragma: no cover - Runtime always builds one
+                    raise ConfigError("No job runner is available")
+
+                def work(job_id: str) -> dict[str, Any]:
+                    try:
+                        # The idempotency marker is written before the first
+                        # network call: if the job dies, a retry is allowed; if
+                        # it succeeds, a retry returns this job.
+                        write_marker(
+                            rt.workspace,
+                            key,
+                            job_id=job_id,
+                            printer_id=printer_id,
+                            slice_id=slice_id,
+                            gcode_sha256=gcode_sha256,
+                        )
+                        # Second confirmation: the printer may have become busy
+                        # between preflight and the worker actually running.
+                        current = adapter.status()
+                        if current.busy:
+                            raise InvalidArgument(
+                                f"Printer {printer_id} became busy ({current.state}) "
+                                "before the upload started",
+                                hint="Wait for it to finish, then send again.",
+                            )
+                        if sha256_file(gcode) != gcode_sha256:
+                            raise InvalidArgument(
+                                "The G-code changed after preflight; refusing to upload it",
+                                hint="Slice again, then call send with the new slice_id.",
+                            )
+                        if flow_calibrate:
+                            rt.store.set_progress(
+                                job_id, 0.1, message="enabling flow calibration"
+                            )
+                            adapter.set_flow_calibrate(True)
+                        rt.store.set_progress(job_id, 0.2, message="uploading G-code")
+                        uploaded = adapter.upload(gcode, name=remote_name)
+                        rt.store.set_progress(job_id, 0.7, message="starting print")
+                        if start:
+                            adapter.start(uploaded)
+                        return {
+                            "printer_id": printer_id,
+                            "slice_id": slice_id,
+                            "filename": uploaded,
+                            "started": bool(start),
+                            "flow_calibrate": bool(flow_calibrate),
+                            "printer_state_before": state.to_dict(),
+                            "slot_checks": slot_checks,
+                            "material_warnings": material_warnings,
+                            "bytes": gcode.stat().st_size,
+                            "sha256": gcode_sha256,
+                            "idempotency_key": key,
+                        }
+                    finally:
+                        release(lock, token)
+
+                job = runner.submit(
+                    "print.send",
+                    work,
+                    params={
+                        "printer_id": printer_id,
+                        "slice_id": slice_id,
+                        "start": bool(start),
+                        "flow_calibrate": bool(flow_calibrate),
+                        "slot_checks": slot_checks,
+                        "idempotency_key": key,
+                    },
+                    provider=printer_id,
+                )
+                submitted = True
                 return {
+                    "ok": True,
+                    "writes_performed": True,
+                    "job_id": job.id,
                     "printer_id": printer_id,
                     "slice_id": slice_id,
-                    "filename": uploaded,
+                    "filename": remote_name,
                     "started": bool(start),
                     "flow_calibrate": bool(flow_calibrate),
-                    "printer_state_before": state.to_dict(),
+                    "printer_state": state.to_dict(),
                     "slot_checks": slot_checks,
                     "material_warnings": material_warnings,
-                    "bytes": gcode.stat().st_size,
-                    "sha256": sha256_file(gcode),
+                    "hint": f"Poll job_status({job.id!r}) for the upload/start result.",
                 }
-
-            job = runner.submit(
-                "print.send",
-                work,
-                params={
-                    "printer_id": printer_id,
-                    "slice_id": slice_id,
-                    "start": bool(start),
-                    "flow_calibrate": bool(flow_calibrate),
-                    "slot_checks": slot_checks,
-                },
-                provider=printer_id,
-            )
-            return {
-                "ok": True,
-                "writes_performed": True,
-                "job_id": job.id,
-                "printer_id": printer_id,
-                "slice_id": slice_id,
-                "filename": remote_name,
-                "started": bool(start),
-                "flow_calibrate": bool(flow_calibrate),
-                "printer_state": state.to_dict(),
-                "slot_checks": slot_checks,
-                "material_warnings": material_warnings,
-                "hint": f"Poll job_status({job.id!r}) for the upload/start result.",
-            }
+            finally:
+                if not submitted:
+                    release(lock, token)
         except Print3DError as exc:
             return tool_error(exc)
 

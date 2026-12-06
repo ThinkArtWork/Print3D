@@ -25,6 +25,7 @@ from ..evaluation import (
     normalise_spec,
     validation_report,
 )
+from ..features import measure_features
 from ..images import sniff_image_mime
 from ..jobs import sha256_file
 from ..preview import DEFAULT_VIEWS, render_views
@@ -280,11 +281,19 @@ def register(server: FastMCP, rt: Runtime) -> None:
             spec_path = assets.revision_dir(asset_id, target) / "spec.json"
             if result.ok and spec_path.is_file():
                 try:
-                    validation = validation_report(
-                        load_spec_file(spec_path),
-                        measure_model(assets.revision_dir(asset_id, target) / "model.stl"),
-                        actual_source="model.stl",
-                    )
+                    spec = load_spec_file(spec_path)
+                    directory = assets.revision_dir(asset_id, target)
+                    actual = measure_model(directory / "model.stl")
+                    if spec.get("features"):
+                        actual.update(
+                            measure_features(
+                                directory,
+                                directory / "model.stl",
+                                cache_dir=rt.workspace.root / "cache" / "features",
+                                python=rt.loaded.config.cad.python,
+                            )
+                        )
+                    validation = validation_report(spec, actual, actual_source="model.stl")
                 except (Print3DError, ValueError) as exc:
                     validation = {
                         "status": "needs_evidence",
@@ -308,7 +317,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "INPUT_STEP global. " + hint
                 )
             if not result.ok:
-                hint = (
+                hint = result.hint or (
                     "Build failed; read error/stderr_tail above, fix model.py and "
                     "call model_write, then model_build again."
                 )
@@ -345,6 +354,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "artifacts": sorted(record["artifacts"]),
                 **({"input": stored_input} if stored_input else {}),
                 "error": result.error,
+                "error_code": result.code,
                 "stdout_tail": result.stdout[-2000:],
                 "stderr_tail": result.stderr[-2000:],
                 **viewer,

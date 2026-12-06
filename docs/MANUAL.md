@@ -4,15 +4,15 @@
 
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
-> - 想先了解项目全貌：看 [README](../README.md) 的「0.2.0 更新」与「功能」。
+> - 想先了解项目全貌：看 [README](../README.md) 的「0.3.0 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
-> - 本版 0.2.0 新增 spec 尺寸证据、`model_validate` 和 advisory 的 `model_likeness`；详见 §6.2 与 README 的「0.2.0 更新」。
+> - 本版 0.3.0 新增 spec v2 特征（孔/壁厚）、`model_measure` / `model_diff`、`print3d doctor`，以及 `send` 的打印机锁与幂等；0.2.0 的尺寸证据与 `model_likeness` 仍是基础。详见 §6.2 与 README 的「0.3.0 更新」。
 >
 > 文中命令统一写 `print3d`：
 >
-> - 已用 `uv tool install print3d==0.2.0` 安装：直接运行；
-> - 只想临时运行：用 `uvx --python 3.11 --from print3d==0.2.0 print3d ...`；
+> - 已用 `uv tool install "print3d[cad]==0.3.0"` 安装：直接运行；
+> - 只想临时运行：用 `uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d ...`；
 > - 从源码开发：在仓库根目录把 `print3d` 换成 `uv run print3d`。
 >
 > 只有源码安装需要在仓库根目录执行；PyPI 安装可以在任意目录运行。
@@ -64,8 +64,8 @@
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from print3d==0.2.0 print3d init。
-3. 运行 print3d capabilities（源码安装用 uv run print3d capabilities），报告 CAD、渲染、切片器、打印机状态。
+2. 运行 uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init。
+3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告 CAD、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
 6. 不要索要 API key，核心功能不需要。最后给我一条测试提示词。
@@ -78,14 +78,14 @@
 临时运行，不污染全局环境：
 
 ```bash
-uvx --python 3.11 --from print3d==0.2.0 print3d init
-uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d capabilities
 ```
 
 `uvx` 首次启动会下载 Python/CAD 依赖（约 250 MB），可能超过某些 Agent 的默认启动超时。需要经常使用时，改成持久安装：
 
 ```bash
-uv tool install print3d==0.2.0
+uv tool install "print3d[cad]==0.3.0"
 print3d init
 print3d capabilities
 ```
@@ -97,7 +97,7 @@ print3d capabilities
 ```bash
 git clone https://github.com/ThinkArtWork/Print3D.git
 cd Print3D
-uv sync
+uv sync --extra dev --extra cad
 uv run print3d init
 ```
 
@@ -106,14 +106,13 @@ Windows 用同一套命令，入口换成 `.venv\Scripts\`（PowerShell）：
 ```powershell
 git clone https://github.com/ThinkArtWork/Print3D.git
 cd Print3D
-uv sync
+uv sync --extra dev --extra cad
 .\.venv\Scripts\print3d.exe init
 ```
 
-`uv sync` 会创建 `.venv` 并安装运行依赖。要跑 lint，加上开发依赖：
+`uv sync --extra dev --extra cad` 会创建 `.venv` 并装上开发依赖与参数化建模依赖（build123d/OCP，约 250 MB）。只做切片/打印可以去掉 `--extra cad`；`model_build` 缺少它时会返回 `cad_extra_missing` 并提示安装命令。
 
 ```bash
-uv sync --extra dev
 uv run ruff check src
 ```
 
@@ -176,7 +175,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.3.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -188,7 +187,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install print3d==0.2.0` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
+- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install "print3d[cad]==0.3.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
@@ -531,14 +530,16 @@ generate_local(provider="triposr", image="/path/ref.png", name="scan-fix",
 
 ### 6.2 尺寸证据与轮廓比对
 
-v0.2.0 增加两层**可选**证据。它们不改变建模、切片和打印链路；不传 `spec` 时旧工作流完全不变。
+0.2.0 增加两层**可选**证据；0.3.0 在此基础上增加孔/壁厚特征与版本对比。它们都不改变建模、切片和打印链路；不传 `spec` 时旧工作流完全不变。
 
-本版新增内容包括：随 revision 保存并记录 SHA-256 的 `spec.json` / mask、从 STL 实测尺寸和体积的 `model_validate`、构建时的自动 validation、单视图 `model_likeness` 与 overlay，以及按任务 profile 区分的完成条件。完整变更清单见 [README 的「0.2.0 更新」](../README.md#020-更新)，操作细节如下。
+0.2.0 引入随 revision 保存并记录 SHA-256 的 `spec.json` / mask、从 STL 实测尺寸和体积的 `model_validate`、构建时的自动 validation、单视图 `model_likeness` 与 overlay，以及按任务 profile 区分的完成条件。0.3.0 增加 `features`（孔/壁厚）、`model_measure` 与 `model_diff`，完整变更见 [README 的「0.3.0 更新」](../README.md#030-更新)，操作细节如下。
 
 ```text
 model_write(..., spec={...}, mask="mask.png")   # 随 revision 保存
 model_build(...)                                  # 自动返回 validation
-model_validate(asset_id)                          # 单独复算尺寸
+model_validate(asset_id)                          # 单独复算尺寸/特征
+model_measure(asset_id)                           # 壁厚、STEP 孔、平面间隙
+model_diff(asset_id, from_revision, to_revision)  # 版本间几何差异
 model_likeness(asset_id)                          # 单视图 IoU + overlay
 ```
 
@@ -558,8 +559,8 @@ model_likeness(asset_id)                          # 单视图 IoU + overlay
 
 ```json
 {
-  "schema_version": 1,
-  "profile": "photo_replica_planar",
+  "schema_version": 2,
+  "profile": "parametric_part",
   "dimensions": [
     {
       "id": "overall_width",
@@ -571,12 +572,16 @@ model_likeness(asset_id)                          # 单视图 IoU + overlay
       "note": "卡尺测量，含两侧耳"
     }
   ],
-  "visual": {"view": "front", "mm_per_px": 0.25, "required": true}
+  "features": [
+    {"id": "mounting_hole", "type": "hole", "diameter_mm": 3.4, "count": 4, "tolerance_mm": 0.2, "source": "user"},
+    {"id": "wall", "type": "wall", "min_mm": 2.0, "tolerance_mm": 0.3, "source": "user"}
+  ]
 }
 ```
 
 - `measure` 只支持 `bbox_x`、`bbox_y`、`bbox_z`、`bbox_max`、`bbox_min`、`volume_cm3`（别名 `width`/`depth`/`height`/`max_extent`/`min_extent`/`volume`）。
-- 这些是 STL 坐标系里的轴向包络，**不是**孔位、槽宽、壁厚或配合间隙。需要这些量时，用卡尺/切片/实配，不要用 bbox 猜。
+- 这些是 STL 坐标系里的轴向包络，**不是**孔位、槽宽、壁厚或配合间隙。需要这些量时用 `features`（v2）或 `model_measure`，不要用 bbox 猜。
+- `schema_version=2` 增加 `features`：`hole` 按直径（±`tolerance_mm`，默认 0.1）与数量匹配 STEP 圆柱孔；`wall` 用 STL 射线采样的 p5 壁厚与 `min_mm` 比较。v1 spec 仍可读，保存时升级为 2。
 - `source=measured` 或 `user` 的 required 尺寸超差才 `blocking=true`；`listing`/`assumed` 只告警。
 - spec 可直接内联，也可用 `spec_path` 指向工作区 JSON；两者都随 revision 复制为 `spec.json` 并记录 sha256。
 
@@ -606,7 +611,21 @@ model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
 - 返回参考图与 overlay PNG。overlay 只写 `cache/likeness/`，不改资产；
 - Print3D **不自动分割照片**。mask 必须由你或宿主提供；没有比例尺/已知尺寸平面时，不要给绝对 `mm_per_px`。
 
-推荐顺序：`model_write(spec, mask) → model_build → model_validate → model_preview → model_likeness → 人工复核 → printability_check → slice_plan`。尺寸失败时先改脚本或证据，不要把 `build.ok` 当验收。
+#### 特征测量与版本对比
+
+`model_measure` 对一个 revision 做完整测量，`model_diff` 比较两个 revision 的几何变化：
+
+```text
+model_measure(asset_id="a_…", revision="v002")   # bbox/体积 + 壁厚 + STEP 孔/平面间隙
+model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
+```
+
+- `model_measure` 的 `holes`/`gaps` 需要 `model.step`（B-rep）；只有 STL 时返回 `available=false` 与原因，`walls` 仍可用。`min_feature_mm` 取壁厚 p5 与最小平面间隙的较小值。
+- 壁厚是射线采样估计（p5 为保守值），不是 CAD 公差；孔是 STEP 圆柱面分类，外圆柱会被排除，倒角/沉孔可能多计。
+- `model_diff` 用体积/bbox/三角数判断增材、减材或形状变化，并给出采样表面距离（mean/p95/max）。它是采样距离，不是 CAD 偏差。
+- `model_validate` 在 spec 含 `features` 时会自动调用同一套 STEP/STL 测量；没有 STEP 时特征状态是 `needs_evidence`，不会误判失败。
+
+推荐顺序：`model_write(spec, mask) → model_build → model_validate → model_measure`（需要细节时）`→ model_preview → model_likeness → 人工复核 → printability_check → slice_plan`。尺寸失败时先改脚本或证据，不要把 `build.ok` 当验收。
 
 ### 6.3 交互式 viewer
 
@@ -1119,7 +1138,7 @@ uv tool install print3d==<new-version> --force
 ```bash
 cd Print3D
 git pull
-uv sync --extra dev
+uv sync --extra dev --extra cad
 uv run python -m pytest -q
 ```
 
@@ -1157,6 +1176,6 @@ rm -rf ~/.print3d
 
 ## 16. 更多文档
 
-- [README](../README.md) —— 项目概览、功能、0.2.0 更新与致谢
+- [README](../README.md) —— 项目概览、功能、0.3.0 更新、0.2.0 历史与致谢
 - [NOTICE](../NOTICE) —— 参考项目的署名、版权与完整 MIT 许可文本
 - [Manual (English)](MANUAL.en.md) —— 本手册的英文版

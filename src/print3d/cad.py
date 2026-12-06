@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import processes
-from .errors import InvalidArgument, NotFound
+from .errors import ErrorCode, InvalidArgument, NotFound
 
 WORKER = Path(__file__).with_name("cad_worker.py")
 DEFAULT_TIMEOUT_S = 120.0
@@ -83,6 +83,7 @@ class RunResult:
     error: str | None = None
     timed_out: bool = False
     hint: str | None = None
+    code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +97,7 @@ class RunResult:
             "error": self.error,
             "timed_out": self.timed_out,
             "hint": self.hint,
+            "error_code": self.code,
         }
 
     def feedback(self, *, max_output_chars: int = 2000) -> dict[str, Any]:
@@ -109,6 +111,8 @@ class RunResult:
         }
         if self.error:
             data["error"] = self.error
+        if self.code:
+            data["error_code"] = self.code
         if self.timed_out:
             data["timed_out"] = True
         if self.stdout.strip():
@@ -238,7 +242,10 @@ def run_script(
         return RunResult(
             ok=False,
             error=f"could not start the CAD interpreter {interpreter!r}: {exc}",
-            hint="Set config.cad.python to a Python with build123d installed.",
+            hint=(
+                "Set config.cad.python to a Python with the CAD extra installed "
+                "(`uv pip install 'print3d[cad]'`), or run `print3d doctor`."
+            ),
             duration_s=time.monotonic() - started,
         )
     duration = time.monotonic() - started
@@ -263,6 +270,28 @@ def run_script(
         )
 
     if payload is None:
+        missing_cad = "No module named 'build123d'" in (stderr + stdout) or (
+            "No module named \"build123d\"" in (stderr + stdout)
+        )
+        if missing_cad:
+            return RunResult(
+                ok=False,
+                exit_code=exit_code,
+                duration_s=duration,
+                stdout=stdout,
+                stderr=stderr,
+                error=(
+                    "build123d is missing from the CAD interpreter "
+                    f"({interpreter!r}); the model was not executed"
+                ),
+                hint=(
+                    "Install the CAD extra into that interpreter: "
+                    "`uv pip install 'print3d[cad]'` (or `pip install 'print3d[cad]'`). "
+                    "If config.cad.python points at a separate venv, install it there. "
+                    "Run `print3d doctor` to check."
+                ),
+                code=ErrorCode.CAD_EXTRA_MISSING.value,
+            )
         return RunResult(
             ok=False,
             exit_code=exit_code,
@@ -274,8 +303,9 @@ def run_script(
                 f"(code {exit_code}); is build123d installed?"
             ),
             hint=(
-                "Install build123d into the CAD interpreter, or set config.cad.python "
-                "to a venv that has it (`uv pip install build123d`)."
+                "Install the CAD extra into the CAD interpreter: "
+                "`uv pip install 'print3d[cad]'`, or set config.cad.python to a venv "
+                "that has it. Run `print3d doctor` to check."
             ),
         )
 
