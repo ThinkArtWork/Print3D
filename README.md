@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.4.2 已发布（PyPI / GitHub / npm）；0.4.3 已通过 Windows 回归；0.5.0 为本地构建、等待 Windows 回归，尚未发布。**
+> **0.5.0 已发布（PyPI / GitHub / npm）；0.4.3 与 0.5.0 均通过 Windows 回归。**
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -49,7 +49,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
-## 0.5.0 变更（本地构建，未发布）
+## 0.5.0 变更（已发布）
 
 - `config.json` 写入增加跨进程锁（POSIX `flock` / Windows `msvcrt.locking`），两个进程同时保存打印机不再互相覆盖。
 - `send` 对切片时 `allow_open=True` 的结果再做一次源网格检查：开放/空网格不允许上传。

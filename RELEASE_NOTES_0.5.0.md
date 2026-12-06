@@ -1,6 +1,13 @@
-# Print3D 0.5.0（本地构建，未发布）
+# Print3D 0.5.0（已发布）
 
 0.5.0 收口 0.4.x 起排队的质量项，不改变工具面数量（core 12 / standard 26 / all 28）。
+
+## 发布状态（2026-12-07）
+
+- PyPI：`print3d==0.5.0`（wheel sha256 `660ff088…`，sdist `8e69ea3d…`）
+- GitHub Release：https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.0
+- npm：`print3d-mcp@0.5.0` 已发布（npx 启动器；DSH bundle 形态见 0.5.1）
+- Windows x64 回归：**512 passed / 13 skipped / 0 failed**（525 收集）
 
 ## Breaking changes
 
