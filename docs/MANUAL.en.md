@@ -4,15 +4,15 @@
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
-> - To get the project overview first: see "What's new in 0.2.0" and "Features" in the [README](../README.en.md).
+> - To get the project overview first: see "What's new in 0.3.0" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
-> - Version 0.2.0 adds spec-based dimension evidence, `model_validate` and advisory `model_likeness`; see §6.2 and "What's new in 0.2.0" in the [README](../README.en.md).
+> - Version 0.3.0 adds spec v2 features (holes/walls), `model_measure` / `model_diff`, `print3d doctor` and per-printer locking plus idempotency for `send`; the 0.2.0 dimension evidence and `model_likeness` remain the base. See §6.2 and "What's new in 0.3.0" in the [README](../README.en.md).
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install print3d==0.2.0`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from print3d==0.2.0 print3d ...`;
+> - installed with `uv tool install "print3d[cad]==0.3.0"`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -64,8 +64,8 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from print3d==0.2.0 print3d init.
-3. Run print3d capabilities (or uv run print3d capabilities for a source install) and report CAD, rendering, slicer and printer status.
+2. Run: uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init.
+3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report CAD, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
 6. Do not ask for API keys; core features do not need one. Finally, give me a test prompt.
@@ -78,14 +78,14 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from print3d==0.2.0 print3d init
-uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d capabilities
 ```
 
 `uvx` downloads Python/CAD dependencies on first start (about 250 MB), which can exceed some Agents' default startup timeout. For regular use, install it persistently instead:
 
 ```bash
-uv tool install print3d==0.2.0
+uv tool install "print3d[cad]==0.3.0"
 print3d init
 print3d capabilities
 ```
@@ -97,7 +97,7 @@ print3d capabilities
 ```bash
 git clone https://github.com/ThinkArtWork/Print3D.git
 cd Print3D
-uv sync
+uv sync --extra dev --extra cad
 uv run print3d init
 ```
 
@@ -106,14 +106,13 @@ Windows uses the same commands; only the entry point moves to `.venv\Scripts\` (
 ```powershell
 git clone https://github.com/ThinkArtWork/Print3D.git
 cd Print3D
-uv sync
+uv sync --extra dev --extra cad
 .\.venv\Scripts\print3d.exe init
 ```
 
-`uv sync` creates `.venv` and installs the runtime dependencies. To run lint, add the dev dependencies:
+`uv sync --extra dev --extra cad` creates `.venv` and installs both the dev dependencies and the parametric-modelling stack (build123d/OCP, about 250 MB). Drop `--extra cad` for slicing/printing only; without it `model_build` returns `cad_extra_missing` with the install command.
 
 ```bash
-uv sync --extra dev
 uv run ruff check src
 ```
 
@@ -176,7 +175,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.3.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -188,7 +187,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install print3d==0.2.0`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
+- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install "print3d[cad]==0.3.0"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -531,14 +530,16 @@ When a revision has a reference, the preview returns the concept image and the r
 
 ### 6.2 Dimension evidence and silhouette likeness
 
-v0.2.0 adds two **optional** evidence layers. They do not change modelling, slicing or printing; without `spec` the old workflow is unchanged.
+0.2.0 added two **optional** evidence layers; 0.3.0 adds hole/wall features and revision comparison on top. Neither changes modelling, slicing or printing; without `spec` the old workflow is unchanged.
 
-The release adds revision-stored `spec.json` / mask files with SHA-256 records, STL-based dimension and volume measurement through `model_validate`, automatic validation during builds, one-view `model_likeness` with overlays, and profile-specific completion criteria. See [“What's new in 0.2.0” in the README](../README.en.md#whats-new-in-020) for the full change list; the operating details follow.
+0.2.0 introduced revision-stored `spec.json` / mask files with SHA-256 records, STL-based dimension and volume measurement through `model_validate`, automatic validation during builds, one-view `model_likeness` with overlays, and profile-specific completion criteria. 0.3.0 adds `features` (holes/walls), `model_measure` and `model_diff`; see [“What's new in 0.3.0” in the README](../README.en.md#whats-new-in-030) for the full change list. Operating details follow.
 
 ```text
 model_write(..., spec={...}, mask="mask.png")   # stored with the revision
 model_build(...)                                  # returns validation automatically
-model_validate(asset_id)                          # recompute dimensions
+model_validate(asset_id)                          # recompute dimensions/features
+model_measure(asset_id)                           # walls, STEP holes, planar gaps
+model_diff(asset_id, from_revision, to_revision)  # geometry delta between revisions
 model_likeness(asset_id)                          # one-view IoU + overlay
 ```
 
@@ -558,8 +559,8 @@ model_likeness(asset_id)                          # one-view IoU + overlay
 
 ```json
 {
-  "schema_version": 1,
-  "profile": "photo_replica_planar",
+  "schema_version": 2,
+  "profile": "parametric_part",
   "dimensions": [
     {
       "id": "overall_width",
@@ -571,7 +572,10 @@ model_likeness(asset_id)                          # one-view IoU + overlay
       "note": "caliper measurement, including both ears"
     }
   ],
-  "visual": {"view": "front", "mm_per_px": 0.25, "required": true}
+  "features": [
+    {"id": "mounting_hole", "type": "hole", "diameter_mm": 3.4, "count": 4, "tolerance_mm": 0.2, "source": "user"},
+    {"id": "wall", "type": "wall", "min_mm": 2.0, "tolerance_mm": 0.3, "source": "user"}
+  ]
 }
 ```
 
@@ -606,7 +610,21 @@ model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
 - the result includes the reference and an overlay PNG. The overlay is cached under `cache/likeness/`; the asset is not changed;
 - Print3D **does not segment photos**. You or the host must provide the mask; without a scale or a known-size plane, do not supply an absolute `mm_per_px`.
 
-Recommended order: `model_write(spec, mask) → model_build → model_validate → model_preview → model_likeness → human review → printability_check → slice_plan`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
+#### Feature measurement and revision diff
+
+`model_measure` measures one revision; `model_diff` compares two revisions:
+
+```text
+model_measure(asset_id="a_…", revision="v002")   # bbox/volume + walls + STEP holes/gaps
+model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
+```
+
+- `holes`/`gaps` in `model_measure` need `model.step` (B-rep); with only an STL they return `available=false` plus the reason while `walls` still works. `min_feature_mm` is the smaller of the wall p5 and the smallest planar gap.
+- Wall thickness is a ray-cast estimate (p5 is conservative), not a CAD tolerance. Holes are classified from STEP cylindrical faces; outer cylinders are excluded, while chamfers/counterbores may be over-counted.
+- `model_diff` reports volume/bbox/triangle changes plus sampled surface distance (mean/p95/max). It is a sampled distance, not a CAD deviation.
+- When a spec has `features`, `model_validate` runs the same STEP/STL measurement; without a STEP the feature status is `needs_evidence`, never a false failure.
+
+Recommended order: `model_write(spec, mask) → model_build → model_validate → model_measure` (when detail is needed) `→ model_preview → model_likeness → human review → printability_check → slice_plan`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
 
 ### 6.3 Interactive viewer
 
@@ -1129,7 +1147,7 @@ Source install:
 ```bash
 cd Print3D
 git pull
-uv sync --extra dev
+uv sync --extra dev --extra cad
 uv run python -m pytest -q
 ```
 
@@ -1167,6 +1185,6 @@ If a key has ever been in a shared environment or a log, **rotate** it in the pr
 
 ## 16. More documentation
 
-- [README](../README.en.md) — project overview, features, 0.2.0 updates and acknowledgements
+- [README](../README.en.md) — project overview, features, 0.3.0 updates, 0.2.0 history and acknowledgements
 - [NOTICE](../NOTICE) — reference-project attribution, copyright and full MIT license text
 - [Manual (中文)](MANUAL.md) — the Chinese version of this manual

@@ -32,7 +32,8 @@ import numpy as np
 from .errors import InvalidArgument
 from .preview import load_stl
 
-SPEC_SCHEMA_VERSION = 1
+SPEC_SCHEMA_VERSION = 2
+SUPPORTED_SPEC_VERSIONS = {1, 2}
 SPEC_FILE = "spec.json"
 MASK_FILE = "mask.png"
 
@@ -97,6 +98,7 @@ EVIDENCE_SOURCES = {"measured", "user", "listing", "assumed"}
 TRUSTED_SOURCES = {"measured", "user"}
 DIMENSION_ID_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$")
 VISUAL_VIEWS = {"iso", "front", "top", "bottom", "right", "left", "back"}
+FEATURE_TYPES = {"hole", "wall"}
 
 
 def _number(value: Any, name: str) -> float:
@@ -119,7 +121,7 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
             "spec must be a JSON object",
             hint="Pass a dict with profile and dimensions, or use spec_path.",
         )
-    allowed = {"schema_version", "profile", "dimensions", "visual", "notes"}
+    allowed = {"schema_version", "profile", "dimensions", "features", "visual", "notes"}
     unknown = sorted(set(raw) - allowed)
     if unknown:
         raise InvalidArgument(
@@ -128,10 +130,13 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
         )
 
     schema_version = raw.get("schema_version", SPEC_SCHEMA_VERSION)
-    if schema_version != SPEC_SCHEMA_VERSION:
+    if schema_version not in SUPPORTED_SPEC_VERSIONS:
         raise InvalidArgument(
             f"Unsupported spec schema_version: {schema_version!r}",
-            hint=f"This Print3D build understands schema_version {SPEC_SCHEMA_VERSION}.",
+            hint=(
+                "This Print3D build understands schema_version "
+                f"{SPEC_SCHEMA_VERSION} (and upgrades v1 specs)."
+            ),
         )
 
     profile = raw.get("profile")
@@ -232,6 +237,82 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
             }
         )
 
+    features_raw = raw.get("features", [])
+    if not isinstance(features_raw, list):
+        raise InvalidArgument("spec.features must be a list")
+    features: list[dict[str, Any]] = []
+    for index, item in enumerate(features_raw):
+        label = f"spec.features[{index}]"
+        if not isinstance(item, dict):
+            raise InvalidArgument(f"{label} must be an object")
+        feature_type = item.get("type")
+        if feature_type not in FEATURE_TYPES:
+            raise InvalidArgument(
+                f"{label}.type is invalid: {feature_type!r}",
+                hint="Use type 'hole' or 'wall'.",
+            )
+        common_allowed = {"id", "type", "tolerance_mm", "source", "required", "note"}
+        if feature_type == "hole":
+            feature_allowed = common_allowed | {"diameter_mm", "count"}
+        else:
+            feature_allowed = common_allowed | {"min_mm"}
+        feature_unknown = sorted(set(item) - feature_allowed)
+        if feature_unknown:
+            raise InvalidArgument(
+                f"{label} has unknown field(s): {', '.join(feature_unknown)}",
+                hint=(
+                    "Hole features take diameter_mm/count; wall features take min_mm. "
+                    "Common fields: id, type, tolerance_mm, source, required, note."
+                ),
+            )
+        feature_id = item.get("id")
+        if not isinstance(feature_id, str) or not DIMENSION_ID_RE.fullmatch(feature_id):
+            raise InvalidArgument(
+                f"{label}.id is invalid",
+                hint="Use a short identifier such as m3_holes or side_wall.",
+                details={"id": feature_id},
+            )
+        if feature_id in seen:
+            raise InvalidArgument(f"Duplicate dimension or feature id: {feature_id}")
+        seen.add(feature_id)
+        source = item.get("source", "assumed")
+        if source not in EVIDENCE_SOURCES:
+            raise InvalidArgument(
+                f"{label}.source is invalid: {source!r}",
+                hint=f"Use one of: {', '.join(sorted(EVIDENCE_SOURCES))}.",
+            )
+        required = item.get("required", True)
+        if not isinstance(required, bool):
+            raise InvalidArgument(f"{label}.required must be true or false")
+        tolerance = _number(item.get("tolerance_mm", 0.1), f"{label}.tolerance_mm")
+        if tolerance <= 0:
+            raise InvalidArgument(f"{label}.tolerance_mm must be greater than zero")
+        note = item.get("note", "")
+        if not isinstance(note, str):
+            raise InvalidArgument(f"{label}.note must be a string")
+        feature: dict[str, Any] = {
+            "id": feature_id,
+            "type": feature_type,
+            "tolerance_mm": tolerance,
+            "source": source,
+            "required": required,
+            "note": note,
+        }
+        if feature_type == "hole":
+            diameter = _number(item.get("diameter_mm"), f"{label}.diameter_mm")
+            if diameter <= 0:
+                raise InvalidArgument(f"{label}.diameter_mm must be greater than zero")
+            count = item.get("count", 1)
+            if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                raise InvalidArgument(f"{label}.count must be a positive integer")
+            feature.update({"diameter_mm": diameter, "count": count})
+        else:
+            minimum = _number(item.get("min_mm"), f"{label}.min_mm")
+            if minimum <= 0:
+                raise InvalidArgument(f"{label}.min_mm must be greater than zero")
+            feature["min_mm"] = minimum
+        features.append(feature)
+
     visual_raw = raw.get("visual")
     visual: dict[str, Any] = {}
     if visual_raw is not None:
@@ -280,16 +361,20 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
     if not isinstance(notes, str):
         raise InvalidArgument("spec.notes must be a string")
 
-    if PROFILE_INFO[profile]["dimensions"] and not dimensions:
+    if PROFILE_INFO[profile]["dimensions"] and not dimensions and not features:
         raise InvalidArgument(
-            f"Profile {profile!r} requires at least one named dimension",
-            hint="Add a bbox_x/bbox_y/bbox_z/volume_cm3 dimension, or use the concept profile.",
+            f"Profile {profile!r} requires at least one named dimension or feature",
+            hint=(
+                "Add a bbox_x/bbox_y/bbox_z/volume_cm3 dimension, a hole/wall feature, "
+                "or use the concept profile."
+            ),
         )
 
     return {
         "schema_version": SPEC_SCHEMA_VERSION,
         "profile": profile,
         "dimensions": dimensions,
+        "features": features,
         "visual": visual,
         "notes": notes,
     }
@@ -433,10 +518,125 @@ def dimension_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, 
     }
 
 
+def feature_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
+    """Compare declared holes/walls with measured features.
+
+    Holes are matched by diameter within tolerance; wall thickness uses the
+    conservative p5 of the ray-cast distribution.  Missing measurements are
+    ``needs_evidence`` rather than ``fail``: a missing probe is not a bad part.
+    """
+
+    holes_payload = actual.get("holes") or {}
+    holes_available = bool(holes_payload.get("available", holes_payload.get("ok")))
+    measured_holes = holes_payload.get("holes") or []
+    walls = actual.get("walls") or {}
+    rows: list[dict[str, Any]] = []
+    for feature in spec.get("features", []):
+        source = feature["source"]
+        trusted = source in TRUSTED_SOURCES
+        row: dict[str, Any] = {
+            "id": feature["id"],
+            "type": feature["type"],
+            "source": source,
+            "trusted": trusted,
+            "required": feature["required"],
+            "tolerance_mm": feature["tolerance_mm"],
+            "note": feature["note"],
+        }
+        if feature["type"] == "hole":
+            nominal = float(feature["diameter_mm"])
+            expected = int(feature["count"])
+            matches = [
+                item
+                for item in measured_holes
+                if abs(float(item.get("diameter_mm", 0.0)) - nominal)
+                <= feature["tolerance_mm"] + 1e-9
+            ]
+            actual_count = len(matches) if holes_available else None
+            row.update(
+                {
+                    "nominal_mm": nominal,
+                    "expected_count": expected,
+                    "actual_count": actual_count,
+                    "actual_diameters_mm": sorted(
+                        {
+                            round(float(item.get("diameter_mm", 0.0)), 3)
+                            for item in matches
+                        }
+                    ),
+                    "depth_mm": (
+                        round(
+                            sum(float(item.get("depth_mm", 0.0)) for item in matches)
+                            / len(matches),
+                            3,
+                        )
+                        if matches
+                        else None
+                    ),
+                }
+            )
+            if not holes_available:
+                row["status"] = "needs_evidence"
+                row["error"] = None
+                row["detail"] = str(
+                    holes_payload.get("reason")
+                    or "no STEP measurement available; build the revision to get model.step"
+                )
+            else:
+                row["error"] = actual_count - expected
+                if actual_count < expected:
+                    row["status"] = "fail" if trusted else "warn"
+                    row["detail"] = f"found {actual_count} hole(s) of {nominal:g} mm, expected {expected}"
+                elif actual_count > expected:
+                    row["status"] = "warn"
+                    row["detail"] = f"found {actual_count} hole(s), expected {expected}; extra holes may be intentional"
+                else:
+                    row["status"] = "pass"
+                    row["detail"] = f"found {actual_count} hole(s) of {nominal:g} mm"
+        else:
+            minimum = float(feature["min_mm"])
+            measured = walls.get("p5_wall_mm", walls.get("min_wall_mm"))
+            row.update({"nominal_mm": minimum, "actual": measured})
+            if measured is None:
+                row["status"] = "needs_evidence"
+                row["error"] = None
+                row["detail"] = "wall thickness measurement unavailable"
+            else:
+                value = float(measured)
+                row["actual"] = round(value, 3) + 0.0
+                row["error"] = round(value - minimum, 3) + 0.0
+                if value + 1e-9 >= minimum - feature["tolerance_mm"]:
+                    row["status"] = "pass"
+                    row["detail"] = f"p5 wall {value:.2f} mm >= {minimum:g} mm"
+                else:
+                    row["status"] = "fail" if trusted else "warn"
+                    row["detail"] = f"p5 wall {value:.2f} mm < {minimum:g} mm"
+        row["blocking"] = row["status"] == "fail" and feature["required"]
+        rows.append(row)
+
+    counts = {
+        "total": len(rows),
+        "pass": sum(row["status"] == "pass" for row in rows),
+        "fail": sum(row["status"] == "fail" for row in rows),
+        "warn": sum(row["status"] == "warn" for row in rows),
+        "needs_evidence": sum(row["status"] == "needs_evidence" for row in rows),
+    }
+    blocking = any(row["blocking"] for row in rows)
+    if blocking:
+        status = "fail"
+    elif any(row["status"] == "needs_evidence" and row["required"] for row in rows):
+        status = "needs_evidence"
+    elif counts["warn"] or counts["fail"]:
+        status = "warn"
+    else:
+        status = "pass" if rows else "not_applicable"
+    return {"status": status, "blocking": blocking, "counts": counts, "features": rows}
+
+
 def validation_report(
     spec: dict[str, Any], actual: dict[str, Any], *, actual_source: str
 ) -> dict[str, Any]:
-    """Full dimension evidence package; visual evidence is reported separately."""
+    """Full evidence package; dimensions and features are independent gates."""
 
     info = PROFILE_INFO[spec["profile"]]
     if spec["dimensions"]:
@@ -448,22 +648,51 @@ def validation_report(
             "counts": {"total": 0, "pass": 0, "fail": 0, "warn": 0, "needs_evidence": 0},
             "dimensions": [],
         }
+    if spec.get("features"):
+        features = feature_report(spec, actual)
+    else:
+        features = {
+            "status": "not_applicable",
+            "blocking": False,
+            "counts": {"total": 0, "pass": 0, "fail": 0, "warn": 0, "needs_evidence": 0},
+            "features": [],
+        }
+
+    statuses = {dimensions["status"], features["status"]}
+    if "fail" in statuses:
+        status = "fail"
+    elif "needs_evidence" in statuses:
+        status = "needs_evidence"
+    elif "warn" in statuses:
+        status = "warn"
+    elif statuses == {"not_applicable"}:
+        status = "not_applicable"
+    else:
+        status = "pass"
+    blocking = dimensions["blocking"] or features["blocking"]
+
     visual_required = bool(spec["visual"].get("required"))
     remaining: list[str] = []
     if visual_required:
         remaining.append("model_likeness")
     if info["human_review"]:
         remaining.append("human_review")
-    complete = dimensions["status"] in {"pass", "not_applicable"} and not remaining
+    if features["status"] == "needs_evidence":
+        remaining.append("feature_measurements")
+    complete = status in {"pass", "not_applicable"} and not remaining
+    holes = actual.get("holes") or {}
+    walls = actual.get("walls") or {}
     return {
         "profile": spec["profile"],
         "profile_label": info["label"],
-        "status": dimensions["status"],
-        "blocking": dimensions["blocking"],
+        "status": status,
+        "blocking": blocking,
         "complete": complete,
-        "dimensions_passed": dimensions["status"] == "pass",
+        "dimensions_passed": dimensions["status"] in {"pass", "not_applicable"},
         "summary": dimensions["counts"],
+        "features_summary": features["counts"],
         "dimensions": dimensions["dimensions"],
+        "features": features["features"],
         "visual_required": visual_required,
         "remaining_evidence": remaining,
         "evidence": {
@@ -471,8 +700,16 @@ def validation_report(
             "bbox_mm": actual.get("bbox_mm"),
             "volume_cm3": actual.get("volume_cm3"),
             "triangles": actual.get("triangles"),
+            "holes": {
+                "available": bool(holes.get("available", holes.get("ok"))),
+                "count": len(holes.get("holes") or []),
+            },
+            "walls": {
+                "available": bool(walls.get("available")),
+                "p5_wall_mm": walls.get("p5_wall_mm"),
+            },
         },
-        "hint": _validation_hint(spec, dimensions["status"], remaining),
+        "hint": _validation_hint(spec, status, remaining),
     }
 
 

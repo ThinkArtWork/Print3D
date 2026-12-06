@@ -29,6 +29,7 @@ class ErrorCode(StrEnum):
     CONFIRMATION_MISMATCH = "confirmation_mismatch"
     ADAPTER_UNKNOWN = "adapter_unknown"
     ADAPTER_UNAVAILABLE = "adapter_unavailable"
+    CAD_EXTRA_MISSING = "cad_extra_missing"
     JOB_NOT_FOUND = "job_not_found"
     JOB_INVALID_STATE = "job_invalid_state"
     NOT_IMPLEMENTED = "not_implemented"

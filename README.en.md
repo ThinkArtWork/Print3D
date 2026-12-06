@@ -4,6 +4,8 @@
 
 **Self-hosted 3D printing MCP server — from a prompt to a part on the printer.**
 
+> Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
+
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](https://github.com/ThinkArtWork/Print3D/blob/main/LICENSE)
@@ -26,12 +28,27 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 | **Multiple inputs** | Text to model (default, no image needed), concept images, reference images/sketches, STL/GLB/OBJ, STEP, Blender bpy scripts |
 | **Model generation** | Cloud: Tencent Hunyuan 3D (`hunyuan`), Tripo AI (`tripo`); self-hosted: `generate_local`; local Blender: `blender_run` executes a bpy script to build a mesh |
 | **Assets and revisions** | Every asset keeps revisions, scripts, references and checks; four-view PNG and an interactive HTML viewer |
-| **Evidence and validation** | Optional specs record named dimensions, tolerances and sources, measured from the STL with pass/fail results; advisory one-view mask likeness with overlays, no vision model required |
+| **Evidence and validation** | Optional specs (v2) record named dimensions, hole/wall features, tolerances and sources, measured from STL/STEP with pass/fail results; `model_measure` reports holes, walls and gaps, `model_diff` compares revisions; advisory one-view mask likeness with overlays, no vision model required |
 | **Drawings** | Third-angle four-view projection from STEP, exported as SVG / DXF with hidden lines |
 | **Printability** | Watertightness, overhangs and support estimates, thin walls, bed contact, 0–100 score, and 24-orientation ranking |
 | **Slicing** | Drives the OrcaSlicer CLI, with overrides for layer height, infill, walls, temperatures, flow, pressure advance, line width and fans |
 | **Printing** | Moonraker/Klipper, OctoPrint, Bambu LAN, PrusaLink and generic HTTP; multiple toolheads and material slots |
 | **Safety** | Workspace path sandbox, static script checks plus subprocess limits, exact confirmation strings, redacted secrets |
+
+## What's new in 0.3.0
+
+Released 2026-12-06. 0.3.0 moves from “a model was generated” to “a model can be measured, accepted and printed safely”, and splits the install into a core package and a CAD extra. Existing configs, assets and calls need no migration.
+
+- **Lighter core:** `print3d` no longer installs build123d/OCP by default. Add `print3d[cad]` (about 250 MB) when you model; skip it if you only slice and print. If CAD is missing, `model_build` returns `cad_extra_missing` with the exact install command.
+- **`print3d doctor`:** one command checks Python, the workspace, config, secret permissions, CAD/Blender, slicers and printer targets, and reports `pass` / `warn` / `fail` with fixes.
+- **Measurable features (spec v2):** specs gain `features` for holes (diameter and count) and minimum wall thickness. v1 specs upgrade automatically; existing assets are untouched.
+- **`model_measure`:** measures holes (diameter, depth, axial position, through estimate) and planar gaps from STEP, and p5 wall thickness by ray sampling from STL. Without STEP it returns `available=false` instead of guessing.
+- **`model_diff`:** compares bbox, volume, added/removed material and sampled surface distance between two revisions — useful for “did this edit hit something else?”.
+- **Print safety:** `send` now uses a per-printer lock, an idempotency key (the same slice will not start twice) and a second status check before upload; a changed G-code file is refused.
+- **Tool annotations:** every tool carries `readOnly` / `destructive` / `idempotent` / `openWorld` hints so an Agent can decide when to ask first.
+- **Verification:** the local full suite, a gold/negative benchmark and wheel metadata checks pass; see the [v0.3.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0) for the complete notes.
+
+Boundary: holes come from STEP cylindrical faces, so chamfers, counterbores or non-cylindrical holes may be over-counted; wall thickness is a sampled p5, not GD&T; `model_diff` is a sampled distance, not a CAD deviation. Fit and interference still need human review or an assembly check.
 
 ## What's new in 0.2.0
 
@@ -53,11 +70,16 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/); macOS, Linux and Win
 ### Recommended: uvx
 
 ```bash
-uvx --python 3.11 --from print3d==0.2.0 print3d init
-uvx --python 3.11 --from print3d==0.2.0 print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d doctor
 ```
 
-`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install print3d==0.2.0` and then set `command` to `print3d`.
+For slicing and printing only, replace `print3d[cad]` with `print3d` and skip the ~250 MB CAD dependency.
+
+`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install "print3d[cad]==0.3.0"` and then set `command` to `print3d`.
+
+Starting with 0.3.0 the PyPI package is split into core and a CAD extra: `print3d` installs only the MCP server, slicing and printer control; `print3d[cad]` adds build123d/OCP (about 250 MB) for parametric modelling. For a source checkout use `uv sync --extra dev --extra cad`; omit `cad` if you only slice and print — `model_build` then returns `cad_extra_missing` with the install command. Run `print3d doctor` after installing.
 
 Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, etc.):
 
@@ -66,7 +88,7 @@ Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, e
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.2.0", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.3.0", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -95,8 +117,8 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the OS and dependencies. If uv is missing, install it the official way. If Python is too old, tell me; do not change the system Python.
-2. Run: uvx --python 3.11 --from print3d==0.2.0 print3d init.
-3. Run print3d capabilities (or uv run print3d capabilities for a source install) and report the CAD, render, slicer and printer status.
+2. Run: uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init.
+3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the CAD, render, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed. If missing, only report it; do not download large installers automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing it.
 6. Do not ask for API keys; the core features do not need them. Finish with one test prompt I can try.
@@ -107,7 +129,7 @@ Requirements: Python 3.11+, uv; git only for a source install.
 ```bash
 git clone https://github.com/ThinkArtWork/Print3D.git
 cd Print3D
-uv sync
+uv sync --extra dev --extra cad
 uv run print3d init
 ```
 
@@ -116,7 +138,7 @@ Windows uses the same commands; only the entry point moves to `.venv\Scripts\` (
 ```powershell
 git clone https://github.com/ThinkArtWork/Print3D.git
 cd Print3D
-uv sync
+uv sync --extra dev --extra cad
 .\.venv\Scripts\print3d.exe init
 ```
 
@@ -138,7 +160,7 @@ uv sync
 
 ## Versions and downloads
 
-Each release uses its own Git tag and GitHub Release; published versions are never overwritten or moved. The latest 0.2.0 notes and its wheel, sdist and npm tarball are on the [v0.2.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0); PyPI, the npm DSH bundle `print3d-mcp@0.2.0` and the MCP Registry entry are all at 0.2.0. The current source version is 0.2.0. The previous 0.1.1 release remains available from [Releases](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) with its wheel, sdist and `SHA256SUMS`. Pin the exact version when you need a fixed install.
+Each release uses its own Git tag and GitHub Release; published versions are never overwritten or moved. The latest 0.3.0 notes and its wheel, sdist and npm tarball are on the [v0.3.0 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0); PyPI, the npm DSH bundle `print3d-mcp@0.3.0` and the MCP Registry entry are all at 0.3.0. The current source version is 0.3.0. The previous 0.2.0 and 0.1.1 releases remain available from [Releases](https://github.com/ThinkArtWork/Print3D/releases). Pin the exact version when you need a fixed install.
 
 ## Supported
 
@@ -146,7 +168,7 @@ Each release uses its own Git tag and GitHub Release; published versions are nev
 - **Modelling and generation**: build123d parametric CAD; Tencent Hunyuan 3D and Tripo AI in the cloud; TripoSR, Hunyuan3D, ComfyUI and other self-hosted models that can write an STL; local Blender via `blender_run` executing a bpy script.
 - **Complex shapes**: organic sculpting, characters and complex surfaces can go through the Blender bpy (`blender_run`) or mesh (`mesh_fit`) path; these workflows are more involved than parametric modelling and depend on the Agent and the Blender script.
 - **Assets**: revisions, four-view previews, interactive HTML viewer, SVG/DXF drawings, STL/STEP/script export.
-- **Evidence and validation**: specs with named dimensions, tolerances and sources, plus STL measurement reports; `model_validate` returns per-dimension verdicts; `model_likeness` offers one-view IoU, overlays and pose diagnostics (advisory). Two-dimensional bboxes do not replace hole, wall or assembly measurements.
+- **Evidence and validation**: specs with named dimensions, tolerances, sources and hole/wall features, plus STL/STEP measurement reports; `model_validate` returns per-dimension verdicts; `model_measure` reports holes, walls and planar gaps; `model_diff` compares revisions; `model_likeness` offers one-view IoU, overlays and pose diagnostics (advisory). Two-dimensional bboxes do not replace hole, wall or assembly measurements.
 - **Printability**: watertightness and open-edge checks, overhang and support estimates, thin-wall checks, bed contact, placement scoring and 24-orientation ranking.
 - **Slicing and printing**: OrcaSlicer; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
@@ -158,7 +180,7 @@ Each release uses its own Git tag and GitHub Release; published versions are nev
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests but have not been fully verified on that hardware; the Snapmaker U1 is the only hardware-verified target.
-- **A stable release**: the project is Alpha. The release number for this version is `0.2.0`; it is published, and the pinned `uvx` command above installs it.
+- **A stable release**: the project is Alpha. The release number for this version is `0.3.0`; it is published, and the pinned `uvx` command above installs it.
 
 ## Acknowledgements
 

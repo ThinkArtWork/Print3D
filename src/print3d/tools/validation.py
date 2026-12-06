@@ -18,6 +18,7 @@ from ..evaluation import (
     spec_sha256,
     validation_report,
 )
+from ..features import measure_features
 from ..images import sniff_image_mime
 from ..jobs import sha256_file
 from ..likeness import compare
@@ -30,6 +31,14 @@ def _load_stored_spec(assets: AssetStore, asset_id: str, revision: str) -> dict[
     path = assets.revision_dir(asset_id, revision) / SPEC_FILE
     return load_spec_file(path) if path.is_file() else None
 
+
+def _measure_features(rt: Runtime, asset_id: str, revision: str, directory: Path, stl: Path) -> dict[str, Any]:
+    return measure_features(
+        directory,
+        stl,
+        cache_dir=rt.workspace.root / "cache" / "features",
+        python=rt.loaded.config.cad.python,
+    )
 
 def _resolve_spec(
     rt: Runtime,
@@ -118,6 +127,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 rt, assets, asset_id, target, spec, spec_path
             )
             actual = measure_model(stl)
+            feature_spec = resolved.get("features") if resolved else None
+            if feature_spec:
+                actual.update(_measure_features(rt, asset_id, target, directory, stl))
             if resolved is None:
                 return {
                     "ok": True,
