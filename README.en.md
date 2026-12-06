@@ -49,7 +49,15 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
-## Fixes in 0.4.3 (Windows regression in progress)
+## What's new in 0.5.0 (local build, unpublished)
+
+- `config.json` writes take a cross-process lock (POSIX `flock`, Windows `msvcrt.locking`): two processes saving printers no longer overwrite each other.
+- `send` re-checks the source mesh even when the slice used `allow_open=True`; open or empty meshes cannot be uploaded.
+- The local bridge token directory is created `0700` on POSIX; the token file stays `0600`.
+- Pre-0.4.0 tool names are no longer registered by default; set `PRINT3D_LEGACY_TOOLS=1` to migrate old scripts (removed in 0.6).
+- G-code parsing moved to `print3d/gcode.py`; new journey, concurrent-config and default-surface tests.
+
+## Fixes in 0.4.3 (passed Windows regression)
 
 - Failed builds are now marked `failed` and no longer shadow the last good revision: `model_build` keeps no artifacts on failure, read/slice tools default to the latest usable revision, and naming a failed revision raises.
 - `send` requires an explicit ready state: only online printers in `idle/ready/standby/operational/finished` accept a job; `unknown/offline/error/preparing` are refused.

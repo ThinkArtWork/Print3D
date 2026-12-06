@@ -9,7 +9,8 @@
 > - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
-> - Version 0.4.3 (Windows regression) fixes failed builds shadowing the last good revision, jobs sent to printers in unknown states, cross-origin redirect leaks, silently ignored negative slice options, and `printer_save` dropping fields; it also feeds OCC `is_valid` into the evidence verdict. See “Fixes in 0.4.3” in the [README](../README.en.md).
+> - Version 0.5.0 (local build) adds a cross-process `config.json` lock, re-checks meshes sliced with `allow_open` before `send`, creates the bridge token directory `0700`, stops registering pre-0.4.0 tool names by default (`PRINT3D_LEGACY_TOOLS=1` restores them for migration), and moves G-code parsing to `print3d/gcode.py`.
+> - Version 0.4.3 (passed Windows regression) fixes failed builds shadowing the last good revision, jobs sent to printers in unknown states, cross-origin redirect leaks, silently ignored negative slice options, and `printer_save` dropping fields; it also feeds OCC `is_valid` into the evidence verdict. See “Fixes in 0.4.3” in the [README](../README.en.md).
 > - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §17, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
 >
 > Commands below are written as `print3d`:
@@ -446,7 +447,7 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
 - Append a revision with `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`.
 - One entry point: `build` creates a revision, `inspect` shows scene facts/evidence, `rollback` restores an older revision (later built revisions become `rolled_back`; files stay on disk), and `attach` drives an open Blender GUI (optional).
 - `attach` needs `src/print3d/blender_addon.py` installed in Blender and the Print3D Bridge addon enabled (listens on `127.0.0.1:9876`). The addon writes a one-time token to `~/.print3d/bridge-token` (override with `PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts loopback peers. The client also verifies the bridge identity and returns `available=false, reason="foreign_bridge"` when another bridge owns port 9876, pointing back to headless builds. Scripts pass the static safety check first; without a GUI `attach` returns `available=false` and headless `build` is unaffected.
-- The old `blender_run` name is still callable but no longer listed.
+- The old `blender_run` name is no longer registered by default; set `PRINT3D_LEGACY_TOOLS=1` to migrate pre-0.4 scripts (removed in 0.6).
 - Rendering defaults to `render="views"`: four 400×300, 16 spp Cycles views in about 5 seconds. `"hero"` is one 1200×900, 64 spp close-up; `"turntable"` renders eight orbit frames plus a GIF; `"none"` disables rendering. A failed render never fails the build; it shows up in `warnings` / `render.error`.
 - `save_blend=False` skips `scene.blend`; internal callers such as `mesh_fit` already disable rendering.
 - Geometry is repaired before export: duplicate vertices merged, normals recalculated, holes filled when possible. Edge counts before/after land in `facts.repair`; a mesh that cannot be closed is still blocked by the watertight gate.
@@ -1267,7 +1268,7 @@ print3d serve --stdio --tier core
 - `standard`: core plus assets, previews, drawings, assembly, diff, likeness, recipes, slice inspection and printer setup.
 - `all`: the full surface (default), including `generate` and `mesh_fit`.
 
-Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools.
+Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools. Pre-0.4.0 names are not registered at all unless `PRINT3D_LEGACY_TOOLS=1` is set (removed in 0.6).
 
 ### 17.4 Client setup (install-mcp)
 
