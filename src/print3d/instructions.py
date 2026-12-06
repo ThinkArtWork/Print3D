@@ -6,7 +6,8 @@ this machine.
 
 Safety contract:
 - Read-only tools (capabilities, system_status, job_status, model_show,
-  asset_list) run without confirmation.
+  asset_list, recipe_list, recipe_render, model_measure, model_diff) run
+  without confirmation.
 - Every tool that writes files or talks to a paid service requires the exact
   `confirm` string documented in its schema.  A wrong string is rejected with
   code `confirmation_mismatch`, nothing is written.
@@ -14,7 +15,12 @@ Safety contract:
   and confirmed first.
 
 Start with `capabilities` to learn which providers, CAD backends, image
-providers, slicers and printers are available on this host.
+providers, slicers and printers are available on this host.  `print3d://printers`,
+`print3d://assets`, `print3d://assets/{asset_id}`, `print3d://jobs/{job_id}` and
+`print3d://capabilities` are read-only resources; the `design_part`,
+`review_print`, `repair_print` and `choose_recipe` prompts write the expected
+workflow for you.  The tool surface can be narrowed with `serve --tier
+core|standard|all` (core is the measure-slice-print loop).
 
 Two modelling paths, both stored as versioned assets:
 
@@ -32,17 +38,25 @@ Two modelling paths, both stored as versioned assets:
    and matches the request.
 
 For image-driven parts, record what "correct" means before claiming success:
-- `model_write` accepts a `spec` with a task profile and named dimensions
-  (`bbox_x`, `bbox_y`, `bbox_z`, `bbox_max`, `bbox_min`, `volume_cm3`), plus a
-  reference `mask` for one declared orthographic view.
+- `model_write` accepts a spec v2 with a task profile, named dimensions
+  (`bbox_x`, `bbox_y`, `bbox_z`, `bbox_max`, `bbox_min`, `volume_cm3`) and
+  features (`hole` diameter/count/optional position, `wall` minimum), plus a
+  reference `mask` for one declared orthographic view.  Schema v1 specs are
+  still read and upgraded.
 - `model_build` measures the built STL and returns a `validation` report when
   the revision has a spec.  `model_validate` repeats or overrides that check;
   only measured/user dimensions can block, listing/assumed values are advisory.
 - `model_likeness` compares one view with the mask (IoU + overlay).  It is
   advisory, not 3D truth, and never blocks slicing automatically.
 
-If the spec cannot answer the question (holes, wall thickness, assembly fit),
+`model_measure` reports wall min/p5 plus confidence and STEP hole position/depth;
+without a STEP file it falls back to Z-axis STL sections and says so.  If the
+spec cannot answer the question (side holes, assembly fit, thread engagement),
 say so and use a coupon or physical check; do not infer those from a bbox.
+
+`model_fit` compares two revisions in one coordinate frame (closest distance,
+interference volume, parallel hole/shaft clearance); `model_report` writes a
+self-contained HTML acceptance report for a revision.
 
 `model_show` returns a stored revision's script and provenance.  Built artifacts
 (model.stl, model.step) live in the workspace; previews are returned inline as
@@ -68,9 +82,15 @@ Two extra engines reuse the same asset + preview loop:
 
 Both accept `image=` for image-driven work; assets remember the reference.
 
+For common functional shapes, start from `recipe_list` and `recipe_render`
+(bracket, spacer, enclosure, adapter bushing, calibration block); review the
+returned script and spec instead of accepting the defaults blindly.
+
 Once the model is accepted, slice it for a configured target: `slice_plan` is a
 read-only dry run that prints the exact confirm string; `slice_run` produces
-G-code asynchronously (poll `job_status`, then `slice_inspect`).  To print,
+G-code asynchronously (poll `job_status`, then `slice_inspect`).  Targets may
+use OrcaSlicer, PrusaSlicer or Bambu Studio (the adapter follows the target's
+`slicer` field).  To print,
 `send` uploads the G-code to a configured printer and starts it by default;
 `printer_status` and `printer_cancel` cover the live state, while
 `printer_list`/`printer_save`/`printer_remove` manage the printer list.

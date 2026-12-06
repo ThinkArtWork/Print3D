@@ -1,0 +1,243 @@
+---
+name: print3d-blender
+description: Build, inspect, render and repair parametric 3D models with the Print3D Blender tools. Use when a request involves organic or sculpted shapes, bevelled or boolean geometry, a Cycles studio render, a turntable, an existing .blend file, or when build123d alone cannot express the shape.
+---
+
+# Print3D Blender skill
+
+`blender_scene` is one entry point with four actions: `build`, `inspect`,
+`rollback`, `attach`. Use it before `blender_run`, which is the deprecated name
+for the same build pipeline.
+
+## Contract for `action="build"`
+
+- `script` is Python that runs inside `blender -b --factory-startup`.
+  Allowed imports: `bpy`, `bmesh`, `mathutils`, `math`, `random`, `re`, `json`,
+  `itertools`, `functools`, `sys`.
+- Units are millimetres: one Blender unit is one millimetre.
+- Base the part on `z = 0`; keep one closed mesh (or a clearly separated
+  assembly) and avoid loose geometry.
+- Export happens after the script: every mesh object is written to `model.stl`
+  and `model.glb`. Do not call `bpy.ops.wm.stl_export` yourself.
+- `confirm` is `BLENDER <name>` for a new asset or `BLENDER <asset_id>` to add
+  a revision.
+
+## What the build returns
+
+- `facts`: objects, vertices, triangles, bounding box, hidden objects.
+- `checks`: watertight, boundary/non-manifold edges, volume.
+- `evidence`: geometry verdict, printability, and optional `spec` verdict.
+- `render`: engine, views, seconds and PNG paths. Default `render="views"`
+  (Cycles, 400x300, four orthographic views); `hero` is one larger shot,
+  `turntable` adds an orbit GIF, `none` skips rendering.
+- `scene.blend` is archived for `action="inspect"` and repair.
+
+## Workflow
+
+1. Sketch the script with primitives, `bmesh`, booleans and modifiers.
+2. `blender_scene(action="build", ...)`, then look at the rendered views.
+3. If the part is wrong, edit the script and build a new revision.
+4. `blender_scene(action="inspect", asset_id=...)` to read facts and evidence.
+5. `action="rollback", revision="v00N"` re-opens a good revision and closes
+   later built ones.
+6. Slice with `slice(action="plan", ...)` then `slice(action="run", ...)`.
+
+## Optional live GUI
+
+`action="attach"` pings a Blender GUI running the bundled Print3D Bridge addon
+(`print3d.blender_addon`) on `127.0.0.1:9876`. The addon writes a one-time
+token to `~/.print3d/bridge-token` (override with
+`PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts
+loopback peers. The client also verifies the bridge identity and returns
+`available=false, reason="foreign_bridge"` when another bridge owns the port.
+With no bridge it returns `available=false`, and build stays headless. Only
+attach when the user asks to drive a session they have open; never require a
+GUI for a normal build.
+
+## Safety and honesty
+
+- The script is checked before execution; errors abort before Blender starts.
+- Render failure never fails the build: read `render.error` and keep going.
+- Blender is an escape hatch, not a measurement device. Use `model_measure`
+  and `model_validate` for dimensions; Blender facts are mesh evidence only.
+- Do not claim a part is printable from a render. Use `printability_check`,
+  then a slice.
+
+## Starter templates
+
+Each block builds one closed part in millimetres with its base at `z = 0`.
+Copy it into `script`, keep or edit the constants, and apply the same pattern
+to the user's dimensions. They are intentionally plain `bpy` so they inspect
+and render with the default pipeline.
+
+### Template: open-top enclosure
+
+```python
+import bpy
+
+OUTER = (90.0, 60.0, 35.0)  # x, y, z
+WALL = 2.4
+FLOOR = 2.0
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, OUTER[2] / 2))
+shell = bpy.context.object
+shell.name = "enclosure"
+shell.scale = OUTER
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+bpy.ops.mesh.primitive_cube_add(
+    size=1.0,
+    location=(0.0, 0.0, FLOOR + (OUTER[2] - FLOOR) / 2),
+)
+cavity = bpy.context.object
+cavity.name = "cavity"
+cavity.scale = (
+    OUTER[0] - 2 * WALL,
+    OUTER[1] - 2 * WALL,
+    OUTER[2] - FLOOR + 1.0,
+)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+cut = shell.modifiers.new("cavity", "BOOLEAN")
+cut.operation = "DIFFERENCE"
+cut.object = cavity
+bpy.context.view_layer.objects.active = shell
+bpy.ops.object.modifier_apply(modifier=cut.name)
+bpy.data.objects.remove(cavity, do_unlink=True)
+```
+
+### Template: chamfered knob
+
+```python
+import bpy
+
+DIAMETER = 38.0
+HEIGHT = 22.0
+CHAMFER = 1.2
+SHAFT = 6.0
+
+bpy.ops.mesh.primitive_cylinder_add(
+    vertices=64,
+    radius=DIAMETER / 2,
+    depth=HEIGHT,
+    location=(0.0, 0.0, HEIGHT / 2),
+)
+knob = bpy.context.object
+knob.name = "knob"
+bevel = knob.modifiers.new("chamfer", "BEVEL")
+bevel.width = CHAMFER
+bevel.segments = 3
+bpy.context.view_layer.objects.active = knob
+bpy.ops.object.modifier_apply(modifier=bevel.name)
+
+bpy.ops.mesh.primitive_cylinder_add(
+    vertices=48,
+    radius=SHAFT / 2,
+    depth=HEIGHT + 2.0,
+    location=(0.0, 0.0, HEIGHT / 2 - 1.0),
+)
+shaft = bpy.context.object
+shaft.name = "shaft_slot"
+cut = knob.modifiers.new("shaft", "BOOLEAN")
+cut.operation = "DIFFERENCE"
+cut.object = shaft
+bpy.context.view_layer.objects.active = knob
+bpy.ops.object.modifier_apply(modifier=cut.name)
+bpy.data.objects.remove(shaft, do_unlink=True)
+```
+
+### Template: L bracket with bolt holes
+
+```python
+import bpy
+
+WIDTH = 60.0
+FLANGE = 40.0
+THICK = 5.0
+HOLE = 6.6
+HOLE_INSET = 10.0
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, THICK / 2))
+base = bpy.context.object
+base.name = "bracket_base"
+base.scale = (WIDTH, FLANGE, THICK)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+# Drill the base before joining: booleans on a self-overlapping joined shell
+# can remove the whole mesh in Blender's exact solver.
+for x in (-WIDTH / 2 + HOLE_INSET, WIDTH / 2 - HOLE_INSET):
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=40,
+        radius=HOLE / 2,
+        depth=THICK + 4.0,
+        location=(x, -FLANGE / 2 + HOLE_INSET, THICK / 2),
+    )
+    drill = bpy.context.object
+    cut = base.modifiers.new("hole", "BOOLEAN")
+    cut.operation = "DIFFERENCE"
+    cut.object = drill
+    bpy.context.view_layer.objects.active = base
+    bpy.ops.object.modifier_apply(modifier=cut.name)
+    bpy.data.objects.remove(drill, do_unlink=True)
+
+bpy.ops.mesh.primitive_cube_add(
+    size=1.0, location=(0.0, -FLANGE / 2 + THICK / 2, FLANGE / 2)
+)
+wall = bpy.context.object
+wall.name = "bracket_wall"
+wall.scale = (WIDTH, THICK, FLANGE)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+union = base.modifiers.new("union", "BOOLEAN")
+union.operation = "UNION"
+union.object = wall
+bpy.context.view_layer.objects.active = base
+bpy.ops.object.modifier_apply(modifier=union.name)
+bpy.data.objects.remove(wall, do_unlink=True)
+```
+
+### Template: snap-on cable clip
+
+```python
+import bpy
+
+LENGTH = 26.0
+WIDTH = 22.0
+HEIGHT = 14.0
+CABLE = 7.0
+SLOT = 4.0
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, HEIGHT / 2))
+clip = bpy.context.object
+clip.name = "cable_clip"
+clip.scale = (LENGTH, WIDTH, HEIGHT)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+bpy.ops.mesh.primitive_cylinder_add(
+    vertices=48,
+    radius=CABLE / 2,
+    depth=LENGTH + 4.0,
+    rotation=(0.0, 1.5707963, 0.0),
+    location=(0.0, 0.0, HEIGHT / 2 + CABLE / 4),
+)
+bore = bpy.context.object
+cut = clip.modifiers.new("bore", "BOOLEAN")
+cut.operation = "DIFFERENCE"
+cut.object = bore
+bpy.context.view_layer.objects.active = clip
+bpy.ops.object.modifier_apply(modifier=cut.name)
+bpy.data.objects.remove(bore, do_unlink=True)
+
+bpy.ops.mesh.primitive_cube_add(
+    size=1.0, location=(0.0, 0.0, HEIGHT - SLOT / 2 + 2.0)
+)
+slot = bpy.context.object
+slot.scale = (SLOT, WIDTH + 2.0, HEIGHT)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+cut = clip.modifiers.new("slot", "BOOLEAN")
+cut.operation = "DIFFERENCE"
+cut.object = slot
+bpy.context.view_layer.objects.active = clip
+bpy.ops.object.modifier_apply(modifier=cut.name)
+bpy.data.objects.remove(slot, do_unlink=True)
+```

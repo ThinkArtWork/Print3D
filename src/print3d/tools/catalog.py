@@ -222,3 +222,37 @@ def register(server: FastMCP, rt: Runtime) -> None:
             }
         except Print3DError as exc:
             return tool_error(exc)
+
+    @server.tool(
+        name="asset",
+        description=(
+            "Asset entry point: action=list|export. list shows assets and revision "
+            "counts; export copies an artifact (stl/step/script/svg/dxf) inside the "
+            "workspace and needs confirm='EXPORT <asset_id>'. Read-only unless exporting."
+        ),
+    )
+    def asset(
+        action: str = "list",
+        asset_id: str = "",
+        confirm: str = "",
+        revision: str = "",
+        artifact: str = "stl",
+        out_path: str = "",
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        if action == "list":
+            return asset_list(limit=limit)
+        if action == "export":
+            return asset_export(
+                asset_id,
+                confirm,
+                revision=revision,
+                artifact=artifact,
+                out_path=out_path,
+            )
+        return tool_error(
+            InvalidArgument(
+                f"unknown asset action {action!r}",
+                hint="Use action=list|export.",
+            )
+        )

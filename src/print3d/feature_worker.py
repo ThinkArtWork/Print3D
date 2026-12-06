@@ -133,6 +133,10 @@ def main() -> int:
             centre = props.CentreOfMass()
             point = (float(centre.X()), float(centre.Y()), float(centre.Z()))
             depth = area / (2.0 * math.pi * radius)
+            # Slivers where a cylinder is interrupted by another feature are
+            # not holes; the gear root, for example, exposes many tiny arcs.
+            if depth < 0.3:
+                continue
             # Classify material just outside the cylinder: a hole has material
             # behind the surface, a boss or rod has air there.
             pick = (1.0, 0.0, 0.0) if abs(vector[0]) < 0.9 else (0.0, 1.0, 0.0)
@@ -176,6 +180,16 @@ def main() -> int:
                     "through_estimate": bool(through),
                     "axis": [_round(component, 3) for component in vector],
                     "origin_mm": [_round(component) for component in point],
+                    # The face centroid is on the cylinder axis at mid-depth.
+                    # XY is the hole centre for vertical holes; centre_mm keeps
+                    # the axial position so horizontal holes stay interpretable.
+                    "position_mm": [_round(point[0]), _round(point[1])],
+                    "center_mm": [
+                        _round(point[0]),
+                        _round(point[1]),
+                        _round(point[2]),
+                    ],
+                    "method": "step_cylinders",
                 }
             )
         elif kind == GeomAbs_Plane:

@@ -41,6 +41,7 @@ cad = [
 blender = []
 dev = [
   "pytest>=8.0",
+  "pytest-asyncio>=0.24",
   "respx>=0.21",
   "ruff>=0.6",
   # httpx needs this when the shell exports ALL_PROXY=socks5://... (0.1 release note)
@@ -84,6 +85,7 @@ only-include = [
 minversion = "8.0"
 addopts = "-ra"
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
 markers = [
   "slow: needs real hardware or installed third-party apps",
 ]

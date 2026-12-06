@@ -196,10 +196,12 @@ def probe_render(cfg: LoadedConfig) -> dict[str, Any]:
     availability is decided by the executable, not by the backend name.
     """
 
-    from .blender import find_blender
+    from .blender import blender_version, find_blender
     from .errors import InvalidArgument
+    from .render import REQUIRED_VERSION, version_tuple
 
     backend = cfg.config.render.backend
+    required = ".".join(str(part) for part in REQUIRED_VERSION)
     try:
         found = find_blender(cfg.config.render.blender_path)
     except InvalidArgument as exc:
@@ -213,10 +215,25 @@ def probe_render(cfg: LoadedConfig) -> dict[str, Any]:
             if found
             else "Install Blender, or set render.blender_path to the Blender executable."
         )
+
+    version = ""
+    too_old = False
+    if found is not None:
+        version = blender_version(cfg.config.render.blender_path or None)
+        if version and version_tuple(version) < REQUIRED_VERSION:
+            too_old = True
+            reason = f"Blender {version} is older than {required}"
+            hint = (
+                "Install Blender 4.2+; 4.2 exports STL through bpy.ops.wm.stl_export, "
+                "which this build relies on."
+            )
     return {
         "backend": backend,
-        "available": found is not None,
+        "available": found is not None and not too_old,
         "executable": str(found) if found else None,
+        "version": version or None,
+        "min_version": required,
+        "too_old": too_old,
         "bpy_importable": importlib.util.find_spec("bpy") is not None,
         "reason": reason,
         "hint": hint,

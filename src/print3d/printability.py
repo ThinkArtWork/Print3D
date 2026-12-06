@@ -75,10 +75,13 @@ def estimate_wall_thickness(
     """Cast rays inward/outward from sampled faces to estimate wall thickness."""
     if len(triangles) == 0:
         return {"min_wall_mm": None, "thin_wall_fraction": None, "samples": 0}
-    count = min(samples, len(triangles))
+    usable = np.flatnonzero(areas > 0.0)
+    if usable.size == 0:
+        return {"min_wall_mm": None, "thin_wall_fraction": None, "samples": 0}
+    count = min(samples, usable.size)
     rng = np.random.default_rng(0)
-    weights = areas / areas.sum() if areas.sum() > 0 else None
-    picks = rng.choice(len(triangles), size=count, replace=False, p=weights)
+    weights = areas[usable]
+    picks = rng.choice(usable, size=count, replace=False, p=weights / weights.sum())
     centroids = triangles[picks].mean(axis=1)
     values: list[float] = []
     for index, origin in zip(picks, centroids, strict=True):

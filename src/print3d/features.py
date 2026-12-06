@@ -33,6 +33,26 @@ DEFAULT_WALL_SAMPLES = 800
 DEFAULT_WALL_THRESHOLD_MM = 1.2
 
 
+def _wall_confidence(samples: int, p5: float | None, median: float | None) -> dict[str, Any]:
+    """A coarse reliability label for the sampled wall distribution."""
+
+    if not samples or p5 is None or median is None or median <= 0:
+        return {"level": "low", "samples": samples, "spread_mm": None}
+    spread = max(0.0, float(median) - float(p5))
+    relative = spread / float(median)
+    if samples >= 400 and relative <= 0.15:
+        level = "high"
+    elif samples >= 150 and relative <= 0.35:
+        level = "medium"
+    else:
+        level = "low"
+    return {
+        "level": level,
+        "samples": samples,
+        "spread_mm": round(spread, 3) + 0.0,
+    }
+
+
 def measure_walls(
     stl_path: str | os.PathLike[str],
     *,
@@ -93,6 +113,7 @@ def measure_walls(
             "median_wall_mm": None,
             "thin_wall_fraction": None,
             "thin_points": [],
+            "confidence": {"level": "low", "samples": 0, "spread_mm": None},
             "note": "No ray hit the mesh twice; the model may be open or too thin to sample.",
         }
     data = np.asarray(values)
@@ -107,9 +128,188 @@ def measure_walls(
         "median_wall_mm": round(float(np.median(data)), 2) + 0.0,
         "thin_wall_fraction": round(float((data < threshold_mm).mean()), 3),
         "thin_points": points[:10],
+        "confidence": _wall_confidence(
+            len(values), float(np.percentile(data, 5)), float(np.median(data))
+        ),
         "note": (
             "Ray-cast estimate from sampled surface points; openings and internal "
             "voids can bias it. Treat min_wall_mm as a conservative p5, not a CAD tolerance."
+        ),
+    }
+
+
+def _fit_circle(points: np.ndarray) -> tuple[float, float, float, float] | None:
+    """Kasa circle fit; returns (cx, cy, r, residual)."""
+
+    if len(points) < 6:
+        return None
+    x = points[:, 0]
+    y = points[:, 1]
+    matrix = np.column_stack([x, y, np.ones_like(x)])
+    target = x * x + y * y
+    try:
+        solution, *_ = np.linalg.lstsq(matrix, target, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    cx = float(solution[0] / 2.0)
+    cy = float(solution[1] / 2.0)
+    radius_sq = solution[2] + cx * cx + cy * cy
+    if radius_sq <= 0:
+        return None
+    radius = float(np.sqrt(radius_sq))
+    distances = np.hypot(x - cx, y - cy)
+    residual = float(np.std(distances - radius))
+    return cx, cy, radius, residual
+
+
+def _loop_area(points: np.ndarray) -> float:
+    x = points[:, 0]
+    y = points[:, 1]
+    return float(abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1))) / 2.0)
+
+
+def _point_in_polygon(x: float, y: float, points: np.ndarray) -> bool:
+    inside = False
+    count = len(points)
+    previous = count - 1
+    for current in range(count):
+        xi, yi = points[current]
+        xj, yj = points[previous]
+        if (yi > y) != (yj > y):
+            crossing = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < crossing:
+                inside = not inside
+        previous = current
+    return inside
+
+
+def _angular_coverage(points: np.ndarray, cx: float, cy: float) -> float:
+    angles = np.sort(np.arctan2(points[:, 1] - cy, points[:, 0] - cx))
+    gaps = np.diff(np.concatenate([angles, angles[:1] + 2.0 * np.pi]))
+    return float(360.0 - np.degrees(gaps.max()))
+
+
+def measure_holes_from_stl(
+    stl_path: str | os.PathLike[str],
+    *,
+    layers: int = 7,
+    max_holes: int = 64,
+) -> dict[str, Any]:
+    """Detect Z-axis holes from closed section loops in the mesh.
+
+    This is the fallback when a revision has no STEP file.  A plane cuts the
+    mesh at several heights; circular inner loops are fitted and grouped across
+    layers.  Only holes parallel to Z are found, and pockets are reported as
+    blind holes.  The result is shape evidence, not a CAD tolerance.
+    """
+
+    import trimesh
+
+    layers = max(3, min(int(layers), 15))
+    mesh = trimesh.load_mesh(str(stl_path), force="mesh")
+    if mesh.is_empty:
+        raise ValueError("the mesh is empty")
+    bounds = np.asarray(mesh.bounds, dtype=float)
+    zmin, zmax = float(bounds[0][2]), float(bounds[1][2])
+    height = zmax - zmin
+    if height <= 1e-6:
+        return {
+            "available": True,
+            "holes": [],
+            "count": 0,
+            "method": "stl_sections",
+            "note": "The part is flat; no Z-axis hole can be detected.",
+        }
+    z_levels = np.linspace(zmin + height * 0.15, zmax - height * 0.15, layers)
+    step = height / (layers - 1)
+    candidates: list[dict[str, float]] = []
+    for z in z_levels:
+        try:
+            section = mesh.section(plane_origin=[0.0, 0.0, float(z)], plane_normal=[0.0, 0.0, 1.0])
+        except ValueError:
+            continue
+        if section is None:
+            continue
+        vertices = np.asarray(section.vertices, dtype=float)
+        loops: list[tuple[np.ndarray, float]] = []
+        for entity in section.entities:
+            indices = np.asarray(entity.points, dtype=int)
+            if len(indices) < 6:
+                continue
+            points = vertices[indices][:, :2]
+            if np.linalg.norm(points[0] - points[-1]) > 1e-4:
+                continue
+            loops.append((points, _loop_area(points)))
+        for index, (points, area) in enumerate(loops):
+            fitted = _fit_circle(points)
+            if fitted is None:
+                continue
+            cx, cy, radius, residual = fitted
+            if radius < 0.4:
+                continue
+            if residual > max(0.04, 0.03 * radius):
+                continue
+            if _angular_coverage(points, cx, cy) < 300.0:
+                continue
+            enclosed = sum(
+                1
+                for other_index, (other, other_area) in enumerate(loops)
+                if other_index != index
+                and other_area > area * 1.2
+                and _point_in_polygon(cx, cy, other)
+            )
+            if enclosed < 1:
+                continue
+            candidates.append({"x": cx, "y": cy, "r": radius, "z": float(z)})
+
+    groups: list[dict[str, Any]] = []
+    for candidate in candidates:
+        for group in groups:
+            if (
+                abs(candidate["x"] - group["x"]) <= 0.35
+                and abs(candidate["y"] - group["y"]) <= 0.35
+                and abs(candidate["r"] - group["r"]) <= 0.08
+            ):
+                group["zs"].append(candidate["z"])
+                group["x"] = float(np.mean([group["x"], candidate["x"]]))
+                group["y"] = float(np.mean([group["y"], candidate["y"]]))
+                break
+        else:
+            groups.append(
+                {"x": candidate["x"], "y": candidate["y"], "r": candidate["r"], "zs": [candidate["z"]]}
+            )
+
+    holes: list[dict[str, Any]] = []
+    for group in groups:
+        zs = sorted(group["zs"])
+        if len(zs) < 2:
+            continue
+        through = zs[0] <= zmin + height * 0.2 and zs[-1] >= zmax - height * 0.2
+        depth = height if through else min(height, (zs[-1] - zs[0]) + step)
+        centre_z = (zs[0] + zs[-1]) / 2.0
+        holes.append(
+            {
+                "diameter_mm": round(group["r"] * 2.0, 3) + 0.0,
+                "radius_mm": round(group["r"], 3) + 0.0,
+                "depth_mm": round(depth, 3) + 0.0,
+                "through_estimate": bool(through),
+                "axis": [0.0, 0.0, 1.0],
+                "origin_mm": [round(group["x"], 3), round(group["y"], 3), round(centre_z, 3)],
+                "position_mm": [round(group["x"], 3), round(group["y"], 3)],
+                "center_mm": [round(group["x"], 3), round(group["y"], 3), round(centre_z, 3)],
+                "method": "stl_sections",
+            }
+        )
+    holes.sort(key=lambda item: (-float(item["depth_mm"]), float(item["diameter_mm"])))
+    holes = holes[:max_holes]
+    return {
+        "available": True,
+        "holes": holes,
+        "count": len(holes),
+        "method": "stl_sections",
+        "note": (
+            "Fallback from Z-axis section loops; only holes parallel to Z are "
+            "detected and cylindrical pockets read as blind holes."
         ),
     }
 
@@ -247,12 +447,12 @@ def measure_features(
 ) -> dict[str, Any]:
     """Best-effort STEP holes/gaps plus the ray-cast wall distribution."""
 
-    holes: dict[str, Any] = {
-        "available": False,
-        "reason": "this revision has no model.step; rebuild it to measure holes and planar gaps",
-    }
-    gaps: dict[str, Any] = {"available": False, "reason": holes["reason"]}
+    missing_step_holes = "this revision has no model.step; holes fall back to STL sections"
+    missing_step_gaps = "this revision has no model.step; planar gaps need STEP"
+    holes: dict[str, Any] = {"available": False, "reason": missing_step_holes}
+    gaps: dict[str, Any] = {"available": False, "reason": missing_step_gaps}
     step = Path(directory) / "model.step"
+    step_error = ""
     if step.is_file():
         token = sha256_file(step)[:12]
         workdir = Path(cache_dir) / f"{Path(directory).parent.name}_{Path(directory).name}_{token}"
@@ -264,6 +464,7 @@ def measure_features(
                 "holes": result.holes,
                 "count": len(result.holes),
                 "min_parallel_gap_mm": result.min_parallel_gap_mm,
+                "method": "step_cylinders",
             }
             gaps = {
                 "available": True,
@@ -271,8 +472,17 @@ def measure_features(
                 "min_parallel_gap_mm": result.min_parallel_gap_mm,
             }
         else:
-            holes = {"available": False, "reason": result.error or "the STEP feature probe failed"}
-            gaps = {"available": False, "reason": holes["reason"]}
+            step_error = result.error or "the STEP feature probe failed"
+            gaps = {"available": False, "reason": step_error}
+    if not holes.get("available"):
+        try:
+            fallback = measure_holes_from_stl(stl)
+            fallback["source"] = "stl_fallback"
+            if step_error:
+                fallback["step_error"] = step_error
+            holes = fallback
+        except (Print3DError, ValueError, OSError) as exc:
+            holes["reason"] = f"{holes.get('reason', 'hole measurement unavailable')}; STL fallback failed: {exc}"
     try:
         walls: dict[str, Any] = measure_walls(Path(stl))
         walls["available"] = True

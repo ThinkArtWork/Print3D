@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "retrieved": "2026-12-06",
+  "rules": [
+    {
+      "id": "fdm.min_wall",
+      "process": "fdm",
+      "label": "最小壁厚",
+      "value": 0.8,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Layers and perimeters",
+        "url": "https://help.prusa3d.com/article/layers-and-perimeters_1748",
+        "publisher": "Prusa Knowledge Base"
+      },
+      "note": "Prusa 配置始终至少 2 圈周长；0.4 mm 喷嘴下约 0.8 mm。"
+    },
+    {
+      "id": "fdm.max_overhang",
+      "process": "fdm",
+      "label": "免支撑最大悬垂角",
+      "value": 45,
+      "unit": "deg",
+      "value_source": "source",
+      "source": {
+        "title": "Modeling with 3D printing in mind",
+        "url": "https://help.prusa3d.com/article/modeling-with-3d-printing-in-mind_164135",
+        "publisher": "Prusa Knowledge Base"
+      },
+      "note": "Prusa 给出 45–60° 可干净打印；这里取保守下界 45°。"
+    },
+    {
+      "id": "resin.min_supported_wall",
+      "process": "resin",
+      "label": "最小支撑壁厚",
+      "value": 0.2,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "Form 4 / Grey Resin V5 / 50 µm；更薄的支撑壁可能因剥离力翘曲。"
+    },
+    {
+      "id": "resin.min_unsupported_wall",
+      "process": "resin",
+      "label": "最小无支撑壁厚",
+      "value": 0.2,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "不足 0.2 mm 的无支撑壁可能在打印中翘曲或脱落。"
+    },
+    {
+      "id": "resin.max_unsupported_overhang",
+      "process": "resin",
+      "label": "最大无支撑悬垂长度",
+      "value": 5.0,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "水平悬垂超过 5 mm 会逐渐变形。"
+    },
+    {
+      "id": "resin.min_overhang_angle",
+      "process": "resin",
+      "label": "最小无支撑悬垂角",
+      "value": 10,
+      "unit": "deg",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "相对水平面 ≤10° 的悬垂可能断裂。"
+    },
+    {
+      "id": "resin.max_horizontal_span",
+      "process": "resin",
+      "label": "最大水平跨距",
+      "value": 29,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "5 mm 宽 × 3 mm 厚梁的参考值；更宽的梁需要更短跨距。"
+    },
+    {
+      "id": "resin.min_vertical_wire",
+      "process": "resin",
+      "label": "最小竖直细杆直径",
+      "value": 0.3,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "7 mm 高细杆；30 mm 高时建议 0.6 mm。"
+    },
+    {
+      "id": "resin.min_clearance",
+      "process": "resin",
+      "label": "零件间最小间隙",
+      "value": 0.4,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "小于 0.4 mm 的相邻零件可能粘连。"
+    },
+    {
+      "id": "resin.min_hole",
+      "process": "resin",
+      "label": "最小孔径",
+      "value": 0.5,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "小于 0.5 mm 的孔可能在打印中封闭。"
+    },
+    {
+      "id": "resin.min_drain_hole",
+      "process": "resin",
+      "label": "最小排液孔直径",
+      "value": 0.75,
+      "unit": "mm",
+      "value_source": "source",
+      "source": {
+        "title": "Design specifications for 3D models (Form 4 generation)",
+        "url": "https://formlabs.com/global/support/Design-specifications-for-3D-models-Form-4-generation/",
+        "publisher": "Formlabs"
+      },
+      "note": "封闭空腔需 ≥0.75 mm 排液孔，否则可能困住树脂/空气。"
+    },
+    {
+      "id": "fdm.hole_clearance",
+      "process": "fdm",
+      "label": "孔轴配合默认间隙",
+      "value": 0.2,
+      "unit": "mm",
+      "value_source": "default",
+      "source": null,
+      "note": "Print3D 保守默认值，未找到公开厂商出处；默认不返回。"
+    },
+    {
+      "id": "fdm.min_hole",
+      "process": "fdm",
+      "label": "最小孔径默认值",
+      "value": 2.0,
+      "unit": "mm",
+      "value_source": "default",
+      "source": null,
+      "note": "Print3D 保守默认值，未找到公开厂商出处；默认不返回。"
+    }
+  ]
+}

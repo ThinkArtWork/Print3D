@@ -187,3 +187,31 @@ def register(server: FastMCP, rt: Runtime) -> None:
             return _image_result(payload, [(image.data, image.mime, None)])
         except Print3DError as exc:
             return tool_error(exc)
+
+    @server.tool(
+        name="image",
+        description=(
+            "Image entry point: action=generate|import. generate calls a paid image "
+            "endpoint (confirm='IMAGE <name>'); import registers a local image "
+            "(confirm='IMPORT <name>'). Both write workspace files."
+        ),
+    )
+    def image(
+        action: str = "generate",
+        name: str = "",
+        prompt: str = "",
+        provider: str = "",
+        size: str = "",
+        path: str = "",
+        confirm: str = "",
+    ) -> Any:
+        if action == "import":
+            return reference_import(path, name, confirm)
+        if action == "generate":
+            return image_generate(prompt, name, confirm, provider=provider, size=size)
+        return tool_error(
+            InvalidArgument(
+                f"unknown image action {action!r}",
+                hint="Use action=generate|import.",
+            )
+        )

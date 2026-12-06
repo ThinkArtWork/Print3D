@@ -14,10 +14,9 @@ from ..evaluation import measure_model
 from ..features import (
     DEFAULT_WALL_SAMPLES,
     DEFAULT_WALL_THRESHOLD_MM,
+    measure_features,
     measure_walls,
-    run_step_features,
 )
-from ..jobs import sha256_file
 from ..preview import load_stl
 from ..runtime import Runtime, tool_error
 
@@ -97,10 +96,11 @@ def register(server: FastMCP, rt: Runtime) -> None:
         name="model_measure",
         description=(
             "Read-only feature measurement for a built revision. Returns STL bbox/"
-            "volume plus sampled wall-thickness percentiles and, when model.step "
-            "exists, cylindrical holes (diameter, depth, axis, through estimate) and "
-            "parallel planar gaps from STEP. Wall numbers are ray-cast estimates with "
-            "explicit sampling; holes need the CAD extra. Nothing here proves a "
+            "volume, sampled wall-thickness percentiles with a confidence label, and "
+            "holes (diameter, depth, XY position, through estimate) from STEP "
+            "cylinders when model.step exists, or from STL Z-axis sections otherwise. "
+            "Parallel planar gaps need STEP. The STL fallback only sees holes parallel "
+            "to Z. Wall numbers are ray-cast estimates; nothing here proves a "
             "tolerance — use model_validate for a declared gate."
         ),
     )
@@ -128,7 +128,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             assets = AssetStore(rt.workspace)
             manifest, target, directory = _revision(assets, asset_id, revision)
             stl = _stl(directory, asset_id, target)
-            summary = measure_model(stl)
+            summary = {**measure_model(stl), "method": "mesh-approx"}
             payload: dict[str, Any] = {
                 "ok": True,
                 "writes_performed": False,
@@ -136,70 +136,46 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "revision": target,
                 "include": requested,
                 "summary": summary,
+                "method": "mesh-approx",
             }
             if "walls" in requested:
-                payload["walls"] = measure_walls(
-                    stl,
-                    samples=wall_samples,
-                    threshold_mm=wall_threshold_mm,
-                )
-            step = directory / "model.step"
+                payload["walls"] = {
+                    **measure_walls(
+                        stl,
+                        samples=wall_samples,
+                        threshold_mm=wall_threshold_mm,
+                    ),
+                    "method": "mesh-approx",
+                }
             if "holes" in requested or "gaps" in requested:
-                if step.is_file():
-                    cache = rt.workspace.safe_path(
-                        "cache/features/"
-                        f"{asset_id}_{target}_{sha256_file(step)[:12]}",
-                        create_parents=True,
-                    )
-                    result = run_step_features(
-                        step,
-                        workdir=cache,
-                        timeout_s=120.0,
-                        python=rt.loaded.config.cad.python or None,
-                    )
-                    if "holes" in requested:
-                        payload["holes"] = {
-                            "available": result.ok,
-                            "holes": result.holes,
-                            "count": len(result.holes),
-                            "methods": "STEP cylindrical faces",
-                            **(
-                                {}
-                                if result.ok
-                                else {
-                                    "reason": result.error,
-                                    "error_code": result.code,
-                                    "hint": result.hint,
-                                }
-                            ),
-                        }
-                    if "gaps" in requested:
+                measured = measure_features(
+                    directory,
+                    stl,
+                    cache_dir=rt.workspace.safe_path("cache/features", create_parents=True),
+                    python=rt.loaded.config.cad.python or None,
+                )
+                if "holes" in requested:
+                    payload["holes"] = measured["holes"]
+                if "gaps" in requested:
+                    gaps = measured["gaps"]
+                    if gaps.get("available"):
+                        pairs = [
+                            item
+                            for item in gaps.get("gaps", [])
+                            if item["gap_mm"] <= max_gap_mm
+                        ]
                         payload["gaps"] = {
-                            "available": result.ok,
-                            "pairs": [
-                                item for item in result.gaps if item["gap_mm"] <= max_gap_mm
-                            ],
-                            "min_parallel_gap_mm": result.min_parallel_gap_mm,
+                            "available": True,
+                            "pairs": pairs,
+                            "min_parallel_gap_mm": gaps.get("min_parallel_gap_mm"),
                             "max_gap_mm": max_gap_mm,
                         }
-                else:
-                    reason = (
-                        "revision has no model.step (Blender, imported mesh or CAD extra "
-                        "build); holes and planar gaps need a B-rep STEP"
-                    )
-                    if "holes" in requested:
-                        payload["holes"] = {
-                            "available": False,
-                            "holes": [],
-                            "count": 0,
-                            "reason": reason,
-                        }
-                    if "gaps" in requested:
+                    else:
                         payload["gaps"] = {
                             "available": False,
                             "pairs": [],
                             "min_parallel_gap_mm": None,
-                            "reason": reason,
+                            "reason": gaps.get("reason"),
                         }
 
             walls = payload.get("walls") or {}
@@ -220,9 +196,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 round(min(hole_diameters), 3) + 0.0 if hole_diameters else None
             )
             payload["hint"] = (
-                "Walls are sampled ray casts (p5 is the conservative value); holes "
-                "are STEP cylindrical faces and outer cylinders are excluded. Use "
-                "model_validate for a declared tolerance gate."
+                "Walls are sampled ray casts (p5 is the conservative value, with a "
+                "confidence label). Holes come from STEP cylindrical faces when a "
+                "STEP exists, otherwise from STL Z-axis sections (only holes "
+                "parallel to Z). Use model_validate for a declared tolerance gate."
             )
             return payload
         except Print3DError as exc:

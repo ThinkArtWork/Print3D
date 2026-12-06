@@ -253,7 +253,12 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
             )
         common_allowed = {"id", "type", "tolerance_mm", "source", "required", "note"}
         if feature_type == "hole":
-            feature_allowed = common_allowed | {"diameter_mm", "count"}
+            feature_allowed = common_allowed | {
+                "diameter_mm",
+                "count",
+                "position_mm",
+                "position_tolerance_mm",
+            }
         else:
             feature_allowed = common_allowed | {"min_mm"}
         feature_unknown = sorted(set(item) - feature_allowed)
@@ -261,8 +266,9 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
             raise InvalidArgument(
                 f"{label} has unknown field(s): {', '.join(feature_unknown)}",
                 hint=(
-                    "Hole features take diameter_mm/count; wall features take min_mm. "
-                    "Common fields: id, type, tolerance_mm, source, required, note."
+                    "Hole features take diameter_mm/count/position_mm; wall features "
+                    "take min_mm. Common fields: id, type, tolerance_mm, source, "
+                    "required, note."
                 ),
             )
         feature_id = item.get("id")
@@ -305,7 +311,37 @@ def normalise_spec(raw: Any) -> dict[str, Any]:
             count = item.get("count", 1)
             if isinstance(count, bool) or not isinstance(count, int) or count < 1:
                 raise InvalidArgument(f"{label}.count must be a positive integer")
-            feature.update({"diameter_mm": diameter, "count": count})
+            position = item.get("position_mm")
+            position_tolerance = 0.5
+            if position is not None:
+                if count != 1:
+                    raise InvalidArgument(
+                        f"{label}.position_mm requires count = 1",
+                        hint="Use one hole feature per positioned hole, or drop position_mm for a pattern count.",
+                    )
+                if not isinstance(position, (list, tuple)) or len(position) != 2:
+                    raise InvalidArgument(
+                        f"{label}.position_mm must be [x, y]",
+                        details={"position_mm": position},
+                    )
+                position = [
+                    _number(position[0], f"{label}.position_mm[0]"),
+                    _number(position[1], f"{label}.position_mm[1]"),
+                ]
+                position_tolerance = _number(
+                    item.get("position_tolerance_mm", 0.5),
+                    f"{label}.position_tolerance_mm",
+                )
+                if position_tolerance < 0:
+                    raise InvalidArgument(f"{label}.position_tolerance_mm must be zero or greater")
+            feature.update(
+                {
+                    "diameter_mm": diameter,
+                    "count": count,
+                    "position_mm": position,
+                    "position_tolerance_mm": position_tolerance,
+                }
+            )
         else:
             minimum = _number(item.get("min_mm"), f"{label}.min_mm")
             if minimum <= 0:
@@ -546,13 +582,40 @@ def feature_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, An
         if feature["type"] == "hole":
             nominal = float(feature["diameter_mm"])
             expected = int(feature["count"])
+            position = feature.get("position_mm")
+            position_tolerance = float(feature.get("position_tolerance_mm", 0.5))
             matches = [
                 item
                 for item in measured_holes
                 if abs(float(item.get("diameter_mm", 0.0)) - nominal)
                 <= feature["tolerance_mm"] + 1e-9
             ]
-            actual_count = len(matches) if holes_available else None
+            nearest = None
+            nearest_error = None
+            matched: list[dict[str, Any]] = []
+            actual_count: int | None
+            if not holes_available:
+                actual_count = None
+            elif position is not None:
+                for item in matches:
+                    point = item.get("position_mm")
+                    if not isinstance(point, (list, tuple)) or len(point) < 2:
+                        continue
+                    error = math.hypot(
+                        float(point[0]) - float(position[0]),
+                        float(point[1]) - float(position[1]),
+                    )
+                    if nearest_error is None or error < nearest_error:
+                        nearest = item
+                        nearest_error = error
+                if nearest is not None and nearest_error is not None and nearest_error <= position_tolerance:
+                    matched = [nearest]
+                    actual_count = 1
+                else:
+                    actual_count = 0
+            else:
+                matched = matches
+                actual_count = len(matches)
             row.update(
                 {
                     "nominal_mm": nominal,
@@ -561,30 +624,61 @@ def feature_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, An
                     "actual_diameters_mm": sorted(
                         {
                             round(float(item.get("diameter_mm", 0.0)), 3)
-                            for item in matches
+                            for item in matched
                         }
                     ),
                     "depth_mm": (
                         round(
-                            sum(float(item.get("depth_mm", 0.0)) for item in matches)
-                            / len(matches),
+                            sum(float(item.get("depth_mm", 0.0)) for item in matched)
+                            / len(matched),
                             3,
                         )
-                        if matches
+                        if matched
                         else None
                     ),
                 }
             )
+            if position is not None:
+                row["position_mm"] = [round(float(position[0]), 3), round(float(position[1]), 3)]
+                row["position_tolerance_mm"] = round(position_tolerance, 3)
+                measured_point = nearest.get("position_mm") if nearest else None
+                row["measured_position_mm"] = (
+                    [round(float(measured_point[0]), 3), round(float(measured_point[1]), 3)]
+                    if isinstance(measured_point, (list, tuple)) and len(measured_point) >= 2
+                    else None
+                )
+                row["position_error_mm"] = (
+                    round(float(nearest_error), 3) if nearest_error is not None else None
+                )
             if not holes_available:
                 row["status"] = "needs_evidence"
                 row["error"] = None
                 row["detail"] = str(
                     holes_payload.get("reason")
-                    or "no STEP measurement available; build the revision to get model.step"
+                    or "hole measurement unavailable; rebuild the revision or add the CAD extra"
                 )
             else:
                 row["error"] = actual_count - expected
-                if actual_count < expected:
+                if position is not None:
+                    if actual_count:
+                        row["status"] = "pass"
+                        row["detail"] = (
+                            f"found {nominal:g} mm hole at "
+                            f"[{position[0]:g}, {position[1]:g}] within {position_tolerance:g} mm"
+                        )
+                    else:
+                        row["status"] = "fail" if trusted else "warn"
+                        if nearest is not None and nearest_error is not None:
+                            row["detail"] = (
+                                f"nearest {nominal:g} mm hole is {nearest_error:.2f} mm from "
+                                f"[{position[0]:g}, {position[1]:g}] (tolerance {position_tolerance:g} mm)"
+                            )
+                        else:
+                            row["detail"] = (
+                                f"no {nominal:g} mm hole found near "
+                                f"[{position[0]:g}, {position[1]:g}]"
+                            )
+                elif actual_count < expected:
                     row["status"] = "fail" if trusted else "warn"
                     row["detail"] = f"found {actual_count} hole(s) of {nominal:g} mm, expected {expected}"
                 elif actual_count > expected:

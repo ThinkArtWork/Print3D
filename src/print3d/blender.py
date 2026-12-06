@@ -2,12 +2,24 @@
 
 The client model writes the script (text-to-3D); for image-to-3D it also gets
 the picture as a normal MCP image block and may read the same file from
-``sys.argv`` after ``--``.  Print3D only provides the execution + export +
+``sys.argv`` after ``--``.  Print3D provides the execution + export + preview +
 geometry-check loop.
+
+A run is three passes inside one Blender process:
+
+1. ``blender_preflight.py`` — refuse unsupported builds before any scene code.
+2. the user's ``scene.py`` — builds the scene (skipped when re-rendering STL).
+3. ``blender_post.py`` — exports STL/GLB, collects scene facts, renders preview
+   views and saves ``scene.blend``.
+
+All passes share the scene in memory, so nothing is re-imported and every
+artifact describes the same geometry.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import os
 import re
 import shutil
@@ -19,8 +31,17 @@ from typing import Any
 
 from . import processes
 from .cad import clean_env
-from .errors import InvalidArgument
+from .errors import ErrorCode, InvalidArgument
 from .mesh import stats_for_stl
+from .render import (
+    RenderSpec,
+    parse_result,
+    parse_unsupported,
+    parse_version,
+    post_options,
+    render_spec,
+    write_gif,
+)
 from .workspace import atomic_write_text
 
 DEFAULT_TIMEOUT_S = 300.0
@@ -34,30 +55,8 @@ BLENDER_CANDIDATES = (
 )
 
 _VERSION_RE = re.compile(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?")
-
-EXPORT_SCRIPT = """\
-import bpy
-import json
-import os
-
-out = os.environ["PRINT3D_BLENDER_OUT"]
-meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
-for obj in meshes:
-    obj.select_set(True)
-if meshes:
-    bpy.context.view_layer.objects.active = meshes[0]
-    bpy.ops.wm.stl_export(
-        filepath=os.path.join(out, "model.stl"),
-        export_selected_objects=True,
-        apply_modifiers=True,
-    )
-    bpy.ops.export_scene.gltf(
-        filepath=os.path.join(out, "model.glb"),
-        export_format="GLB",
-        use_selection=True,
-    )
-print("PRINT3D_BLENDER_EXPORT " + json.dumps({"objects": len(meshes)}))
-"""
+_VERSION_OUTPUT_RE = re.compile(r"Blender\s+(\d+(?:\.\d+){1,2})")
+_SCRIPT_NAMES = ("blender_preflight.py", "blender_post.py")
 
 
 def _version_key(path: Path) -> tuple[int, int, int]:
@@ -135,6 +134,45 @@ def find_blender(explicit: str | None = None) -> Path | None:
     return Path(found) if found else None
 
 
+@functools.lru_cache(maxsize=8)
+def blender_version(explicit: str | None = None) -> str:
+    """``"5.3.0"`` for a usable install, ``""`` when it cannot be read.
+
+    Only ``capabilities`` and ``doctor`` need this; a normal build learns the
+    version from the preflight pass inside Blender, which costs no extra launch.
+    """
+
+    path = find_blender(explicit)
+    if path is None:
+        return ""
+    try:
+        completed = subprocess.run(
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=clean_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    match = _VERSION_OUTPUT_RE.search(completed.stdout or completed.stderr or "")
+    return match.group(1) if match else ""
+
+
+def _copy_script(name: str, directory: Path) -> Path:
+    """Materialise a bundled Blender pass next to the scene for traceability."""
+
+    source = Path(__file__).resolve().with_name(name)
+    if not source.is_file():  # pragma: no cover - broken install
+        raise InvalidArgument(
+            f"Bundled Blender script is missing: {name}",
+            hint="Reinstall Print3D; blender_preflight.py and blender_post.py ship with it.",
+        )
+    target = directory / name
+    atomic_write_text(target, source.read_text(encoding="utf-8"), mode=0o600)
+    return target
+
+
 @dataclass(slots=True)
 class BlenderResult:
     ok: bool
@@ -147,50 +185,108 @@ class BlenderResult:
     error: str | None = None
     timed_out: bool = False
     hint: str | None = None
+    error_code: str | None = None
+    version: str = ""
+    facts: dict[str, Any] | None = None
+    render: dict[str, Any] | None = None
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "ok": self.ok,
             "engine": "blender",
             "exit_code": self.exit_code,
             "duration_s": round(self.duration_s, 3),
             "timed_out": self.timed_out,
+            "version": self.version,
             "checks": self.checks,
             "artifacts": sorted(self.artifacts),
             "error": self.error,
+            "error_code": self.error_code,
             "stdout_tail": self.stdout[-2000:],
             "stderr_tail": self.stderr[-2000:],
             "hint": self.hint,
         }
+        if self.facts is not None:
+            payload["facts"] = self.facts
+        if self.render is not None:
+            payload["render"] = self.render
+        if self.warnings:
+            payload["warnings"] = self.warnings
+        return payload
+
+
+def _artifacts(directory: Path, spec: RenderSpec) -> dict[str, str]:
+    """Every reviewable file a run produced, keyed by stored name."""
+
+    found: dict[str, str] = {}
+    for name in ("model.stl", "model.glb", "scene.blend"):
+        path = directory / name
+        if path.is_file() and path.stat().st_size:
+            found[name] = str(path)
+    for pattern in ("render_*.png", "turntable_*.png"):
+        for path in sorted(directory.glob(pattern)):
+            if path.stat().st_size:
+                found[path.name] = str(path)
+    frames = sorted(directory.glob("turntable_*.png"))
+    if spec.mode == "turntable" and write_gif(frames, directory / "turntable.gif"):
+        found["turntable.gif"] = str(directory / "turntable.gif")
+    return found
 
 
 def run_blender(
-    script: str,
+    script: str | None = None,
     *,
     workdir: str | Path,
     image: str | Path | None = None,
     blender_path: str | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     max_output_chars: int = MAX_OUTPUT_CHARS,
+    render: RenderSpec | str = "views",
+    import_stl: str | Path | None = None,
+    save_blend: bool = True,
 ) -> BlenderResult:
-    """Execute ``script`` in ``blender -b``, then export and inspect the scene."""
+    """Run the Blender passes, then export, inspect and (optionally) render.
+
+    ``script`` builds the scene; ``import_stl`` instead loads a stored STL and
+    only runs the finishing pass (the preview/repair path).  ``render`` is a
+    :class:`RenderSpec` or a mode name (``none``/``views``/``hero``/``turntable``).
+    """
 
     if timeout_s <= 0:
         raise InvalidArgument("timeout must be positive")
+    if not script and not import_stl:
+        raise InvalidArgument(
+            "Pass a bpy script= or an import_stl= file",
+            hint="The finishing pass needs something to export.",
+        )
+    spec = render if isinstance(render, RenderSpec) else render_spec(render)
     blender = find_blender(blender_path)
     if blender is None:
         return BlenderResult(
             ok=False,
             error="Blender is not installed or not on the usual paths.",
-            hint="Install Blender, then set render.blender_path in config.json.",
+            hint="Install Blender 4.2+, then set render.blender_path in config.json.",
+            error_code=ErrorCode.ADAPTER_UNAVAILABLE.value,
         )
 
     directory = Path(workdir)
     directory.mkdir(parents=True, exist_ok=True)
-    scene_path = directory / "scene.py"
-    export_path = directory / "print3d_export.py"
-    atomic_write_text(scene_path, script, mode=0o600)
-    atomic_write_text(export_path, EXPORT_SCRIPT, mode=0o600)
+    stl_source: Path | None = None
+    if import_stl is not None:
+        stl_source = Path(import_stl).expanduser().resolve()
+        if not stl_source.is_file():
+            raise InvalidArgument(
+                f"STL not found: {stl_source}",
+                hint="Pass a built revision's model.stl.",
+            )
+
+    scene_path: Path | None = None
+    if script:
+        scene_path = directory / "scene.py"
+        atomic_write_text(scene_path, script, mode=0o600)
+    preflight_path = _copy_script("blender_preflight.py", directory)
+    post_path = _copy_script("blender_post.py", directory)
 
     env = clean_env()
     # Blender reads TMPDIR on POSIX and TEMP/TMP on Windows; give it a scratch
@@ -201,6 +297,9 @@ def run_blender(
     env.update(
         {
             "PRINT3D_BLENDER_OUT": str(directory),
+            "PRINT3D_BLENDER_OPTIONS": json.dumps(
+                post_options(spec, import_stl=stl_source, save_blend=save_blend)
+            ),
             "BLENDER_USER_CONFIG": str(directory / ".blender-config"),
             "BLENDER_USER_SCRIPTS": str(directory / ".blender-scripts"),
             "BLENDER_USER_DATAFILES": str(directory / ".blender-data"),
@@ -227,10 +326,11 @@ def run_blender(
         "--python-exit-code",
         "1",
         "--python",
-        str(scene_path),
-        "--python",
-        str(export_path),
+        str(preflight_path),
     ]
+    if scene_path is not None:
+        command.extend(["--python", str(scene_path)])
+    command.extend(["--python", str(post_path)])
     if extra:
         command.extend(["--", *extra])
 
@@ -253,7 +353,10 @@ def run_blender(
                     stderr=(stderr or "")[-max_output_chars:],
                     timed_out=True,
                     error=f"Blender exceeded the {timeout_s:g}s budget",
-                    hint="Reduce subdivision/modifier counts, or raise render.timeout_s.",
+                    hint=(
+                        "Reduce subdivision/modifier counts or the render size, "
+                        "or raise render.timeout_s."
+                    ),
                 )
             exit_code = process.returncode
     except OSError as exc:
@@ -262,19 +365,44 @@ def run_blender(
     elapsed = time.monotonic() - started
     stdout = (stdout or "")[-max_output_chars:]
     stderr = (stderr or "")[-max_output_chars:]
-    stl_path = directory / "model.stl"
-    glb_path = directory / "model.glb"
-
-    if exit_code != 0:
+    unsupported = parse_unsupported(stdout)
+    if unsupported:
+        found = str(unsupported.get("version") or "unknown")
+        required = str(unsupported.get("required") or "4.2")
         return BlenderResult(
             ok=False,
             exit_code=exit_code,
             duration_s=elapsed,
             stdout=stdout,
             stderr=stderr,
-            error=f"Blender exited with code {exit_code}",
+            version=found,
+            error=f"Blender {found} is not supported (need {required}+)",
+            hint=(
+                "Upgrade Blender, or point render.blender_path at a 4.2+ install; "
+                "`print3d doctor` reports the version it finds."
+            ),
+            error_code=ErrorCode.BLENDER_TOO_OLD.value,
+        )
+
+    payload = parse_result(stdout) or {}
+    version = parse_version(stdout) or str(payload.get("version") or "")
+    warnings = [str(item) for item in payload.get("warnings") or []]
+
+    if exit_code != 0:
+        detail = str(payload.get("error") or "").strip()
+        return BlenderResult(
+            ok=False,
+            exit_code=exit_code,
+            duration_s=elapsed,
+            stdout=stdout,
+            stderr=stderr,
+            version=version,
+            warnings=warnings,
+            error=f"Blender exited with code {exit_code}" + (f": {detail}" if detail else ""),
             hint="Read stderr_tail; the bpy script raised before exporting.",
         )
+
+    stl_path = directory / "model.stl"
     if not stl_path.is_file() or stl_path.stat().st_size <= 84:
         return BlenderResult(
             ok=False,
@@ -282,13 +410,13 @@ def run_blender(
             duration_s=elapsed,
             stdout=stdout,
             stderr=stderr,
+            version=version,
+            warnings=warnings,
             error="Blender finished without exporting a mesh",
             hint="The script must leave at least one MESH object in the scene.",
         )
 
-    artifacts = {"model.stl": str(stl_path)}
-    if glb_path.is_file() and glb_path.stat().st_size:
-        artifacts["model.glb"] = str(glb_path)
+    artifacts = _artifacts(directory, spec)
     try:
         checks = stats_for_stl(stl_path)
     except (OSError, ValueError) as exc:
@@ -299,9 +427,13 @@ def run_blender(
             stdout=stdout,
             stderr=stderr,
             artifacts=artifacts,
+            version=version,
+            warnings=warnings,
             error=f"Exported STL could not be inspected: {exc}",
         )
     checks["engine"] = "blender"
+    if version:
+        checks["version"] = version
     return BlenderResult(
         ok=True,
         exit_code=exit_code,
@@ -310,5 +442,12 @@ def run_blender(
         stderr=stderr,
         checks=checks,
         artifacts=artifacts,
-        hint="Review the checks and the preview; fix the bpy script and run again if needed.",
+        version=version,
+        facts=payload.get("facts"),
+        render=payload.get("render"),
+        warnings=warnings,
+        hint=(
+            "Open viewer_file for an interactive look, or model_preview; "
+            "render images are listed in artifacts when render was enabled."
+        ),
     )

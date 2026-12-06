@@ -2,17 +2,19 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
+> **0.4.2 已于 2026-12-07 发布。** 下文的 0.4.2 安装命令可直接使用；0.4.1 从未公开发布。
+
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
-> - 想先了解项目全貌：看 [README](../README.md) 的「0.3.0 更新」与「功能」。
+> - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
-> - 本版 0.3.0 新增 spec v2 特征（孔/壁厚）、`model_measure` / `model_diff`、`print3d doctor`，以及 `send` 的打印机锁与幂等；0.2.0 的尺寸证据与 `model_likeness` 仍是基础。详见 §6.2 与 README 的「0.3.0 更新」。
+> - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。
 >
 > 文中命令统一写 `print3d`：
 >
-> - 已用 `uv tool install "print3d[cad]==0.3.0"` 安装：直接运行；
-> - 只想临时运行：用 `uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d ...`；
+> - 已用 `uv tool install "print3d[cad]==0.4.2"` 安装：直接运行；
+> - 只想临时运行：用 `uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d ...`；
 > - 从源码开发：在仓库根目录把 `print3d` 换成 `uv run print3d`。
 >
 > 只有源码安装需要在仓库根目录执行；PyPI 安装可以在任意目录运行。
@@ -35,6 +37,7 @@
 14. [常见任务配方](#14-常见任务配方)
 15. [升级、备份与卸载](#15-升级备份与卸载)
 16. [更多文档](#16-更多文档)
+17. [Agent 集成与 P2 能力](#17-agent-集成与-p2-能力)
 
 ---
 
@@ -48,7 +51,7 @@
 | 系统 | macOS / Linux / Windows 10–11 x64 | Windows 的子进程隔离是 Job Object + 墙钟超时，没有 POSIX `rlimit`；详见 §11 |
 | [uv](https://docs.astral.sh/uv/) | 推荐 | 也可以用自己的 venv + `pip` |
 | 磁盘 | 约 250 MB 起 | build123d / OCP 是主要体积 |
-| Blender（可选） | 3.x+ | `blender_run`、`mesh_fit` 需要 |
+| Blender（可选） | 4.2+ | `blender_scene`、`mesh_fit`、`model_preview(quality="render")` 需要 |
 | OrcaSlicer（可选） | 2.x | `slice_*` 需要；用你已安装的 CLI |
 
 **不需要任何 API key**，也能完成参数化建模、预览、可打印性检查和导出。key 只影响概念图、云端生成等可选路径。
@@ -64,7 +67,7 @@
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init。
+2. 运行 uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init。
 3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告 CAD、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
@@ -78,14 +81,14 @@
 临时运行，不污染全局环境：
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.3.0" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d capabilities
 ```
 
 `uvx` 首次启动会下载 Python/CAD 依赖（约 250 MB），可能超过某些 Agent 的默认启动超时。需要经常使用时，改成持久安装：
 
 ```bash
-uv tool install "print3d[cad]==0.3.0"
+uv tool install "print3d[cad]==0.4.2"
 print3d init
 print3d capabilities
 ```
@@ -175,7 +178,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.3.0", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.4.2", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -187,7 +190,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install "print3d[cad]==0.3.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
+- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install "print3d[cad]==0.4.2"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
@@ -322,7 +325,7 @@ print3d cad run model.py --workdir /tmp/print3d-build
 
 | ID | 形态 | 来源 | 用途 |
 | --- | --- | --- | --- |
-| `asset_id` | `a_…` | `model_write` / `blender_run` / `generate_*` / `mesh_fit` | 一个模型资产 |
+| `asset_id` | `a_…` | `model_write` / `blender_scene` / `generate_*` / `mesh_fit` | 一个模型资产 |
 | `revision` | `v001`、`v002`… | 每次 `model_write` 追加 | 资产的一个快照 |
 | `job_id` | `j_…` | 云端生成、本地生成、切片、发送 | 后台任务 |
 | `slice_id` | `s_…` | `slice_run` | 一次切片产物 |
@@ -336,7 +339,7 @@ print3d cad run model.py --workdir /tmp/print3d-build
 - `model_build` 只构建指定版本，不创建新版本；
 - 想回到旧版本：`model_show` 读出旧脚本，再 `model_write` 成一个新版本（保留历史），或直接用 `model_view(..., revision="v001")` 查看旧几何。
 
-同一个资产不要混用建模后端：`model_build` 建的是 `build123d` 资产，`blender_run` 建的是 `blender` 资产，`generate_*` 建的是 `cloud` / `local` 资产。混用会报类型错误。
+同一个资产不要混用建模后端：`model_build` 建的是 `build123d` 资产，`blender_scene` 建的是 `blender` 资产，`generate_*` 建的是 `cloud` / `local` 资产。混用会报类型错误。
 
 ### 4.3 异步任务
 
@@ -360,7 +363,7 @@ generate_cloud(...) / generate_local(...) / slice_run(...) / send(...)
 | 文字描述 + 明确尺寸 | build123d 参数化脚本 | `model_write` → `model_build` | STL + STEP + viewer |
 | 文字描述，先要概念图 | 概念图 + build123d | `image_generate` → `model_write(reference=…)` | 同上，带概念图 reference |
 | 草图 / 照片 / 已有概念图 | 参考图 + build123d | `reference_import` → `model_write(reference=…)` | 同上，带 reference |
-| 有机形状、复杂倒角、阵列 | Blender bpy 脚本 | `blender_run` | STL + GLB + viewer |
+| 有机形状、复杂倒角、阵列 | Blender bpy 脚本 | `blender_scene` | STL + GLB + Cycles 四视图 + `.blend` + viewer |
 | 已有网格（STL/GLB/OBJ），要真实尺寸 | 网格校准 | `mesh_fit` | 校准后的 STL + GLB |
 | 已有 STEP，要改一个特征 | STEP 输入 + build123d | `model_write` → `model_build(input=…)` | 新版本 STL + STEP |
 | 本机已有生成模型 | 本地命令适配器 | `generate_local` | STL 资产 |
@@ -427,16 +430,27 @@ reference_import(path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp
 ### 5.3 Blender：有机形状和 bpy 脚本
 
 ```text
-blender_run(script, name="organic-shell", confirm="BLENDER organic-shell")
-  → Blender 后台模式执行 bpy 脚本
-  → 导出所有 MESH 对象为 model.stl + model.glb
-  → 同样的几何检查、预览、viewer
+blender_scene(action="build", script, name="organic-shell", confirm="BLENDER organic-shell")
+  → preflight：Blender 版本低于 4.2 直接报 blender_too_old
+  → 从空场景后台执行 bpy 脚本
+  → 导出所有 MESH 对象为 model.stl + model.glb，并保存 scene.blend
+  → Cycles 渲染 render_iso / front / top / right.png
+  → 同样的几何检查、spec/printability 证据、viewer
 ```
 
 - 适合倒角、布尔、阵列、修改器和 Blender 自带建模工具；不需要 build123d。
+- 需要 Blender 4.2+（4.0/4.1 未测，3.x 没有 `wm.stl_export`）。`print3d doctor` 与 `capabilities` 会报告实际版本。
 - 只导出 `MESH` 对象。布尔切割用的辅助对象、空物体、相机、灯光记得删掉，否则会一起进 STL。
-- 图片输入：`blender_run(image="/path/ref.png", ...)`；脚本在 `sys.argv` 的 `--` 之后拿到同一路径。
-- 追加版本用 `blender_run(asset_id=<id>, confirm="BLENDER <asset_id>")`。
+- 图片输入：`blender_scene(action="build", image="/path/ref.png", ...)`；脚本在 `sys.argv` 的 `--` 之后拿到同一路径。
+- 追加版本用 `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`。
+- 统一入口是 `blender_scene`：`build` 生成新版本，`inspect` 查看场景事实/证据，`rollback` 回退到指定版本（之后的 built 版本标记 `rolled_back`，文件保留），`attach` 接管已经打开的 Blender GUI（可选，见下）。
+- `attach` 需要先在 Blender 里安装 `src/print3d/blender_addon.py` 并启用 Print3D Bridge 插件（默认监听 `127.0.0.1:9876`）。插件启动时生成一次性 token，默认写在 `~/.print3d/bridge-token`（可用 `PRINT3D_BLENDER_TOKEN_FILE` 指定），每次执行都校验；服务端只接受 127.0.0.1 连接，客户端也会核对 bridge 身份，9876 上如果是别的 bridge 会返回 `available=false, reason="foreign_bridge"` 并提示改用无头构建。脚本同样先过静态安全检查；没有 GUI 时 `attach` 返回 `available=false`，headless 的 `build` 完全不受影响。
+- 旧名 `blender_run` 仍可按名调用，但不再出现在 `list_tools` 里。
+- 渲染默认为 `render="views"`：四视图 400×300、16 spp、Cycles，一次约 5 秒；`"hero"` 是 1200×900、64 spp 的单角度特写；`"turntable"` 出 8 帧环绕图和 GIF；`"none"` 关闭渲染。渲染失败不会让构建失败，只会记在 `warnings` / `render.error`。
+- `save_blend=False` 可跳过 `scene.blend`；`mesh_fit` 等内部调用已经关闭渲染，不会多花时间。
+- 每次运行的场景事实（对象、顶点、面、尺寸、隐藏对象、材质、修改器、包围盒）写进 revision 的 `build` 记录，并在该 revision 目录归档为 `facts.json`。
+- 传 `spec=`（尺寸/特征声明）后，结果里的 `evidence` 会同时给出几何、尺寸、可打印性三个判决，和 build123d 资产用同一套尺子。
+- 场景从空场景开始，`--factory-startup` 的默认立方体不会混进 STL。缺 Cycles addon 时回退 EEVEE，并在 `warnings` 里报 `render_engine_fallback`。
 
 ### 5.4 mesh_fit：生成网格 → 真实尺寸
 
@@ -524,7 +538,7 @@ generate_local(provider="triposr", image="/path/ref.png", name="scan-fix",
 
 ### 6.1 四视图预览
 
-`model_preview(asset_id, revision="")` 把 STL 渲染成 ISO / FRONT / TOP / RIGHT 四视图，以图片内容返回给宿主。它只写 `cache/previews/`，不改资产，所以不需要 `confirm`。
+`model_preview(asset_id, revision="", quality="raster")` 把 STL 渲染成 ISO / FRONT / TOP / RIGHT 四视图，以图片内容返回给宿主。默认 `quality="raster"` 用软件光栅，毫秒级；`quality="render"` 用本机 Blender Cycles 出图（固定 400×300 四视图，约 5–10 秒）。响应里的 `engine` 会标明 `software-raster` 还是 `blender-cycles`；Blender 不可用时自动回退光栅并给出 `render_error`。它只写 `cache/previews/`，不改资产，所以不需要 `confirm`。
 
 版本有 reference 时，预览会把概念图和渲染图并排返回，方便对比「要的」和「做出来的」。预览图丢失或想换尺寸时可以重跑；它不是交付物。
 
@@ -532,14 +546,16 @@ generate_local(provider="triposr", image="/path/ref.png", name="scan-fix",
 
 0.2.0 增加两层**可选**证据；0.3.0 在此基础上增加孔/壁厚特征与版本对比。它们都不改变建模、切片和打印链路；不传 `spec` 时旧工作流完全不变。
 
-0.2.0 引入随 revision 保存并记录 SHA-256 的 `spec.json` / mask、从 STL 实测尺寸和体积的 `model_validate`、构建时的自动 validation、单视图 `model_likeness` 与 overlay，以及按任务 profile 区分的完成条件。0.3.0 增加 `features`（孔/壁厚）、`model_measure` 与 `model_diff`，完整变更见 [README 的「0.3.0 更新」](../README.md#030-更新)，操作细节如下。
+0.2.0 引入随 revision 保存并记录 SHA-256 的 `spec.json` / mask、从 STL 实测尺寸和体积的 `model_validate`、构建时的自动 validation、单视图 `model_likeness` 与 overlay，以及按任务 profile 区分的完成条件。0.3.0 增加 `features`（孔/壁厚）、`model_measure` 与 `model_diff`，完整变更见 [README 的「历史版本」](../README.md#历史版本)，操作细节如下。
 
 ```text
 model_write(..., spec={...}, mask="mask.png")   # 随 revision 保存
 model_build(...)                                  # 自动返回 validation
 model_validate(asset_id)                          # 单独复算尺寸/特征
-model_measure(asset_id)                           # 壁厚、STEP 孔、平面间隙
+model_measure(asset_id)                           # 壁厚、孔（STEP/STL 回退）、平面间隙
 model_diff(asset_id, from_revision, to_revision)  # 版本间几何差异
+model_fit(asset_a, asset_b, checks=[...])        # 间隙/干涉/孔轴配合
+model_assembly(parts=[...], gap_mm=0.2)          # 多件接触图
 model_likeness(asset_id)                          # 单视图 IoU + overlay
 ```
 
@@ -574,6 +590,7 @@ model_likeness(asset_id)                          # 单视图 IoU + overlay
   ],
   "features": [
     {"id": "mounting_hole", "type": "hole", "diameter_mm": 3.4, "count": 4, "tolerance_mm": 0.2, "source": "user"},
+    {"id": "bore", "type": "hole", "diameter_mm": 10.0, "count": 1, "position_mm": [0, 0], "position_tolerance_mm": 0.3, "source": "user"},
     {"id": "wall", "type": "wall", "min_mm": 2.0, "tolerance_mm": 0.3, "source": "user"}
   ]
 }
@@ -581,7 +598,8 @@ model_likeness(asset_id)                          # 单视图 IoU + overlay
 
 - `measure` 只支持 `bbox_x`、`bbox_y`、`bbox_z`、`bbox_max`、`bbox_min`、`volume_cm3`（别名 `width`/`depth`/`height`/`max_extent`/`min_extent`/`volume`）。
 - 这些是 STL 坐标系里的轴向包络，**不是**孔位、槽宽、壁厚或配合间隙。需要这些量时用 `features`（v2）或 `model_measure`，不要用 bbox 猜。
-- `schema_version=2` 增加 `features`：`hole` 按直径（±`tolerance_mm`，默认 0.1）与数量匹配 STEP 圆柱孔；`wall` 用 STL 射线采样的 p5 壁厚与 `min_mm` 比较。v1 spec 仍可读，保存时升级为 2。
+- `schema_version=2` 增加 `features`：`hole` 按直径（±`tolerance_mm`，默认 0.1）与数量匹配孔；`position_mm: [x, y]` 只在 `count=1` 时可用，按孔轴在 XY 的投影位置匹配，`position_tolerance_mm` 默认 0.5。`wall` 用 STL 射线采样的 p5 壁厚与 `min_mm` 比较。v1 spec 仍可读，保存时升级为 2。
+- 有 STEP 时孔/平面间隙来自 B-rep；没有 STEP 时自动回退到 STL 的 Z 轴截面圆环检测，只覆盖平行于 Z 的孔，圆柱凹坑会按盲孔报告，结果带 `method=stl_sections`。
 - `source=measured` 或 `user` 的 required 尺寸超差才 `blocking=true`；`listing`/`assumed` 只告警。
 - spec 可直接内联，也可用 `spec_path` 指向工作区 JSON；两者都随 revision 复制为 `spec.json` 并记录 sha256。
 
@@ -620,16 +638,20 @@ model_measure(asset_id="a_…", revision="v002")   # bbox/体积 + 壁厚 + STEP
 model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 ```
 
-- `model_measure` 的 `holes`/`gaps` 需要 `model.step`（B-rep）；只有 STL 时返回 `available=false` 与原因，`walls` 仍可用。`min_feature_mm` 取壁厚 p5 与最小平面间隙的较小值。
-- 壁厚是射线采样估计（p5 为保守值），不是 CAD 公差；孔是 STEP 圆柱面分类，外圆柱会被排除，倒角/沉孔可能多计。
+- `model_measure` 优先用 `model.step` 读孔/平面间隙；没有 STEP 时孔自动走 STL Z 轴截面回退（`source=stl_fallback`），平面间隙仍需要 STEP。`walls` 始终可用。`min_feature_mm` 取壁厚 p5 与最小平面间隙的较小值。
+- 壁厚是射线采样估计（p5 为保守值，并附 `confidence`），不是 CAD 公差；孔在 STEP 下按圆柱面分类，外圆柱会被排除，倒角/沉孔可能多计；STL 回退只检测 Z 轴孔。
 - `model_diff` 用体积/bbox/三角数判断增材、减材或形状变化，并给出采样表面距离（mean/p95/max）。它是采样距离，不是 CAD 偏差。
-- `model_validate` 在 spec 含 `features` 时会自动调用同一套 STEP/STL 测量；没有 STEP 时特征状态是 `needs_evidence`，不会误判失败。
+- `model_fit` 比较两个 revision（`asset_a` / `asset_b`）在同一 STEP 坐标架下的最小距离、干涉体积与平行孔/轴配对。`checks` 支持 `clearance`（最近距离）、`interference`（公共体积）和 `hole_shaft`（孔径−轴径的间隙、轴偏移）；没有 STEP、没有配对或未声明检查时为 `needs_evidence`，不会把未知当通过。
+- `model_report` 把 spec 判定、实测尺寸/特征、壁厚置信度、可打印性和最新切片记录写成一个自包含 `report.html`，浏览器打开后可打印成 PDF；它整理证据，不是合规证书。
+- `model_validate` 在 spec 含 `features` 时会自动调用同一套 STEP/STL 测量；STEP 和 STL 都无法给出孔证据时才是 `needs_evidence`，不会误判失败。
 
-推荐顺序：`model_write(spec, mask) → model_build → model_validate → model_measure`（需要细节时）`→ model_preview → model_likeness → 人工复核 → printability_check → slice_plan`。尺寸失败时先改脚本或证据，不要把 `build.ok` 当验收。
+`model_assembly` 对 2–6 个已建 part 做两两 STEP 距离：`min_distance_mm <= gap_mm` 记为 `contact`，公共体积 > 0 记为 `interference`，否则 `clear`；缺 STEP 时返回 `needs_evidence`。它复用 `model_fit` 的 B-rep 距离，不做运动学或公差分析。
+
+推荐顺序：`model_write(spec, mask) → model_build → model_validate → model_measure`（需要细节时）`→ model_fit`（配合件）`→ model_assembly`（多件装配）`→ model_report`（需要留档时）`→ model_preview → model_likeness → 人工复核 → printability_check → slice_plan`。尺寸失败时先改脚本或证据，不要把 `build.ok` 当验收。
 
 ### 6.3 交互式 viewer
 
-构建成功时（`model_build`、`blender_run`、`mesh_fit`、`generate_local` / `generate_cloud`）会自动生成：
+构建成功时（`model_build`、`blender_scene`、`mesh_fit`、`generate_local` / `generate_cloud`）会自动生成：
 
 ```text
 assets/<asset_id>/viewer.html
@@ -688,6 +710,8 @@ orientation_plan(asset_id, target="u1", limit=3)
 - 0–100 分和可执行的 issue / hint。
 
 `orientation_plan` 枚举 24 个轴向摆放（6 个朝下轴 × 4 个平面旋转），按悬垂、支撑估计、高度、热床接触排序，返回推荐旋转矩阵、`down_axis`、`spin_deg` 和候选指标。它是建议，**不会自动改写资产**；把推荐旋转应用到切片器或脚本里，再重跑检查。
+
+`design_rules(process="fdm"|"resin")` 返回带出处的厂商设计下限：FDM 来自 Prusa Knowledge Base，树脂来自 Formlabs Form 4 设计规格。默认只返回 `value_source: "source"` 的规则；内部保守默认值（如孔轴间隙）以 `withheld` 计数隐藏，传 `include_defaults=true` 才返回。它只给约束，不会改写模型。
 
 评分是几何启发式，不是 FEM，也不替代真实切片。薄壁是射线采样估计，支撑体积按「悬垂面积 × 高度 × 0.25」估算，最终支撑量以切片器为准。
 
@@ -954,7 +978,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 
 ## 11. 安全边界
 
-1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset_list`、`model_show`、`printability_check`、`orientation_plan` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
+1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset_list`、`model_show`、`printability_check`、`design_rules`、`orientation_plan` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
 2. **写操作要精确确认**：确认串逐字符比较，错了返回 `confirmation_mismatch`，不写任何文件。不要凭印象拼 `confirm`，从 `slice_plan` / 工具返回里复制。
 3. **路径沙箱**：除 `reference_import` 读取你指定的图片外，用户给的路径都会解析符号链接后校验；逃出工作区返回 `path_outside_workspace`。`asset_export` 的 `out_path` 也不能写到工作区外。
 4. **脚本策略 + 子进程隔离**：build123d 脚本先过 AST 白名单，再在独立进程组里执行，带 CPU/文件/句柄限额、超时 SIGKILL 和干净环境变量。bpy 脚本同样先审后跑。静态审查是纵深防御，不是多租户沙箱。Windows 上子进程进 Job Object、超时整棵树终止，但没有 CPU/文件大小/句柄限额——能力以 `capabilities.sandbox` 为准。
@@ -1039,8 +1063,13 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 | `print3d capabilities` | 能力报告（JSON） |
 | `print3d status` | 系统状态（JSON） |
 | `print3d config` | 生效配置（密钥脱敏） |
-| `print3d tools` | 已注册 MCP 工具（JSON） |
-| `print3d serve [--stdio \| --http] [--host H] [--port P]` | 启动 MCP 服务 |
+| `print3d tools [--tier core\|standard\|all]` | 已注册 MCP 工具（JSON） |
+| `print3d serve [--stdio \| --http] [--tier T] [--host H] [--port P]` | 启动 MCP 服务 |
+| `print3d install-mcp [--client ID] [--write] [--remove]` | dry-run / 写入客户端 MCP 配置 |
+| `print3d bundle [--out FILE]` | 生成 `.mcpb` 归档 |
+| `print3d recipe list\|show\|render` | 查看/渲染内置配方 |
+| `print3d report <asset_id> [--revision V]` | 写单文件验收报告 `report.html` |
+| `print3d skill list\|show\|install` | 查看/安装 Agent skill |
 | `print3d job list` / `print3d job show <job_id>` | 查看任务 |
 | `print3d cad run <script.py> [--workdir DIR] [--timeout S] [--python PATH]` | 本地执行 build123d 脚本 |
 | `print3d image <prompt> --name NAME [--size 1024x1024] [--out PATH]` | 生成概念图 |
@@ -1176,6 +1205,135 @@ rm -rf ~/.print3d
 
 ## 16. 更多文档
 
-- [README](../README.md) —— 项目概览、功能、0.3.0 更新、0.2.0 历史与致谢
+- [README](../README.md) —— 项目概览、功能、0.4.2 更新、0.3.0/0.2.0 历史与致谢
 - [NOTICE](../NOTICE) —— 参考项目的署名、版权与完整 MIT 许可文本
 - [Manual (English)](MANUAL.en.md) —— 本手册的英文版
+
+---
+
+## 17. Agent 集成与 P2 能力
+
+> 本章描述 0.4.2 新增的 Agent 集成能力；0.3.0 及更早版本没有这些命令。
+
+### 17.1 MCP resources
+
+resources 是只读 JSON，适合让 Agent 在调用工具前先看现场：
+
+| URI | 内容 |
+| --- | --- |
+| `print3d://printers` | 配置里的打印机、适配器、工具头、耗材槽；不联网探测 |
+| `print3d://assets` | 最近 100 个资产及最新 revision |
+| `print3d://assets/{asset_id}` | 单个资产的 manifest、revision、spec、viewer 路径 |
+| `print3d://jobs/{job_id}` | 单个异步任务的状态、进度、结果 |
+| `print3d://capabilities` | `capabilities` 工具的报告，便于快速判断环境 |
+
+资源不包含 API key；`print3d://printers` 只读配置，不会连接打印机。读取资产或任务时使用经过校验的 id，未知 id 返回 MCP 错误而不是空对象。
+
+### 17.2 prompts
+
+四个提示词把固定流程写进宿主：
+
+- `design_part(description, dimensions, material, printer)`：从需求到 `model_write → model_build → model_measure → model_validate → slice_plan`。
+- `review_print(asset_id, revision, target)`：先看 spec 和测量，再决定是否切片。
+- `repair_print(asset_id, issue)`：把一次失败归因到一个可测量的改动，而不是重写。
+- `choose_recipe(requirement)`：在 bracket / spacer / enclosure / adapter_bushing / calibration 中选起点。
+
+提示词只是文本，不会替 Agent 调用工具；真正的约束仍在工具参数和确认串上。
+
+### 17.3 工具分层
+
+```bash
+print3d tools --tier core
+print3d serve --stdio --tier core
+```
+
+- `core`（12 个）：建模、测量、可打印性、切片 dry-run/run、打印机状态与 `send`，适合“只做零件”的宿主。
+- `standard`（26 个）：在 core 上加资产、预览、工程图、diff、likeness、配方、切片检查、打印机配置、`blender_scene`、`model_assembly`。
+- `all`（28 个）：完整工具面（默认），额外包含 `generate` 与 `mesh_fit`。
+
+工具面按动词分组：`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 用 `action=` 分派，参数 schema 更小。旧名（如 `printer_save`、`slice_run`、`blender_run`）在 `all` 档仍可调用，只是不再列出；`core`/`standard` 下这些旧名不可用。
+
+优先级：`--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`。被过滤的工具不会出现在 `list_tools`，调用会得到 unknown tool；需要完整能力时不要设 core。
+
+### 17.4 自动配置客户端（install-mcp）
+
+```bash
+# 1) 先看会改哪些文件，不写盘
+print3d install-mcp
+
+# 2) 只写一个客户端
+print3d install-mcp --client cursor --write
+
+# 3) 预览/回滚
+print3d install-mcp --client cursor --remove
+print3d install-mcp --client cursor --remove --write
+
+# 自定义路径（测试或多实例）
+print3d install-mcp --client claude-desktop --path /tmp/claude.json --write
+
+# Codex 写 ~/.codex/config.toml，只动 [mcp_servers.print3d]
+print3d install-mcp --client codex --write
+```
+
+支持 `claude-desktop`、`cursor`、`gemini`、`windsurf`、`claude-code`、`codex`。写入前会在同目录生成 `*.print3d-backup-<UTC>`；只合并 `mcpServers.print3d`（Codex 为 TOML 的 `[mcp_servers.print3d]`），不碰其它条目。已有不同 `print3d` 条目时默认拒绝，确需替换加 `--force`。
+
+命令使用当前 `print3d` 可执行文件的绝对路径（`shutil.which`），参数是 `serve --stdio`；如果宿主找不到 `uvx` 或 Python，先按 §2.1 把 `command` 改成绝对路径。
+
+### 17.5 `.mcpb` 与 Docker
+
+```bash
+print3d bundle --out dist/print3d.mcpb
+```
+
+`.mcpb` 是 zip：`manifest.json` + `pyproject.toml` + `src/`（含 skill），不含测试和缓存。manifest 声明 Python 入口和 `PYTHONPATH`；**它不是自带解释器的二进制**，宿主仍需 Python 3.11+ 和依赖。
+
+```bash
+docker build -t print3d .
+docker run -i --rm -v print3d-data:/data print3d
+```
+
+镜像基于 `python:3.12-slim`，装 `.[cad]`，以 uid 10001 非 root 运行，工作区在 `/data`。镜像内**没有** OrcaSlicer / PrusaSlicer / Bambu Studio / Blender，也没有打印机网络；真实切片要在宿主机上跑，或基于此镜像自行安装切片器并挂载配置。
+
+### 17.6 配方与 skill
+
+```bash
+print3d recipe list
+print3d recipe show bracket
+print3d recipe render bracket --params '{"length": 80, "hole_d": 4}'
+print3d skill install print3d-design --dest ~/.dsh/skills
+print3d skill install print3d-blender --dest ~/.dsh/skills
+```
+
+`recipe render` 只返回脚本、spec v2 和静态检查，不写资产；把脚本交给 `model_write` 才会产生 revision。参数未知、为负或几何上不成立时直接拒绝。skill 是给 Agent 的流程说明，不包含可执行代码。`print3d-blender` 覆盖 bpy 脚本约定、渲染/回退/attach 与证据边界。
+
+### 17.7 PrusaSlicer 与 Bambu Studio
+
+在 target 里把 `slicer` 改成对应适配器：
+
+```json
+{
+  "targets": {
+    "mk4": {
+      "printer_model": "Prusa MK4",
+      "slicer": "prusaslicer",
+      "slicer_path": "/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer",
+      "machine": "/absolute/path/to/machine.ini",
+      "process": "/absolute/path/to/process.ini",
+      "filament": "/absolute/path/to/filament.ini"
+    },
+    "bambu": {
+      "printer_model": "Bambu Lab P1S",
+      "slicer": "bambustudio",
+      "slicer_path": "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+      "machine": "/absolute/path/to/machine.json",
+      "process": "/absolute/path/to/process.json",
+      "filament": "/absolute/path/to/filament.json"
+    }
+  }
+}
+```
+
+- `prusaslicer`：使用 `--load` 逐文件加载 `.ini`，`--export-gcode --output` 产出 G-code；JSON 的 process/material 覆盖不适用，传了会 warning。`.ini` 必须是 PrusaSlicer 完整导出的配置；CLI 的 `--printer-profile` 不可靠，床尺寸以 `.ini` 的 `bed_shape` 为准，`slice_plan` 的 `bed_mm` 显示解析结果。
+- `bambustudio`：使用 Orca 兼容的 `--load-settings/--load-filaments/--slice`；预设仍是 JSON。
+- `orca`：行为不变。
+- `slice_capabilities` 会按每个 target 的 `slicer` 找二进制、probe `--help`、检查 profiles；找不到时 `ready: false`，不会静默回退到 Orca。

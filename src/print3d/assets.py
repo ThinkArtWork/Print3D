@@ -32,6 +32,7 @@ MANIFEST = "asset.json"
 SCRIPT = "model.py"
 PARAMS = "params.json"
 TRACE = "agent_trace.json"
+FACTS = "facts.json"
 INPUT_STEP = "input.step"
 STEP_SUFFIXES = frozenset({".step", ".stp"})
 MAX_INPUT_BYTES = 64 * 1024 * 1024
@@ -118,8 +119,60 @@ class AssetStore:
         return f"v{count + 1:03d}"
 
     def latest_revision(self, manifest: dict[str, Any]) -> str | None:
+        """Newest revision that did not fail, so "latest" is always openable.
+
+        Failed attempts stay in the manifest for diagnosis, but a tool that
+        defaults to the latest revision must not land on a directory with no
+        model.  When every revision failed, the last one is still returned so
+        the caller can report its error.
+        """
+
         revisions = manifest.get("revisions") or []
-        return revisions[-1]["revision"] if revisions else None
+        for item in reversed(revisions):
+            if item.get("status") not in {"failed", "rolled_back"}:
+                return item.get("revision")
+        return revisions[-1].get("revision") if revisions else None
+
+    def rollback(self, asset_id: str, revision: str) -> dict[str, Any]:
+        """Re-open ``revision`` and close every later built revision.
+
+        Rolled-back revisions keep their files for diagnosis, but ``latest``
+        stops at the restored one so every later tool call sees a consistent
+        asset.  A target that never built cannot be restored.
+        """
+
+        manifest = self.load(asset_id)
+        rows = manifest.get("revisions") or []
+        index = next(
+            (pos for pos, row in enumerate(rows) if row.get("revision") == revision),
+            None,
+        )
+        if index is None:
+            raise NotFound(f"Unknown revision: {revision}")
+        target = rows[index]
+        if target.get("status") != "built":
+            raise InvalidArgument(
+                f"Revision {revision} is not built; nothing to restore",
+                details={"status": target.get("status")},
+            )
+
+        rolled_back: list[str] = []
+        for row in rows[index + 1 :]:
+            if row.get("status") == "built":
+                self._commit(
+                    asset_id,
+                    str(row["revision"]),
+                    {"status": "rolled_back", "rolled_back_at": _iso()},
+                )
+                rolled_back.append(str(row["revision"]))
+        self._commit(asset_id, revision, {"restored_at": _iso(), "status": "built"})
+        manifest = self.load(asset_id)
+        return {
+            "asset_id": asset_id,
+            "revision": revision,
+            "rolled_back": rolled_back,
+            "latest_revision": self.latest_revision(manifest),
+        }
 
     def read_script(self, asset_id: str, revision: str) -> tuple[Path, str]:
         path = self.revision_dir(asset_id, revision) / SCRIPT
@@ -130,15 +183,8 @@ class AssetStore:
             )
         return path, path.read_text(encoding="utf-8")
 
-    def record_build(
-        self,
-        asset_id: str,
-        revision: str,
-        *,
-        build: dict[str, Any],
-        artifacts: dict[str, Path] | None = None,
-    ) -> dict[str, Any]:
-        """Attach a build result (and its files) to an existing revision."""
+    def _commit(self, asset_id: str, revision: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Merge ``payload`` into params.json and the manifest revision."""
 
         manifest = self.load(asset_id)
         directory = self.revision_dir(asset_id, revision)
@@ -147,7 +193,56 @@ class AssetStore:
                 f"Unknown revision: {revision}",
                 hint="Revisions are listed in the asset manifest.",
             )
+        item = next(
+            (row for row in manifest.get("revisions", []) if row.get("revision") == revision),
+            None,
+        )
+        if item is None:
+            raise NotFound(
+                f"Unknown revision: {revision}",
+                hint="Revisions are listed in the asset manifest.",
+            )
 
+        params_path = directory / PARAMS
+        try:
+            params = json.loads(params_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            params = {}
+        if "artifacts" in payload:
+            payload = {
+                **payload,
+                "artifacts": {**params.get("artifacts", {}), **payload["artifacts"]},
+            }
+        params.update(payload)
+        atomic_write_text(
+            params_path,
+            json.dumps(params, indent=2, ensure_ascii=False) + "\n",
+            mode=0o644,
+        )
+        item.update(payload)
+        manifest["updated_at"] = str(
+            payload.get("built_at") or payload.get("failed_at") or _iso()
+        )
+        self._write_manifest(asset_id, manifest)
+        return item
+
+    def record_build(
+        self,
+        asset_id: str,
+        revision: str,
+        *,
+        build: dict[str, Any],
+        artifacts: dict[str, Path] | None = None,
+        status: str = "built",
+    ) -> dict[str, Any]:
+        """Attach a build result (and its files) to an existing revision."""
+
+        directory = self.revision_dir(asset_id, revision)
+        if not directory.is_dir():
+            raise NotFound(
+                f"Unknown revision: {revision}",
+                hint="Revisions are listed in the asset manifest.",
+            )
         stored: dict[str, str] = {}
         for stored_name, source in (artifacts or {}).items():
             source_path = Path(source)
@@ -158,37 +253,46 @@ class AssetStore:
                 shutil.copyfile(source_path, target)
             target.chmod(0o644)
             stored[Path(stored_name).name] = sha256_file(target)
-
-        params_path = directory / PARAMS
-        try:
-            params = json.loads(params_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            params = {}
-        params["build"] = build
-        params["artifacts"] = {**params.get("artifacts", {}), **stored}
-        params["built_at"] = _iso()
-        atomic_write_text(
-            params_path,
-            json.dumps(params, indent=2, ensure_ascii=False) + "\n",
-            mode=0o644,
+        payload: dict[str, Any] = {}
+        facts = build.get("facts")
+        if isinstance(facts, dict) and facts:
+            atomic_write_text(
+                directory / FACTS, json.dumps(facts, indent=2, sort_keys=True) + "\n"
+            )
+            payload["facts"] = FACTS
+        return self._commit(
+            asset_id,
+            revision,
+            {
+                **payload,
+                "build": build,
+                "artifacts": stored,
+                "built_at": _iso(),
+                "status": status,
+            },
         )
 
-        record: dict[str, Any] | None = None
-        for item in manifest.get("revisions", []):
-            if item.get("revision") == revision:
-                item["build"] = build
-                item["artifacts"] = {**item.get("artifacts", {}), **stored}
-                item["built_at"] = params["built_at"]
-                record = item
-                break
-        if record is None:
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
-        manifest["updated_at"] = params["built_at"]
-        self._write_manifest(asset_id, manifest)
-        return record
+    def fail_revision(
+        self,
+        asset_id: str,
+        revision: str,
+        *,
+        error: str,
+        hint: str | None = None,
+        build: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Mark a revision failed; it stays listed but ``latest_revision`` skips it."""
+
+        payload: dict[str, Any] = {
+            "status": "failed",
+            "error": error,
+            "failed_at": _iso(),
+        }
+        if hint:
+            payload["hint"] = hint
+        if build is not None:
+            payload["build"] = build
+        return self._commit(asset_id, revision, payload)
 
     def store_input(
         self,
@@ -347,6 +451,7 @@ class AssetStore:
         spec: dict[str, Any] | None = None,
         mask: Path | None = None,
         kind: str = "build123d",
+        status: str = "pending",
     ) -> dict[str, Any]:
         """Write the script, provenance and build artifacts; return the revision.
 
@@ -448,6 +553,7 @@ class AssetStore:
             "reference": reference_record or {},
             "spec": spec_record,
             "mask": mask_record,
+            "status": status,
         }
         atomic_write_text(
             directory / PARAMS,
@@ -471,6 +577,7 @@ class AssetStore:
             "reference": reference_record or {},
             "spec": spec_record,
             "mask": mask_record,
+            "status": status,
         }
         manifest.setdefault("revisions", []).append(record)
         manifest["updated_at"] = record["created_at"]
@@ -495,7 +602,9 @@ class AssetStore:
                     "name": manifest.get("name"),
                     "kind": manifest.get("kind", "build123d"),
                     "revisions": len(revisions),
-                    "latest_revision": revisions[-1].get("revision") if revisions else None,
+                    "built": sum(1 for row in revisions if row.get("status") != "failed"),
+                    "failed": sum(1 for row in revisions if row.get("status") == "failed"),
+                    "latest_revision": self.latest_revision(manifest),
                     "updated_at": manifest.get("updated_at"),
                 }
             )

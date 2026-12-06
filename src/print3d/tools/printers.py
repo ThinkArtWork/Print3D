@@ -42,6 +42,7 @@ from ..slicers import (
     normalise_build_plate,
     validate_slice_id,
 )
+from ..tiers import allows
 from .common import (
     _printer_capabilities,
     _printer_entry,
@@ -646,3 +647,53 @@ def register(server: FastMCP, rt: Runtime) -> None:
             }
         except Print3DError as exc:
             return tool_error(exc)
+
+    @server.tool(
+        name="printer",
+        description=(
+            "Printer entry point: action=list|status|probe_slots|save|remove|cancel. "
+            "list/status/probe_slots are read-only. save/remove/cancel write and need "
+            "confirm='SAVE PRINTER <id>'|'REMOVE PRINTER <id>'|'CANCEL PRINT <id>'; "
+            "they are refused under the core tier. Pass save fields such as adapter, "
+            "base_url, model, toolheads, slots, build_plate in config={...}."
+        ),
+    )
+    def printer(
+        action: str = "list",
+        printer_id: str = "",
+        confirm: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if action == "list":
+            return printer_list()
+        if action == "status":
+            return printer_status(printer_id)
+        if action == "probe_slots":
+            return printer_probe_slots(printer_id)
+        if action not in {"save", "remove", "cancel"}:
+            return tool_error(
+                InvalidArgument(
+                    f"unknown printer action {action!r}",
+                    hint="Use action=list|status|probe_slots|save|remove|cancel.",
+                )
+            )
+        if not allows(getattr(server, "_print3d_tier", "all"), "printer_save"):
+            return tool_error(
+                InvalidArgument(
+                    f"printer action {action!r} writes; it is not available in the core tier",
+                    hint="Run the server with --tier standard or --tier all.",
+                )
+            )
+        try:
+            if action == "remove":
+                return printer_remove(printer_id, confirm)
+            if action == "cancel":
+                return printer_cancel(printer_id, confirm)
+            fields = {key: value for key, value in (config or {}).items() if key != "confirm"}
+            fields.setdefault("printer_id", printer_id)
+            fields["confirm"] = confirm
+            return printer_save(**fields)
+        except TypeError as exc:
+            return tool_error(
+                InvalidArgument(f"invalid printer config: {exc}", hint="See printer_save fields.")
+            )
