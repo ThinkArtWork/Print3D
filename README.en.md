@@ -6,7 +6,7 @@
 
 > Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
 
-> **0.4.2 is published on GitHub Releases (2026-12-07); PyPI sync is pending.** GitHub assets can be downloaded now; the `uvx` commands below work once the PyPI upload completes (PyPI still serves 0.3.0). 0.4.1 was never published publicly — see [Version history](#version-history).
+> **0.4.2 was released on 2026-12-07 (PyPI + GitHub Releases).** The `uvx` commands below are live; 0.4.1 was never published publicly — see [Version history](#version-history).
 
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
