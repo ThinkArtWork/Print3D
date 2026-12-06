@@ -6,7 +6,7 @@
 
 > Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
 
-> **0.4.2 was released on 2026-12-07 (PyPI + GitHub Releases).** The `uvx` commands below are live; 0.4.1 was never published publicly — see [Version history](#version-history).
+> **0.4.2 was released on 2026-12-07 (PyPI / GitHub / npm).**
 
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -38,40 +38,27 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 | **Printing** | Moonraker/Klipper, OctoPrint, Bambu LAN, PrusaLink and generic HTTP; multiple toolheads and material slots |
 | **Safety** | Workspace path sandbox, static script checks plus subprocess limits, exact confirmation strings, redacted secrets |
 
+## Supported
+
+- **Inputs**: text with dimensions, concept images, reference images and sketches, STL/GLB/OBJ, STEP files, Blender bpy scripts.
+- **Modelling and generation**: build123d parametric CAD; Tencent Hunyuan 3D and Tripo AI in the cloud; TripoSR, Hunyuan3D, ComfyUI and other self-hosted models that can write an STL; local Blender via `blender_scene` executing a bpy script (Blender 4.2+, with Cycles four-view renders, optional dimension/printability evidence, `scene.blend`, `facts.json`, optional GUI attach and revision rollback).
+- **Complex shapes**: organic sculpting, characters and complex surfaces can go through the Blender bpy (`blender_scene`) or mesh (`mesh_fit`) path; these workflows are more involved than parametric modelling and depend on the Agent and the Blender script.
+- **Assets**: revisions, four-view previews, interactive HTML viewer, SVG/DXF drawings, STL/STEP/script export.
+- **Evidence and validation**: specs with named dimensions, tolerances, sources and hole/wall features, plus STL/STEP measurement reports; `model_validate` returns per-dimension verdicts; `model_measure` reports holes, walls and planar gaps; `model_diff` compares revisions; `model_likeness` offers one-view IoU, overlays and pose diagnostics (advisory). Two-dimensional bboxes do not replace hole, wall or assembly measurements.
+- **Printability**: watertightness and open-edge checks, overhang and support estimates, thin-wall checks, bed contact, placement scoring and 24-orientation ranking.
+- **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
+- **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
+
 ## What's new in 0.4.2
 
-Released 2026-12-07. 0.4.2 turns Print3D from "a set of tools" into an integrable agent service: resources and prompts, client setup, recipes/skill, tool tiers, and PrusaSlicer / Bambu Studio adapters.
+Released 2026-12-07. The focus is an agent-ready surface that can be served in tiers.
 
-- **MCP resources / prompts**: read-only `print3d://printers`, `print3d://assets`, `print3d://assets/{id}`, `print3d://jobs/{id}` and `print3d://capabilities`; `design_part`, `review_print`, `repair_print` and `choose_recipe` encode the workflow in the host.
-- **Tool tiers**: `core` (12 tools) keeps only the model → measure → slice → print loop; `standard` (26) adds inspection, recipes, assets and Blender; `all` (28) keeps the full surface. `printer`, `slice`, `asset`, `recipe`, `image`, `generate` and `blender_scene` dispatch on `action=`; legacy names stay callable but unlisted. Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier`.
-- **Clients and distribution**: `print3d install-mcp` configures Claude Desktop / Cursor / Gemini CLI / Windsurf / Claude Code / Codex (dry-run by default, backup before writing, `--remove` supported); `print3d bundle` writes a `.mcpb`; a non-root Dockerfile is included.
-- **Recipes / skill**: five recipes (bracket / spacer / enclosure / adapter_bushing / calibration); `recipe_render` returns a reviewable script plus spec v2; the `print3d-design` and `print3d-blender` skills install into an agent skills directory.
-- **Slicers**: `targets.<name>.slicer` accepts `prusaslicer` (`--load` + `--export-gcode`) and `bambustudio` (Orca-compatible CLI); Prusa `.ini` overrides warn instead of pretending.
-- **Bed resolution**: Bambu JSON presets merge their `inherits` parents, Prusa reads `bed_shape` from the `.ini`; A1 256×256 and MK4 250×210 are regression-tested. Prusa needs a complete exported `.ini` (the CLI `--printer-profile` flag is unreliable); `slice_plan` reports the resolved `bed_mm`.
-- **Verification**: the full local suite and ruff pass; real PrusaSlicer 2.9.7 and Bambu Studio 02.09.02.62 binaries both passed `slice_plan`/`slice_run`; the Docker image builds and its `version` and `tools --tier core` were checked inside the container; Windows 10/11 x64 regression passed 488 / 0 failed, including GUI attach. See the [v0.4.2 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2).
-
-Boundary: the Prusa/Bambu adapters have been exercised with the real binaries but not on a real printer; Bambu uses the Orca-compatible CLI, not its native network protocol; `.mcpb` is not a self-contained interpreter; the Docker image contains no slicer, Blender or printer network.
-
-## Agent integration (0.4.2)
-
-- **MCP resources / prompts**: read-only `print3d://printers`, `print3d://assets`, `print3d://assets/{id}`, `print3d://jobs/{id}` and `print3d://capabilities`; four prompts (`design_part`, `review_print`, `repair_print`, `choose_recipe`) that encode "measure, slice, then print".
-- **Tool tiers**: `print3d serve --stdio --tier core` exposes only the short model-measure-slice-print loop; `standard` adds inspection, recipes and asset tools; the default `all` keeps the full surface. `PRINT3D_TOOL_TIER` and `config.server.tool_tier` work too.
-- **Client setup**: `print3d install-mcp` is a dry run that lists Claude Desktop, Cursor, Gemini CLI, Windsurf, Claude Code and Codex config paths; `--client cursor --write` applies the change with a backup and merges only the `print3d` entry. `--remove` rolls it back.
-- **`.mcpb` and Docker**: `print3d bundle` writes a manifest + source `.mcpb`; `docker build -t print3d .` builds a key-free, non-root image (no slicer inside; mount the workspace and point at a host slicer).
-- **Recipes and skill**: `print3d recipe render bracket --params '{"length": 80}'` returns a reviewable build123d script and spec v2; `print3d skill install print3d-design --dest ~/.dsh/skills` installs the agent skill.
-- **Slicers**: targets using `slicer: "prusaslicer"` drive `--load/--export-gcode`; `bambustudio` uses the Orca-compatible CLI. Prusa `.ini` profiles do not take JSON overrides; the adapter warns instead of pretending.
-
-See [MANUAL §17](docs/MANUAL.en.md#17-agent-integration) for setup and examples.
-
-## Version history
-
-Each release has its own tag and GitHub Release; published versions are never overwritten or moved. Pin the exact version for a fixed install.
-
-| Version | Released | Install | Notes |
-| --- | --- | --- | --- |
-| 0.3.0 | 2026-12-06 | `print3d==0.3.0`, `print3d[cad]==0.3.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0) |
-| 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
-| 0.1.1 | — | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
+- **Tool tiers**: `core` (12), `standard` (26) and `all` (28, default); `printer`, `slice`, `asset`, `recipe`, `image`, `generate` and `blender_scene` dispatch on `action=`; legacy names stay callable but unlisted.
+- **Agent integration**: read-only `print3d://printers|assets|jobs|capabilities` resources plus `design_part`, `review_print`, `repair_print` and `choose_recipe`; `print3d install-mcp` writes Claude Desktop / Cursor / Gemini CLI / Windsurf / Claude Code / Codex config (dry-run by default); `print3d bundle` writes a `.mcpb`; a Dockerfile is included.
+- **Recipes and skills**: five recipes plus spec v2; the `print3d-design` and `print3d-blender` skills are installable.
+- **Slicers**: new PrusaSlicer and Bambu Studio adapters; Bambu JSON presets merge `inherits`, Prusa reads `bed_shape` from the `.ini`, A1/MK4 beds are regression-tested.
+- **New tools**: `design_rules` (sourced rules), `model_assembly` (STEP contact graph) and `model_report` notes/before-after; `blender_scene` adds renders, `.blend`, facts, rollback and optional GUI attach.
+- **Verification and boundaries**: full tests and ruff pass; real PrusaSlicer 2.9.7 and Bambu Studio 02.09.02.62 binaries sliced successfully; Windows x64 passed 488 / 0 failed including GUI attach. Prusa/Bambu have not printed on hardware yet; see the [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2).
 
 ## Install
 
@@ -178,22 +165,6 @@ uv sync --extra dev --extra cad
 
 `command` must be discoverable by the Agent and must not contain `~`; on Windows use the absolute path to `.venv\Scripts\print3d.exe` and write backslashes as `\\` in JSON. A source install is for development only; regular users should use `uvx` above.
 
-
-## Versions and downloads
-
-0.4.2 was released on 2026-12-07: wheel, sdist and npm tarball ship with the Release. See the table above for history.
-
-## Supported
-
-- **Inputs**: text with dimensions, concept images, reference images and sketches, STL/GLB/OBJ, STEP files, Blender bpy scripts.
-- **Modelling and generation**: build123d parametric CAD; Tencent Hunyuan 3D and Tripo AI in the cloud; TripoSR, Hunyuan3D, ComfyUI and other self-hosted models that can write an STL; local Blender via `blender_scene` executing a bpy script (Blender 4.2+, with Cycles four-view renders, optional dimension/printability evidence, `scene.blend`, `facts.json`, optional GUI attach and revision rollback).
-- **Complex shapes**: organic sculpting, characters and complex surfaces can go through the Blender bpy (`blender_scene`) or mesh (`mesh_fit`) path; these workflows are more involved than parametric modelling and depend on the Agent and the Blender script.
-- **Assets**: revisions, four-view previews, interactive HTML viewer, SVG/DXF drawings, STL/STEP/script export.
-- **Evidence and validation**: specs with named dimensions, tolerances, sources and hole/wall features, plus STL/STEP measurement reports; `model_validate` returns per-dimension verdicts; `model_measure` reports holes, walls and planar gaps; `model_diff` compares revisions; `model_likeness` offers one-view IoU, overlays and pose diagnostics (advisory). Two-dimensional bboxes do not replace hole, wall or assembly measurements.
-- **Printability**: watertightness and open-edge checks, overhang and support estimates, thin-wall checks, bed contact, placement scoring and 24-orientation ranking.
-- **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
-- **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
-
 ## Not supported
 
 - **Built-in LLM or chat UI**: Print3D is an MCP server. Understanding requests, writing scripts and looking at previews happen in the Agent.
@@ -202,6 +173,16 @@ uv sync --extra dev --extra cad
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests but have not been fully verified on that hardware; the Snapmaker U1 is the only hardware-verified target.
 - **A stable release**: the project is Alpha. The latest published release is `0.4.2`, installable with the pinned `uvx` command above. Alpha versions may include breaking changes — read the release notes before upgrading.
+
+## Version history
+
+Each release has its own tag and GitHub Release; published versions are never overwritten or moved. Pin the exact version for a fixed install.
+
+| Version | Released | Install | Notes |
+| --- | --- | --- | --- |
+| 0.3.0 | 2026-12-06 | `print3d==0.3.0`, `print3d[cad]==0.3.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0) |
+| 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
+| 0.1.1 | — | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
 ## Acknowledgements
 

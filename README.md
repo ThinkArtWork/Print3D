@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.4.2 已发布（2026-12-07，PyPI + GitHub Releases）。** 下方 `uvx` 安装命令可直接使用；0.4.1 从未公开发布，版本历史见「[版本与历史下载](#版本与历史下载)」。
+> **0.4.2 已于 2026-12-07 发布（PyPI / GitHub / npm）。**
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -18,8 +18,6 @@
 macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3D/blob/main/docs/MANUAL.md) · [English](https://github.com/ThinkArtWork/Print3D/blob/main/README.en.md)
 
 </div>
-
-> **已发布到 [PyPI](https://pypi.org/project/Print3D/)。** 无需克隆仓库，可直接使用 `uvx` 运行；详见[安装](https://github.com/ThinkArtWork/Print3D/blob/main/README.md#安装)。
 
 ![120 × 80 × 22 mm 三格收纳盘](https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/parts-tray.png)
 
@@ -40,40 +38,27 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 | **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；支持多工具头和多材料槽 |
 | **安全** | 工作区路径沙箱、脚本静态审查 + 子进程资源限额、写操作确认串、密钥脱敏 |
 
-## 0.4.2 更新
+## 支持什么
 
-2026-12-07 发布。0.4.2 把 Print3D 从“单次工具调用”推进到“可集成的 Agent 服务”：资源与提示词、客户端自动配置、配方/技能包、可分层工具面，以及 PrusaSlicer / Bambu Studio 适配。
+- **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
+- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本生成 mesh（Blender 4.2+，附带 Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`，以及可选的 GUI attach 与版本回退）。
+- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_scene`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
+- **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
+- **证据与验证**：spec 命名尺寸/公差/来源、孔与壁厚特征，STL/STEP 实测报告；`model_validate` 逐项判定；`model_measure` 量孔/壁厚/平面间隙；`model_diff` 比版本；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
+- **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
+- **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
+- **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
-- **MCP resources / prompts**：只读资源 `print3d://printers`、`print3d://assets`、`print3d://assets/{id}`、`print3d://jobs/{id}`、`print3d://capabilities`；`design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词把流程写进宿主。
-- **工具分层**：`core`（12 个）只暴露“建模→测量→切片→打印”短链路，`standard`（26 个）增加检查/配方/资产/Blender 工具，`all`（28 个）保持完整面；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不再列出；`--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier`。
-- **客户端与分发**：`print3d install-mcp` 自动配置 Claude Desktop / Cursor / Gemini CLI / Windsurf / Claude Code / Codex（默认 dry-run、写前备份、可 `--remove`）；`print3d bundle` 生成 `.mcpb`；提供非 root Dockerfile。
-- **配方 / skill**：五个内置配方（bracket / spacer / enclosure / adapter_bushing / calibration），`recipe_render` 返回可审阅脚本 + spec v2；`print3d-design` 与 `print3d-blender` skill 可安装到 Agent 的 skills 目录。
-- **切片器**：`targets.<name>.slicer` 支持 `prusaslicer`（`--load` + `--export-gcode`）和 `bambustudio`（Orca 兼容 CLI）；Prusa `.ini` 的覆盖参数只给警告。
-- **床尺寸解析**：Bambu JSON 预设沿 `inherits` 合并父级，Prusa 读 `.ini` 的 `bed_shape`；A1 256×256、MK4 250×210 已回归。Prusa 必须使用完整导出的 `.ini`（CLI 的 `--printer-profile` 不可靠），`slice_plan` 会显示解析后的 `bed_mm`。
-- **验证**：本地全量测试与 ruff 通过；PrusaSlicer 2.9.7 与 Bambu Studio 02.09.02.62 真实二进制各跑通 `slice_plan`/`slice_run`；Docker 镜像构建并在容器内验证 `version` 与 `tools --tier core`；Windows 10/11 x64 回归 488 passed / 0 failed（含 GUI attach 正负路径）；完整变更见 [v0.4.2 Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
+## 0.4.2 更新与 Agent 集成
 
-边界：Prusa/Bambu 适配已用真实二进制跑通切片，但尚未在真实打印机上打印；Bambu 走 Orca 兼容 CLI，不是原生网络协议；`.mcpb` 不是自带解释器的二进制；Docker 镜像内不含切片器/Blender/打印机网络。
+2026-12-07 发布。重点是把工具面做成可分层的 Agent 集成面。
 
-## Agent 集成（0.4.2）
-
-- **MCP resources / prompts**：只读资源 `print3d://printers`、`print3d://assets`、`print3d://assets/{id}`、`print3d://jobs/{id}`、`print3d://capabilities`；内置 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词，把“先测量、再切片、后打印”的流程直接交给 Agent。
-- **工具分层**：`print3d serve --stdio --tier core` 只暴露“建模→测量→切片→打印”的短链路；`--tier standard` 增加检查/配方/资产工具；默认 `all` 保持完整工具面。也可用 `PRINT3D_TOOL_TIER` 或 `config.server.tool_tier`。
-- **一键接客户端**：`print3d install-mcp` 先 dry-run 列出 Claude Desktop、Cursor、Gemini CLI、Windsurf、Claude Code、Codex 的配置路径；加 `--client cursor --write` 才写入，写前备份、只合并 `print3d` 条目，`--remove` 可撤销。
-- **`.mcpb` 与 Docker**：`print3d bundle` 生成带 manifest 的 `.mcpb`；`docker build -t print3d .` 构建无密钥、非 root 的镜像（镜像内不含切片器，需挂载工作区并指向宿主机切片器）。
-- **配方与技能包**：`print3d recipe render bracket --params '{"length": 80}'` 输出可审阅的 build123d 脚本和 spec v2；`print3d skill install print3d-design --dest ~/.dsh/skills` 安装配套 Agent skill。
-- **切片器**：目标是 OrcaSlicer 时保持原行为；`targets.<name>.slicer` 设为 `prusaslicer` 或 `bambustudio` 时，分别使用 `--load/--export-gcode` 或 Orca 兼容 CLI。Prusa 的 `.ini` 不支持 JSON 覆盖，覆盖参数会给出警告。
-
-安装与逐项示例见 [MANUAL §17](docs/MANUAL.md#17-agent-集成与-p2-能力)。
-
-## 历史版本
-
-已发布版本使用独立 tag 与 GitHub Release，不覆盖、不移动；固定版本时用精确版本号安装。
-
-| 版本 | 发布 | 安装 | 说明 |
-| --- | --- | --- | --- |
-| 0.3.0 | 2026-12-06 | `print3d==0.3.0`、`print3d[cad]==0.3.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0) |
-| 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
-| 0.1.1 | — | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
+- **工具分层**：`core`（12）/ `standard`（26）/ `all`（28，默认）；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不列出。
+- **Agent 集成**：`print3d://printers|assets|jobs|capabilities` 只读资源，加 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词；`print3d install-mcp` 一键写 Claude Desktop/Cursor/Gemini CLI/Windsurf/Claude Code/Codex（默认 dry-run）；`print3d bundle` 生成 `.mcpb`，附 Dockerfile。
+- **配方与技能**：5 个内置配方 + spec v2；`print3d-design`、`print3d-blender` skill 可安装。
+- **切片器**：新增 PrusaSlicer / Bambu Studio 适配；Bambu JSON 预设继承合并、Prusa 读 `.ini` 的 `bed_shape`，A1/MK4 床尺寸已回归。
+- **新工具**：`design_rules`（带出处规则）、`model_assembly`（STEP 装配接触图）、`model_report` 批注/before-after；`blender_scene` 支持渲染、`.blend`、facts、回退和可选 GUI attach。
+- **验证与边界**：全量测试与 ruff 通过；PrusaSlicer 2.9.7、Bambu Studio 02.09.02.62 真实二进制跑通切片；Windows x64 回归 488 passed / 0 failed（含 GUI attach）。Prusa/Bambu 尚未实机打印，详见 [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
 
 ## 安装
 
@@ -180,22 +165,6 @@ uv sync --extra dev --extra cad
 
 `command` 必须能被 Agent 找到，且不能含 `~`；Windows 换成 `.venv\Scripts\print3d.exe` 的绝对路径，JSON 里的反斜杠要写成 `\\`。源码安装仅用于开发，普通用户优先用上面的 `uvx`。
 
-
-## 版本与历史下载
-
-0.4.2 已发布（2026-12-07）：wheel、sdist 与 npm tarball 随 Release 提供。历史版本见上表。
-
-## 支持什么
-
-- **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
-- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本生成 mesh（Blender 4.2+，附带 Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`，以及可选的 GUI attach 与版本回退）。
-- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_scene`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
-- **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
-- **证据与验证**：spec 命名尺寸/公差/来源、孔与壁厚特征，STL/STEP 实测报告；`model_validate` 逐项判定；`model_measure` 量孔/壁厚/平面间隙；`model_diff` 比版本；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
-- **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
-- **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
-- **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
-
 ## 尚未实现
 
 - **自带大模型或聊天界面**：Print3D 是 MCP server，理解需求、写脚本、看图由 Agent 完成。
@@ -207,6 +176,16 @@ uv sync --extra dev --extra cad
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
 - **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证；目前完成真机验证的硬件是 Snapmaker U1。
 - **正式发行版**：项目仍是 Alpha；最新发布为 `0.4.2`，可用上面的 `uvx` 固定版本安装。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
+
+## 历史版本
+
+已发布版本使用独立 tag 与 GitHub Release，不覆盖、不移动；固定版本时用精确版本号安装。
+
+| 版本 | 发布 | 安装 | 说明 |
+| --- | --- | --- | --- |
+| 0.3.0 | 2026-12-06 | `print3d==0.3.0`、`print3d[cad]==0.3.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.3.0) |
+| 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
+| 0.1.1 | — | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
 ## 致谢
 
