@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +20,10 @@ from ..errors import (
     AdapterUnavailable,
     InvalidArgument,
     NotFound,
+    Print3DError,
 )
 from ..images import MAX_IMAGE_BYTES, sniff_image_mime
-from ..runtime import Runtime
+from ..runtime import Runtime, tool_error
 from ..slicers import (
     BUILD_PLATES,
     SliceOptions,
@@ -361,6 +364,19 @@ def _slice_options_from(raw: dict[str, Any] | None) -> SliceOptions | None:
             hint=f"Allowed: {', '.join(sorted(SLICE_OPTION_KEYS))}.",
         )
     return _slice_options(**{key: raw[key] for key in raw})
+
+
+def tool_errors(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Return one failure envelope instead of raising Print3DError to the host."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return fn(*args, **kwargs)
+        except Print3DError as exc:
+            return tool_error(exc)
+
+    return wrapper
 
 
 def _print_gate(stl: str | Path) -> dict[str, Any]:

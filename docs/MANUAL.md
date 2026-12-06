@@ -9,7 +9,7 @@
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
-> - 0.5.0（本地构建）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名默认不再注册（`PRINT3D_LEGACY_TOOLS=1` 可临时恢复）、G-code 解析拆到 `print3d/gcode.py`。
+> - 0.5.0（本地构建）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名（19 个）已从 MCP 面移除、不可调用、G-code 解析拆到 `print3d/gcode.py`。
 > - 0.4.3（已通过 Windows 回归）修复失败构建遮蔽上一版、未知打印机状态可发送、跨源重定向泄露密钥、负数切片参数被静默忽略、`printer_save` 更新丢字段，并把 OCC `is_valid` 纳入证据判决；详见 README「0.4.3 修复」。
 > - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。
 >
@@ -447,7 +447,7 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
 - 追加版本用 `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`。
 - 统一入口是 `blender_scene`：`build` 生成新版本，`inspect` 查看场景事实/证据，`rollback` 回退到指定版本（之后的 built 版本标记 `rolled_back`，文件保留），`attach` 接管已经打开的 Blender GUI（可选，见下）。
 - `attach` 需要先在 Blender 里安装 `src/print3d/blender_addon.py` 并启用 Print3D Bridge 插件（默认监听 `127.0.0.1:9876`）。插件启动时生成一次性 token，默认写在 `~/.print3d/bridge-token`（可用 `PRINT3D_BLENDER_TOKEN_FILE` 指定），每次执行都校验；服务端只接受 127.0.0.1 连接，客户端也会核对 bridge 身份，9876 上如果是别的 bridge 会返回 `available=false, reason="foreign_bridge"` 并提示改用无头构建。脚本同样先过静态安全检查；没有 GUI 时 `attach` 返回 `available=false`，headless 的 `build` 完全不受影响。
-- 旧名 `blender_run` 默认不再注册；需要迁移 0.4 之前的脚本时设 `PRINT3D_LEGACY_TOOLS=1`（0.6 移除）。
+- 旧名 `blender_run` 在 0.5.0 已移除：不再注册、不可调用；改用 `blender_scene(action="build", ...)`。
 - 渲染默认为 `render="views"`：四视图 400×300、16 spp、Cycles，一次约 5 秒；`"hero"` 是 1200×900、64 spp 的单角度特写；`"turntable"` 出 8 帧环绕图和 GIF；`"none"` 关闭渲染。渲染失败不会让构建失败，只会记在 `warnings` / `render.error`。
 - `save_blend=False` 可跳过 `scene.blend`；`mesh_fit` 等内部调用已经关闭渲染，不会多花时间。
 - 导出前自动修复几何：合并重复顶点、重算法线、尝试补洞；修复前后边界/非流形边数写进 `facts.repair`。补不干净时仍会被水密门禁拦下，不会假装成功。
@@ -1258,7 +1258,7 @@ print3d serve --stdio --tier core
 - `standard`（26 个）：在 core 上加资产、预览、工程图、diff、likeness、配方、切片检查、打印机配置、`blender_scene`、`model_assembly`。
 - `all`（28 个）：完整工具面（默认），额外包含 `generate` 与 `mesh_fit`。
 
-工具面按动词分组：`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 用 `action=` 分派，参数 schema 更小。旧名（如 `printer_save`、`slice_run`、`blender_run`）默认不注册、`list_tools` 也不列出；只有 `PRINT3D_LEGACY_TOOLS=1` 时才可按名调用，用于迁移旧脚本（0.6 移除）。
+工具面按动词分组：`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 用 `action=` 分派，参数 schema 更小。旧名（如 `printer_save`、`slice_run`、`blender_run`）在 0.5.0 已移除：不注册、不列出、调用即 unknown tool；请使用分组工具。
 
 优先级：`--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`。被过滤的工具不会出现在 `list_tools`，调用会得到 unknown tool；需要完整能力时不要设 core。
 
