@@ -19,6 +19,7 @@ class JobRunner:
         self.store = store
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="print3d-job")
         self._lock = threading.Lock()
+        self._leases: dict[str, int] = {}
 
     def submit(
         self,
@@ -28,11 +29,32 @@ class JobRunner:
         params: dict[str, Any] | None = None,
         provider: str | None = None,
     ) -> Job:
-        job = self.store.create(kind, params=params, provider=provider)
-        self._pool.submit(self._execute, job.id, fn)
+        job, lease = self.store.create_leased(kind, params=params, provider=provider)
+        with self._lock:
+            self._leases[job.id] = lease
+        try:
+            future = self._pool.submit(self._execute, job.id, fn)
+            future.add_done_callback(
+                lambda done: self._release_lease(job.id) if done.cancelled() else None
+            )
+        except BaseException:
+            self._release_lease(job.id)
+            raise
         return job
 
+    def _release_lease(self, job_id: str) -> None:
+        with self._lock:
+            lease = self._leases.pop(job_id, None)
+        if lease is not None:
+            self.store.release_execution(lease)
+
     def _execute(self, job_id: str, fn: Callable[[str], dict[str, Any]]) -> None:
+        try:
+            self._run_with_lease(job_id, fn)
+        finally:
+            self._release_lease(job_id)
+
+    def _run_with_lease(self, job_id: str, fn: Callable[[str], dict[str, Any]]) -> None:
         try:
             self.store.transition(job_id, "running")
         except Exception as exc:

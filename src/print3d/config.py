@@ -257,6 +257,29 @@ def _env_int(name: str, default: int) -> int:
         ) from None
 
 
+def _unknown_config_fields(model: BaseModel, prefix: str = "") -> list[str]:
+    """List unknown keys in known model sections without probing provider dicts."""
+
+    unknown = [f"{prefix}{name}" for name in (model.model_extra or {})]
+    for name in type(model).model_fields:
+        value = getattr(model, name)
+        if isinstance(value, BaseModel):
+            unknown.extend(_unknown_config_fields(value, f"{prefix}{name}."))
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, BaseModel):
+                    unknown.extend(
+                        _unknown_config_fields(item, f"{prefix}{name}.{key}.")
+                    )
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, BaseModel):
+                    unknown.extend(
+                        _unknown_config_fields(item, f"{prefix}{name}[{index}].")
+                    )
+    return unknown
+
+
 def load_config(
     *,
     path: str | os.PathLike[str] | None = None,
@@ -292,6 +315,14 @@ def load_config(
         exists = False
         warnings.append(
             f"No config at {config_path}; using defaults (run `print3d init` to write one)."
+        )
+
+    unknown_fields = _unknown_config_fields(cfg)
+    if unknown_fields:
+        warnings.append(
+            "Unknown config key(s) not recognized by typed settings (values are retained): "
+            + ", ".join(sorted(unknown_fields))
+            + "; check spelling or extension-specific fields."
         )
 
     # Environment overrides (flags are applied by the CLI on top).
@@ -341,14 +372,54 @@ def _fresh_payload(target: Path, fallback: dict[str, Any]) -> dict[str, Any]:
         return dict(fallback)
 
 
-def save_printer(loaded: LoadedConfig, printer: PrinterSettings) -> Path:
-    """Upsert one printer into ``config.json`` and refresh ``loaded``."""
+def save_printer(
+    loaded: LoadedConfig,
+    printer: PrinterSettings | None = None,
+    *,
+    patch: dict[str, Any] | None = None,
+) -> Path:
+    """Upsert one printer into ``config.json`` and refresh ``loaded``.
+
+    Pass ``printer`` for a full replacement, or ``patch`` to merge only the
+    provided fields into the printer that is on disk *inside the lock*. Merging
+    from a caller snapshot silently reverted concurrent edits.
+    """
+
+    if (printer is None) == (patch is None):
+        raise ValueError("pass exactly one of printer or patch")
     target = _config_target(loaded)
     fallback = loaded.config.model_dump(mode="json")
     with exclusive(target):
         data = _fresh_payload(target, fallback)
-        printers = [p for p in data.get("printers", []) if p.get("id") != printer.id]
-        printers.append(printer.model_dump(mode="json", exclude_none=True))
+        printers = data.get("printers", [])
+        if printer is not None:
+            entry = printer.model_dump(mode="json", exclude_none=True)
+        else:
+            assert patch is not None
+            printer_id = str(patch.get("id") or "").strip()
+            if not printer_id:
+                raise ConfigError("A printer patch needs an id")
+            fresh = next((p for p in printers if p.get("id") == printer_id), {})
+            merged = dict(fresh)
+            for key, value in patch.items():
+                if value is None or value == "":
+                    continue
+                merged[key] = value
+            merged.setdefault("id", printer_id)
+            merged.setdefault("adapter", "moonraker")
+            try:
+                entry = PrinterSettings.model_validate(merged).model_dump(
+                    mode="json", exclude_none=True
+                )
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                raise ConfigError(
+                    f"Invalid printer {printer_id!r}: {first.get('msg')}",
+                    hint="Check the adapter fields (base_url, serial, http, slots).",
+                    details={"printer_id": printer_id, "errors": exc.errors()[:3]},
+                ) from exc
+        printers = [p for p in printers if p.get("id") != entry["id"]]
+        printers.append(entry)
         data["printers"] = printers
         config = Config.model_validate(data)
         _write_config_payload(target, data)

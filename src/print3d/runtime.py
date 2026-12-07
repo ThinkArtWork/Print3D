@@ -39,10 +39,15 @@ class Runtime:
         workspace: Workspace | None = None,
         config_path: str | os.PathLike[str] | None = None,
         registry: Registry | None = None,
+        recover_jobs: bool = False,
     ) -> Runtime:
         ws = workspace or Workspace()
         loaded, secrets = load_all(path=config_path, workspace=ws.root)
         store = JobStore(ws)
+        if recover_jobs:
+            # Only a server owns the runner that should close leftovers from a
+            # previous process; read-only CLI commands must not write job state.
+            store.interrupt_stale()
         return cls(
             workspace=ws,
             loaded=loaded,

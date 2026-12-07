@@ -37,7 +37,7 @@ def build_server(
 ) -> FastMCP:
     """Create the FastMCP application with the requested tool tier registered."""
 
-    rt = runtime or Runtime.create()
+    rt = runtime or Runtime.create(recover_jobs=True)
     host = rt.loaded.config.server.host
     port = rt.loaded.config.server.port
     resolved_tier = normalise_tier(tier or rt.loaded.config.server.tool_tier)

@@ -19,8 +19,8 @@ from ..runtime import Runtime, tool_error
 from .common import (
     _image_result,
     _image_settings,
+    confirm_or_raise,
 )
-from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:

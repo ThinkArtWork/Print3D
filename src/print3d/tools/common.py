@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import functools
+import inspect
 import json
+import logging
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ from ..config import (
 )
 from ..errors import (
     AdapterUnavailable,
+    ConfirmationMismatch,
     InvalidArgument,
     NotFound,
     Print3DError,
@@ -38,6 +41,17 @@ from ..viewer import (
 )
 
 GCODE_CAPABLE_ADAPTERS = {"moonraker", "octoprint"}
+
+
+def confirm_or_raise(confirm: str, expected: str, *, hint: str | None = None) -> None:
+    """Require the caller to echo the exact expected confirmation string."""
+    if confirm == expected:
+        return
+    raise ConfirmationMismatch(
+        f"confirm must be exactly {expected!r}",
+        hint=hint or f"Call again with confirm={expected!r}.",
+        details={"expected": expected, "received": confirm},
+    )
 
 
 def _image_result(
@@ -366,15 +380,40 @@ def _slice_options_from(raw: dict[str, Any] | None) -> SliceOptions | None:
     return _slice_options(**{key: raw[key] for key in raw})
 
 
-def tool_errors(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """Return one failure envelope instead of raising Print3DError to the host."""
+LOGGER = logging.getLogger(__name__)
+
+ToolResult = dict[str, Any]
+
+
+def _failure(exc: BaseException) -> ToolResult:
+    if isinstance(exc, Print3DError):
+        return tool_error(exc)
+    LOGGER.exception("Unhandled tool failure", exc_info=exc)
+    return tool_error(Print3DError("Tool execution failed", code="internal_error"))
+
+
+def tool_errors(
+    fn: Callable[..., ToolResult] | Callable[..., Awaitable[ToolResult]],
+) -> Callable[..., ToolResult | Awaitable[ToolResult]]:
+    """Convert expected failures and unexpected exceptions to one MCP envelope."""
+
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> ToolResult:
+            try:
+                return await fn(*args, **kwargs)
+            except Exception as exc:  # boundary: never leak a protocol-level error
+                return _failure(exc)
+
+        return async_wrapper
 
     @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    def wrapper(*args: Any, **kwargs: Any) -> ToolResult:
         try:
             return fn(*args, **kwargs)
-        except Print3DError as exc:
-            return tool_error(exc)
+        except Exception as exc:  # boundary: never leak a protocol-level error
+            return _failure(exc)
 
     return wrapper
 
@@ -419,21 +458,6 @@ def _require_printable(stl: str | Path, *, allow_open: bool, action: str) -> Non
         ),
         details={"print_gate": gate},
     )
-
-
-def _require_usable_revision(manifest: dict[str, Any], revision: str) -> None:
-    """Refuse a revision that failed, even when the caller names it explicitly."""
-
-    for item in manifest.get("revisions") or []:
-        if item.get("revision") != revision:
-            continue
-        if item.get("status") != "failed":
-            return
-        raise InvalidArgument(
-            f"Revision {revision} failed; there is no model to read",
-            hint="Use model_show to pick an earlier built revision, or rebuild it.",
-            details={"status": "failed", "error": item.get("error")},
-        )
 
 
 def _asset_viewer(

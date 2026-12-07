@@ -29,7 +29,7 @@ from ..evaluation import (
 from ..features import measure_features
 from ..images import sniff_image_mime
 from ..jobs import sha256_file
-from ..preview import DEFAULT_VIEWS, render_views
+from ..preview import render_views
 from ..render import render_spec
 from ..runtime import Runtime, tool_error
 from ..script_policy import check_script, summarise
@@ -42,9 +42,8 @@ from .common import (
     _image_result,
     _print_gate,
     _reference_meta,
-    _require_usable_revision,
+    confirm_or_raise,
 )
-from .confirm import confirm_or_raise
 
 RENDER_META = "render-meta.json"
 
@@ -248,12 +247,14 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     f"Asset {asset_id} was produced by {manifest.get('kind')} and has no build123d script",
                     hint="Use model_preview or asset_export for this asset, then blender_run/generate_local to add a revision.",
                 )
-            target = revision or assets.latest_revision(manifest)
+            target = revision or assets.latest_written(manifest)
             if not target:
                 raise InvalidArgument(
                     f"Asset {asset_id} has no revisions",
                     hint="Call model_write first.",
                 )
+            if revision:
+                assets.revision_record(manifest, revision)
             script_path, script = assets.read_script(asset_id, target)
             checks = summarise(check_script(script))
             if not checks["ok"]:
@@ -550,7 +551,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     f"Asset {asset_id} has no revisions",
                     hint="Call model_write first.",
                 )
-            _require_usable_revision(manifest, target)
+            assets.require_readable(manifest, target)
             directory = assets.revision_dir(asset_id, target)
             stl = directory / "model.stl"
             if not stl.is_file():
@@ -566,15 +567,15 @@ def register(server: FastMCP, rt: Runtime) -> None:
             if not 240 <= int(height) <= 1200:
                 raise InvalidArgument("height must be between 240 and 1200 pixels")
 
-            wanted = (
-                tuple(item.strip().lower() for item in (views or "").split(",") if item.strip())
-                or DEFAULT_VIEWS
-            )
+            spec = render_spec("views", views, width=int(width), height=int(height))
+            wanted = spec.views
             digest = sha256_file(stl)[:8]
 
             def raster_preview() -> tuple[bytes, Path, bool]:
+                view_key = "-".join(wanted)
                 cache = rt.workspace.safe_path(
-                    f"cache/previews/{asset_id}_{target}_{digest}_{int(width)}x{int(height)}.png",
+                    "cache/previews/"
+                    f"{asset_id}_{target}_{digest}_{int(width)}x{int(height)}_{view_key}.png",
                     create_parents=True,
                 )
                 cached = cache.is_file()
@@ -622,7 +623,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
             image_path: Path
             pngs: list[Path] = []
             if mode == "render":
-                spec = render_spec("views")
                 key = _render_cache_key(digest, spec)
                 workdir = rt.workspace.safe_path(
                     f"cache/previews/{asset_id}_{target}_{digest}_render_{key}",

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import InvalidArgument, JobNotFound, JobStateError
+from .filelock import acquire, release
 from .workspace import Workspace, atomic_write_text
 
 JOB_ID_RE = re.compile(r"^j_[A-Za-z0-9_]{4,64}$")
@@ -201,6 +202,14 @@ class JobStore:
     def job_path(self, job_id: str) -> Path:
         return self.job_dir(job_id) / JOB_FILE
 
+    def acquire_execution(self, job_id: str) -> int | None:
+        """Claim the execution lease; ``None`` means another process owns it."""
+
+        return acquire(self.job_dir(job_id) / "execution", blocking=False)
+
+    def release_execution(self, descriptor: int) -> None:
+        release(descriptor)
+
     def save(self, job: Job) -> Job:
         job.updated_at = utcnow()
         directory = self.job_dir(job.id)
@@ -242,7 +251,7 @@ class JobStore:
                     continue
 
     # -- lifecycle -------------------------------------------------------
-    def create(
+    def _allocate(
         self,
         kind: str,
         *,
@@ -258,7 +267,42 @@ class JobStore:
         if state == "running":
             job.started_at = utcnow()
         self.job_dir(job.id).mkdir(parents=True, exist_ok=True)
+        return job
+
+    def create(
+        self,
+        kind: str,
+        *,
+        params: dict[str, Any] | None = None,
+        provider: str | None = None,
+        state: str = "queued",
+    ) -> Job:
+        job = self._allocate(kind, params=params, provider=provider, state=state)
         return self.save(job)
+
+    def create_leased(
+        self,
+        kind: str,
+        *,
+        params: dict[str, Any] | None = None,
+        provider: str | None = None,
+    ) -> tuple[Job, int]:
+        """Create a queued job and its execution lease as one step.
+
+        ``interrupt_stale`` only sees jobs whose ``job.json`` exists; taking the
+        lease before the file makes a queued job impossible to mistake for a
+        leftover one.
+        """
+
+        job = self._allocate(kind, params=params, provider=provider)
+        lease = self.acquire_execution(job.id)
+        if lease is None:  # pragma: no cover - a fresh job id cannot be locked
+            raise JobStateError(f"Job {job.id} is already owned by another executor")
+        try:
+            return self.save(job), lease
+        except BaseException:
+            release(lease)
+            raise
 
     def transition(
         self,
@@ -366,3 +410,44 @@ class JobStore:
         for job in self.iter_jobs():
             counts[job.state] = counts.get(job.state, 0) + 1
         return counts
+
+    def interrupt_stale(self) -> list[str]:
+        """Close non-terminal jobs left by a previous server process.
+
+        The work is not replayed: an upload/start may have reached the printer
+        before the process exited, especially for ``print.send``.
+        """
+
+        interrupted: list[str] = []
+        for job in self.iter_jobs():
+            if job.state not in {"queued", "running"}:
+                continue
+            descriptor = self.acquire_execution(job.id)
+            if descriptor is None:
+                # A live runner in another process still owns this job.
+                continue
+            try:
+                current = self.load(job.id)
+                if current.state not in {"queued", "running"}:
+                    continue
+                message = "server restarted before the job finished; verify external side effects"
+                if current.kind == "print.send":
+                    message += "; check the printer before sending again"
+                self.fail(
+                    current.id,
+                    {
+                        "code": "job_interrupted",
+                        "message": "Job was interrupted by a server restart",
+                        "hint": (
+                            "Check the printer before retrying; do not assume the upload "
+                            "or print did not start."
+                            if current.kind == "print.send"
+                            else "Retry the operation if its output is incomplete."
+                        ),
+                    },
+                    message=message,
+                )
+                interrupted.append(current.id)
+            finally:
+                self.release_execution(descriptor)
+        return interrupted

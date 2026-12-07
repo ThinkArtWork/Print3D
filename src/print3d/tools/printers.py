@@ -47,8 +47,8 @@ from .common import (
     _printer_capabilities,
     _printer_entry,
     _require_printable,
+    confirm_or_raise,
 )
-from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -231,7 +231,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     def printer_save(
         printer_id: str,
         confirm: str,
-        adapter: str = "moonraker",
+        adapter: str | None = None,
         base_url: str = "",
         model: str = "",
         toolheads: int = 0,
@@ -254,31 +254,33 @@ def register(server: FastMCP, rt: Runtime) -> None:
             validate_printer_id(printer_id)
             expected = f"SAVE PRINTER {printer_id}"
             confirm_or_raise(confirm, expected)
-            chosen = (adapter or "").lower()
-            known_adapters = rt.registry.names("printer")
-            if chosen not in known_adapters:
-                raise InvalidArgument(
-                    f"Unknown printer adapter: {adapter}",
-                    hint=f"Supported adapters: {', '.join(known_adapters)}",
-                )
-            if not base_url.strip():
-                raise InvalidArgument(
-                    "base_url is required",
-                    hint=("Moonraker: http://printer.local:7125 ; OctoPrint: http://printer.local"),
-                )
             style = (mode or "merge").strip().lower()
             if style not in {"merge", "replace"}:
                 raise InvalidArgument(
                     f"Unknown mode {mode!r}",
                     hint="mode='merge' keeps omitted fields; mode='replace' writes the call as-is.",
                 )
-            if style == "merge":
-                existing = next(
+            existing = (
+                next(
                     (item for item in rt.loaded.config.printers if item.id == printer_id),
                     None,
                 )
-            else:
-                existing = None
+                if style == "merge"
+                else None
+            )
+            chosen = (adapter or (existing.adapter if existing else "moonraker")).lower()
+            known_adapters = rt.registry.names("printer")
+            if chosen not in known_adapters:
+                raise InvalidArgument(
+                    f"Unknown printer adapter: {adapter}",
+                    hint=f"Supported adapters: {', '.join(known_adapters)}",
+                )
+            address = base_url.strip() or (existing.base_url if existing else "") or ""
+            if not address:
+                raise InvalidArgument(
+                    "base_url is required",
+                    hint=("Moonraker: http://printer.local:7125 ; OctoPrint: http://printer.local"),
+                )
 
             def keep(value: str, previous: str | None) -> str | None:
                 return value.strip() or previous
@@ -294,6 +296,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "bambu_lan printers need a serial",
                     hint="Find the serial under Settings > Device on the printer (or in Bambu Studio).",
                 )
+            supplied = {
+                "http": http is not None,
+                "slots": slots is not None,
+                "build_plates": build_plates is not None,
+                "plate_keys": plate_keys is not None,
+                "flow_calibration": flow_calibration is not None,
+            }
             merged_http = http if http is not None else dict(existing.http or {}) if existing else {}
             if chosen == "http":
                 validate_http_config(merged_http)
@@ -303,41 +312,79 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 else list(existing.slots or []) if existing else []
             )
             plate = normalise_build_plate(build_plate) or (existing.build_plate if existing else "")
-            if not build_plates and existing is not None:
+            if build_plates is None and existing is not None:
                 build_plates = list(existing.build_plates or [])
-            if not plate_keys and existing is not None:
+            if plate_keys is None and existing is not None:
                 plate_keys = list(existing.plate_keys or [])
             if flow_calibration is None and existing is not None:
                 flow_calibration = dict(existing.flow_calibration or {})
             supported_plates = [normalise_build_plate(str(item)) for item in (build_plates or [])]
             plate_key_list = [str(item).strip() for item in (plate_keys or []) if str(item).strip()]
             calibration = normalise_flow_calibration(flow_calibration)
-            entry = PrinterSettings(
-                id=printer_id,
-                adapter=chosen,
-                base_url=base_url.strip(),
-                model=keep(model, existing.model if existing else None),
-                toolheads=heads,
-                serial=keep(serial, existing.serial if existing else None),
-                enabled=bool(enabled) if enabled is not None else bool(existing.enabled if existing else True),
-                api_key_env=keep(api_key_env, existing.api_key_env if existing else None),
-                access_code_env=keep(access_code_env, existing.access_code_env if existing else None),
-                username=keep(username, existing.username if existing else None),
-                password_env=keep(password_env, existing.password_env if existing else None),
-                storage=storage.strip() or (existing.storage if existing else "local"),
-                http=merged_http,
-                slots=slot_table,
-                build_plate=plate,
-                build_plates=supported_plates,
-                plate_keys=plate_key_list,
-                flow_calibration=calibration,
-            )
-            path = save_printer(rt.loaded, entry)
+            values: dict[str, Any] = {
+                "id": printer_id,
+                "adapter": chosen,
+                "base_url": address,
+                "model": keep(model, existing.model if existing else None),
+                "toolheads": heads,
+                "serial": keep(serial, existing.serial if existing else None),
+                "enabled": bool(enabled) if enabled is not None else bool(existing.enabled if existing else True),
+                "api_key_env": keep(api_key_env, existing.api_key_env if existing else None),
+                "access_code_env": keep(access_code_env, existing.access_code_env if existing else None),
+                "username": keep(username, existing.username if existing else None),
+                "password_env": keep(password_env, existing.password_env if existing else None),
+                "storage": storage.strip() or (existing.storage if existing else "local"),
+                "http": merged_http,
+                "slots": slot_table,
+                "build_plate": plate,
+                "build_plates": supported_plates,
+                "plate_keys": plate_key_list,
+                "flow_calibration": calibration,
+                "timeout_s": existing.timeout_s if existing else 30.0,
+            }
+            if style == "merge":
+                patch: dict[str, Any] = {"id": printer_id}
+                if adapter:
+                    patch["adapter"] = chosen
+                if base_url.strip():
+                    patch["base_url"] = address
+                for key, value in (
+                    ("model", model),
+                    ("serial", serial),
+                    ("api_key_env", api_key_env),
+                    ("access_code_env", access_code_env),
+                    ("username", username),
+                    ("password_env", password_env),
+                    ("storage", storage),
+                ):
+                    if value.strip():
+                        patch[key] = value.strip()
+                if build_plate.strip():
+                    patch["build_plate"] = plate
+                if toolheads:
+                    patch["toolheads"] = heads
+                if enabled is not None:
+                    patch["enabled"] = bool(enabled)
+                for key, present in supplied.items():
+                    if present:
+                        patch[key] = values[key]
+                path = save_printer(rt.loaded, patch=patch)
+                saved = next(
+                    (item for item in rt.loaded.config.printers if item.id == printer_id),
+                    existing,
+                )
+                printer_payload = (
+                    saved.model_dump(mode="json", exclude_none=True) if saved else {}
+                )
+            else:
+                entry = PrinterSettings(**values)
+                path = save_printer(rt.loaded, entry)
+                printer_payload = entry.model_dump(mode="json", exclude_none=True)
             return {
                 "ok": True,
                 "writes_performed": True,
                 "mode": style,
-                "printer": entry.model_dump(mode="json", exclude_none=True),
+                "printer": printer_payload,
                 "config_path": str(path),
                 "hint": f"Call printer_status({printer_id!r}) to test the connection.",
             }

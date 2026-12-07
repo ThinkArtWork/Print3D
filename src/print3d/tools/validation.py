@@ -25,7 +25,7 @@ from ..likeness import compare
 from ..preview import DEFAULT_VIEWS
 from ..runtime import Runtime, tool_error
 from ..workspace import atomic_write_bytes
-from .common import _image_result, _require_usable_revision
+from .common import _image_result
 
 
 def _load_stored_spec(assets: AssetStore, asset_id: str, revision: str) -> dict[str, Any] | None:
@@ -67,7 +67,7 @@ def _manifest_revision(assets: AssetStore, asset_id: str, revision: str) -> tupl
     target = revision or assets.latest_revision(manifest)
     if not target:
         raise InvalidArgument(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
-    _require_usable_revision(manifest, target)
+    assets.require_readable(manifest, target)
     directory = assets.revision_dir(asset_id, target)
     return manifest, target, directory
 

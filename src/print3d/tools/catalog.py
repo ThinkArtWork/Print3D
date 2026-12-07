@@ -19,7 +19,7 @@ from ..runtime import Runtime, job_payload, tool_error
 from ..viewer import (
     viewer_alias_path,
 )
-from .confirm import confirm_or_raise
+from .common import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -49,6 +49,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             target = revision or assets.latest_revision(manifest)
             if not target:
                 raise InvalidArgument(f"Asset {asset_id} has no revisions")
+            assets.require_readable(manifest, target)
             record = next(
                 (item for item in manifest.get("revisions", []) if item.get("revision") == target),
                 {},

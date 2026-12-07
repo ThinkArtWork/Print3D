@@ -9,6 +9,7 @@
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
+> - 0.5.1（本地构建，待 Windows 回归）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
 > - 0.5.0（已发布）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名（19 个）已从 MCP 面移除、不可调用、G-code 解析拆到 `print3d/gcode.py`。
 > - 0.4.3（已通过 Windows 回归）修复失败构建遮蔽上一版、未知打印机状态可发送、跨源重定向泄露密钥、负数切片参数被静默忽略、`printer_save` 更新丢字段，并把 OCC `is_valid` 纳入证据判决；详见 README「0.4.3 修复」。
 > - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。

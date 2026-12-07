@@ -124,13 +124,50 @@ class AssetStore:
         revisions = manifest.get("revisions") or []
         return revisions[-1].get("revision") if revisions else None
 
-    def is_usable(self, manifest: dict[str, Any], revision: str) -> bool:
-        """Whether ``revision`` built successfully and was not rolled back."""
+    def revision_record(self, manifest: dict[str, Any], revision: str) -> dict[str, Any]:
+        """Return one revision row or raise a consistent not-found error."""
 
-        for item in manifest.get("revisions") or []:
-            if item.get("revision") == revision:
-                return item.get("status") not in {"failed", "rolled_back"}
-        return True
+        item = next(
+            (
+                row
+                for row in manifest.get("revisions") or []
+                if row.get("revision") == revision
+            ),
+            None,
+        )
+        if item is None:
+            raise NotFound(
+                f"Revision {revision} not found on {manifest.get('asset_id')}",
+                hint="Call model_show to list revisions.",
+            )
+        return item
+
+    def require_readable(
+        self, manifest: dict[str, Any], revision: str
+    ) -> dict[str, Any]:
+        """Reject failed revisions for read/slice paths, including explicit ones."""
+
+        item = self.revision_record(manifest, revision)
+        if item.get("status") == "failed":
+            raise InvalidArgument(
+                f"Revision {revision} failed; there is no model to read",
+                hint="Use model_show to pick an earlier built revision, or rebuild it.",
+                details={"status": "failed", "error": item.get("error")},
+            )
+        return item
+
+    @staticmethod
+    def _is_usable_record(item: dict[str, Any]) -> bool:
+        return item.get("status") not in {"failed", "rolled_back"}
+
+    def is_usable(self, manifest: dict[str, Any], revision: str) -> bool:
+        """Whether ``revision`` may be selected implicitly for reading/slicing."""
+
+        try:
+            item = self.revision_record(manifest, revision)
+        except NotFound:
+            return False
+        return self._is_usable_record(item)
 
     def latest_usable(self, manifest: dict[str, Any]) -> str | None:
         """Newest revision a read tool can open; failed revisions are skipped.
@@ -143,7 +180,7 @@ class AssetStore:
 
         revisions = manifest.get("revisions") or []
         for item in reversed(revisions):
-            if item.get("status") not in {"failed", "rolled_back"}:
+            if self._is_usable_record(item):
                 return item.get("revision")
         return revisions[-1].get("revision") if revisions else None
 
@@ -228,9 +265,12 @@ class AssetStore:
         except (OSError, json.JSONDecodeError):
             params = {}
         if "artifacts" in payload:
+            incoming = payload["artifacts"]
             payload = {
                 **payload,
-                "artifacts": {**params.get("artifacts", {}), **payload["artifacts"]},
+                "artifacts": (
+                    {} if incoming is None else {**params.get("artifacts", {}), **incoming}
+                ),
             }
         params.update(payload)
         atomic_write_text(
@@ -306,6 +346,11 @@ class AssetStore:
             "status": "failed",
             "error": error,
             "failed_at": _iso(),
+            # A failed build must not keep pointing at the previous attempt's
+            # files: exporters and previews would read a model the script no
+            # longer produces. Files stay on disk for diagnosis.
+            "artifacts": None,
+            "drawing": {},
         }
         if hint:
             payload["hint"] = hint
