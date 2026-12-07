@@ -10,7 +10,7 @@ from ..assets import validate_asset_id
 from ..errors import Print3DError
 from ..report import build_report
 from ..runtime import Runtime, tool_error
-from .confirm import confirm_or_raise
+from .common import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:

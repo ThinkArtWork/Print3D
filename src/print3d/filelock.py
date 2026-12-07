@@ -1,24 +1,26 @@
 """Cross-process advisory locking for small JSON state files.
 
-Only ``config.json`` writers use this today.  The lock lives next to the file
-(``config.json.lock``) so two MCP servers or a CLI invocation cannot interleave
-a read-modify-write and silently drop each other's printers.
+Used for config read-modify-write sections and per-job execution leases.
+The lock file lives next to the state file; the OS releases it on process exit.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+_CONTENDED = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
+_CONTENDED_WINERROR = {32, 33}  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
 
-@contextmanager
-def exclusive(path: str | Path) -> Iterator[None]:
-    """Hold an exclusive advisory lock for ``path``.
 
-    POSIX uses ``flock``; Windows uses ``msvcrt.locking`` on the first byte.
-    The lock file never contains data and is safe to leave behind.
+def acquire(path: str | Path, *, blocking: bool = True) -> int | None:
+    """Acquire an advisory lock and return its descriptor.
+
+    Non-blocking acquisition returns ``None`` when another process owns it.
+    The descriptor must be passed to :func:`release`.
     """
 
     lock_path = Path(str(path) + ".lock")
@@ -31,22 +33,46 @@ def exclusive(path: str | Path) -> Iterator[None]:
             if os.fstat(fd).st_size == 0:
                 os.write(fd, b"\0")
             os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            operation = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+            fcntl.flock(fd, operation)
+    except OSError as exc:
+        os.close(fd)
+        contended = exc.errno in _CONTENDED or getattr(exc, "winerror", None) in _CONTENDED_WINERROR
+        if blocking or not contended:
+            raise
+        return None
+    return fd
+
+
+def release(fd: int) -> None:
+    """Release a descriptor returned by :func:`acquire`."""
+
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def exclusive(path: str | Path) -> Iterator[None]:
+    """Hold an exclusive advisory lock for a small JSON state file."""
+
+    fd = acquire(path)
+    if fd is None:  # pragma: no cover - the blocking branch cannot return None
+        raise OSError(f"Could not acquire lock for {path}")
+    try:
         yield
     finally:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        release(fd)

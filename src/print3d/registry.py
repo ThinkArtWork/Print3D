@@ -54,7 +54,7 @@ class Registry:
         if name in bucket and not replace:
             raise InvalidArgument(
                 f"Adapter already registered: {kind}/{name}",
-                hint="Pass replace=True to override (built-in adapters do this for user config).",
+                hint="Pass replace=True to replace an existing programmatic registration.",
             )
         bucket[name] = factory
 
@@ -69,7 +69,7 @@ class Registry:
             names = ", ".join(sorted(bucket)) or "(none)"
             raise AdapterUnknown(
                 f"Unknown {kind} adapter: {name}",
-                hint=f"Available: {names}. Register custom adapters in config.json.",
+                hint=f"Available: {names}. Install or register a Python adapter before use.",
                 details={"kind": kind, "name": name, "available": sorted(bucket)},
             ) from None
 

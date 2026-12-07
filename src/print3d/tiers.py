@@ -13,9 +13,8 @@ behaviour (``all``) and let a host or a user narrow it:
 
 Families that used to be one tool per action now share a single entry point
 (``printer``, ``slice``, ``asset``, ``recipe``, ``image``, ``generate``,
-``blender_scene``).  The old names stay registered in the ``all`` tier so
-existing callers keep working, but they are hidden from ``tools/list`` to
-keep the prompt surface small.
+``blender_scene``).  The retired flat names are not registered; ``LEGACY``
+remains an explicit deny-list so they cannot be reintroduced accidentally.
 """
 
 from __future__ import annotations
@@ -65,8 +64,8 @@ ALL: frozenset[str] = STANDARD | {
     "mesh_fit",
 }
 
-# Registered (all tier) and callable by name, but never listed.  Delete an
-# entry together with the deprecated tool it names.
+# Retired flat tool names. Registration code skips these, and tests assert
+# that they stay unavailable.
 LEGACY: frozenset[str] = frozenset(
     {
         "asset_export",

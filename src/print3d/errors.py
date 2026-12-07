@@ -57,7 +57,7 @@ class Print3DError(Exception):
         self.hint = hint if hint is not None else self.default_hint
         self.details = dict(details or {})
         if code is not None:
-            self.code = code
+            self.code = ErrorCode(code)
 
     def to_dict(self) -> dict[str, Any]:
         return {

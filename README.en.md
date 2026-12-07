@@ -49,6 +49,14 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
+## Fixes in 0.5.1 (local build, awaiting Windows regression)
+
+- Printer merges in `config.json` now happen **inside the lock**, field by field: a concurrent update can no longer roll back a field another writer just changed.
+- On Windows, `msvcrt` lock-contention errors (`ERROR_LOCK_VIOLATION`) are treated as "already held" instead of crashing CLI/server startup.
+- A failed rebuild clears that revision's artifact mapping (files stay for diagnosis); `asset_export` no longer hands back the previous attempt's STL.
+- A new job takes its execution lease before `job.json` exists, so startup recovery cannot mistake a freshly submitted job for a leftover.
+- Startup recovery runs only when the server starts; read-only CLI commands no longer rewrite stale job state.
+
 ## What's new in 0.5.0
 
 - `config.json` writes take a cross-process lock (POSIX `flock`, Windows `msvcrt.locking`): two processes saving printers no longer overwrite each other.

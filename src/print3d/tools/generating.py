@@ -38,8 +38,8 @@ from ..workspace import atomic_write_bytes
 from .common import (
     _asset_viewer,
     _image_input,
+    confirm_or_raise,
 )
-from .confirm import confirm_or_raise
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
