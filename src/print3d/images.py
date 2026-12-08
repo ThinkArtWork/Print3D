@@ -42,6 +42,16 @@ MIME_SUFFIX = {
 SUFFIX_MIME = {suffix: mime for mime, suffix in MIME_SUFFIX.items()}
 
 
+def sniff_image_file(path: str | Path) -> str | None:
+    """Image MIME type from the first bytes only; ``None`` for non-images."""
+
+    try:
+        with open(path, "rb") as handle:
+            return sniff_image_mime(handle.read(32))
+    except OSError:
+        return None
+
+
 def sniff_image_mime(data: bytes) -> str | None:
     """Return the image MIME type from magic bytes, or ``None``."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -364,6 +374,7 @@ __all__ = [
     "SUFFIX_MIME",
     "generator_from_config",
     "new_reference_id",
+    "sniff_image_file",
     "sniff_image_mime",
     "validate_reference_id",
 ]

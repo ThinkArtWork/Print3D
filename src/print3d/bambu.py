@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import AdapterUnavailable, InvalidArgument
-from .printers import PrinterState
+from .printer_state import PrinterState
 
 BAMBU_MQTT_PORT = 8883
 BAMBU_FTP_PORT = 990

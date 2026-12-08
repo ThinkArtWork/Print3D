@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from ..slicers import (
     normalise_slicer,
     parse_machine_bed,
     probe_slicer,
+    requests_process_material,
     resolve_profiles,
     validate_slice_id,
 )
@@ -34,6 +36,7 @@ from .common import (
     _require_printable,
     _slice_options_from,
     confirm_or_raise,
+    resolve_revision,
 )
 
 
@@ -48,6 +51,7 @@ class SliceRequest:
     stl: Path
     options: SliceOptions | None
     slot: dict[str, Any] | None
+    requested_options: dict[str, Any] | None = None
 
     @property
     def options_summary(self) -> dict[str, Any] | None:
@@ -72,18 +76,15 @@ def prepare_slice(
     options: dict[str, Any] | None = None,
     allow_open: bool = False,
     action: str,
+    requested_options: dict[str, Any] | None = None,
 ) -> SliceRequest:
     """Resolve target, model, print gate, options and printer slot."""
 
     validate_asset_id(asset_id)
     target = rt.loaded.config.target(target_name)
     assets = AssetStore(rt.workspace)
-    manifest = assets.load(asset_id)
-    rev = revision or assets.latest_revision(manifest) or ""
-    if not rev:
-        raise NotFound(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
-    assets.require_readable(manifest, rev)
-    stl = assets.revision_dir(asset_id, rev) / "model.stl"
+    _, rev, directory = resolve_revision(assets, asset_id, revision, not_found=True)
+    stl = directory / "model.stl"
     if not stl.is_file():
         raise NotFound(
             f"Revision {rev} has no built model yet",
@@ -107,6 +108,11 @@ def prepare_slice(
         stl=stl,
         options=chosen,
         slot=slot_info,
+        requested_options=(
+            dict(requested_options)
+            if requested_options is not None
+            else (dict(options) if options is not None else None)
+        ),
     )
 
 
@@ -203,7 +209,14 @@ def slice_plan(
     bed = parse_machine_bed(machine)
     checks = stats_for_stl(request.stl)
     warnings: list[str] = []
-    if configured.overrides or chosen is not None:
+    if adapter_name == "prusaslicer" and (
+        configured.overrides or requests_process_material(chosen)
+    ):
+        warnings.append(
+            "PrusaSlicer applies .ini profiles only: process/material option overrides "
+            "were not written to the JSON preset. Put the values in a copied .ini profile."
+        )
+    elif configured.overrides or chosen is not None:
         warnings.append(
             "overrides are applied to a private copy of the vendor presets at slice time"
         )
@@ -252,7 +265,8 @@ def slice_plan(
         "printer_model": configured.printer_model,
         "slicer": info.to_dict() if info is not None else None,
         "profiles": prepared.to_dict(),
-        "options": options_summary,
+        "options": request.requested_options,
+        "effective_options": options_summary,
         "slot": request.slot,
         "flow_calibration": {
             "trim_unused_tools": bool(calibration.get("trim_unused_tools")),
@@ -315,7 +329,8 @@ def slice_run(
             slots=printer_cfg.slots if printer_cfg else None,
             toolhead_count=printer_cfg.toolheads if printer_cfg else None,
         )
-        record = SliceStore(rt.workspace).save_result(
+        store = SliceStore(rt.workspace)
+        record = store.save_result(
             slice_id=slice_id,
             asset_id=asset_id,
             revision=request.revision,
@@ -323,7 +338,8 @@ def slice_run(
             target=configured,
             result=result,
             slicer=info,
-            options=options_summary,
+            options=request.requested_options,
+            effective_options=options_summary,
         )
         if not result.ok:
             raise AdapterUnavailable(
@@ -355,7 +371,8 @@ def slice_run(
             "target": target_name,
             "printer": printer or None,
             "slot": request.slot,
-            "options": options_summary,
+            "options": request.requested_options,
+            "effective_options": options_summary,
         },
         provider=target_name,
     )
@@ -366,7 +383,8 @@ def slice_run(
         "slice_id": slice_id,
         "target": target_name,
         "printer_model": configured.printer_model,
-        "options": options_summary,
+        "options": request.requested_options,
+        "effective_options": options_summary,
         "slot": request.slot,
         "timeout_s": budget,
         "hint": (
@@ -396,6 +414,33 @@ def slice_inspect(rt: Runtime, slice_id: str) -> dict[str, Any]:
     }
 
 
+def _control_int(value: Any, name: str, default: int) -> int:
+    if value == "":
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise InvalidArgument(f"invalid slice options: {name} must be an integer")
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidArgument(f"invalid slice options: {name} must be an integer") from None
+
+
+def _control_timeout(value: Any) -> float:
+    if value == "":
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise InvalidArgument("invalid slice options: timeout_s must be a number")
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidArgument("invalid slice options: timeout_s must be a number") from None
+    if not math.isfinite(timeout) or timeout < 0:
+        raise InvalidArgument(
+            "invalid slice options: timeout_s must be finite and non-negative"
+        )
+    return timeout
+
+
 def dispatch(
     rt: Runtime,
     action: str,
@@ -417,39 +462,44 @@ def dispatch(
             hint="Use action=capabilities|inspect|plan|run.",
         )
 
+    if options is not None and not isinstance(options, dict):
+        raise InvalidArgument("invalid slice options: options must be an object")
     pool = dict(options or {})
-    asset = asset_id or str(pool.pop("asset_id", "") or "")
-    target_name = target or str(pool.pop("target", "") or "")
-    rev = revision or str(pool.pop("revision", "") or "")
-    printer_name = str(pool.pop("printer", "") or "")
-    slot_number = int(pool.pop("slot", -1) or -1)
-    allow_open = bool(pool.pop("allow_open", False))
-    timeout = float(pool.pop("timeout_s", 0) or 0)
+    try:
+        asset = asset_id or str(pool.pop("asset_id", "") or "")
+        target_name = target or str(pool.pop("target", "") or "")
+        rev = revision or str(pool.pop("revision", "") or "")
+        printer_name = str(pool.pop("printer", "") or "")
+        slot_number = _control_int(pool.pop("slot", -1), "slot", -1)
+        allow_open = pool.pop("allow_open", False)
+        if not isinstance(allow_open, bool):
+            raise InvalidArgument("invalid slice options: allow_open must be a boolean")
+        timeout = _control_timeout(pool.pop("timeout_s", 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InvalidArgument(f"invalid slice options: {exc}") from None
     if action == "run":
         confirm_or_raise(confirm, f"SLICE {asset} {target_name}")
-    try:
-        request = prepare_slice(
-            rt,
-            asset,
-            target_name,
-            rev,
-            printer=printer_name,
-            slot=slot_number,
-            options=pool or None,
-            allow_open=allow_open,
-            action=f"slice_{action}",
-        )
-        if action == "plan":
-            return slice_plan(rt, request, printer=printer_name)
-        return slice_run(
-            rt,
-            request,
-            confirm=confirm,
-            printer=printer_name,
-            timeout_s=timeout,
-        )
-    except TypeError as exc:
-        raise InvalidArgument(f"invalid slice options: {exc}") from exc
+    request = prepare_slice(
+        rt,
+        asset,
+        target_name,
+        rev,
+        printer=printer_name,
+        slot=slot_number,
+        options=pool or None,
+        allow_open=allow_open,
+        action=f"slice_{action}",
+        requested_options=options,
+    )
+    if action == "plan":
+        return slice_plan(rt, request, printer=printer_name)
+    return slice_run(
+        rt,
+        request,
+        confirm=confirm,
+        printer=printer_name,
+        timeout_s=timeout,
+    )
 
 
 def register(server: FastMCP, rt: Runtime) -> None:

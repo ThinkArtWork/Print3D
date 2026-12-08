@@ -19,10 +19,12 @@ import re
 import secrets
 import shutil
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from .errors import InvalidArgument, NotFound
+from .filelock import exclusive
 from .jobs import sha256_file
 from .workspace import Workspace, atomic_write_text
 
@@ -37,6 +39,17 @@ INPUT_STEP = "input.step"
 STEP_SUFFIXES = frozenset({".step", ".stp"})
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 OUTPUT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,24}$")
+
+
+def _serialised(method):
+    """Serialise manifest read-modify-write across threads and processes."""
+
+    @wraps(method)
+    def locked(self, asset_id: str, *args, **kwargs):
+        with exclusive(self.manifest_path(asset_id).with_suffix(".lock")):
+            return method(self, asset_id, *args, **kwargs)
+
+    return locked
 
 
 def new_asset_id(now: datetime | None = None) -> str:
@@ -189,6 +202,7 @@ class AssetStore:
 
         return self.latest_usable(manifest)
 
+    @_serialised
     def rollback(self, asset_id: str, revision: str) -> dict[str, Any]:
         """Re-open ``revision`` and close every later built revision.
 
@@ -285,6 +299,7 @@ class AssetStore:
         self._write_manifest(asset_id, manifest)
         return item
 
+    @_serialised
     def record_build(
         self,
         asset_id: str,
@@ -331,6 +346,7 @@ class AssetStore:
             },
         )
 
+    @_serialised
     def fail_revision(
         self,
         asset_id: str,
@@ -435,6 +451,7 @@ class AssetStore:
             break
         return meta
 
+    @_serialised
     def record_output(
         self,
         asset_id: str,
@@ -458,16 +475,7 @@ class AssetStore:
                 f"Unknown revision: {revision}",
                 hint="Revisions are listed in the asset manifest.",
             )
-        stored: dict[str, str] = {}
-        for stored_name, source in (files or {}).items():
-            source_path = Path(source)
-            if not source_path.is_file():
-                continue
-            target = directory / Path(stored_name).name
-            if source_path.resolve() != target.resolve():
-                shutil.copyfile(source_path, target)
-            target.chmod(0o644)
-            stored[Path(stored_name).name] = sha256_file(target)
+        stored = self._store_files(directory, files or {})
 
         payload = {**(meta or {}), "files": stored, "created_at": _iso()}
         params_path = directory / PARAMS
@@ -497,6 +505,7 @@ class AssetStore:
         self._write_manifest(asset_id, manifest)
         return record
 
+    @_serialised
     def add_revision(
         self,
         asset_id: str,
@@ -538,15 +547,7 @@ class AssetStore:
         atomic_write_text(script_path, script, mode=0o644)
         digest = sha256_file(script_path)
 
-        stored: dict[str, str] = {}
-        for stored_name, source in (artifacts or {}).items():
-            source_path = Path(source)
-            if not source_path.is_file():
-                continue
-            target = directory / Path(stored_name).name
-            shutil.copyfile(source_path, target)
-            target.chmod(0o644)
-            stored[Path(stored_name).name] = sha256_file(target)
+        stored = self._store_files(directory, artifacts or {})
 
         reference_record: dict[str, Any] | None = None
         if reference is not None:
@@ -556,12 +557,11 @@ class AssetStore:
                     f"Reference image not found: {source_path}",
                     hint="Call image_generate first, then pass the returned image_path.",
                 )
-            target = directory / f"reference{source_path.suffix.lower() or '.png'}"
-            shutil.copyfile(source_path, target)
-            target.chmod(0o644)
+            name = f"reference{source_path.suffix.lower() or '.png'}"
+            stored_reference = self._store_files(directory, {name: source_path})
             reference_record = {
-                "file": target.name,
-                "sha256": sha256_file(target),
+                "file": name,
+                "sha256": stored_reference[name],
                 "meta": reference_meta or {},
             }
 
@@ -588,10 +588,9 @@ class AssetStore:
                     f"Reference mask not found: {source_path}",
                     hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
                 )
-            target = directory / f"mask{source_path.suffix.lower() or '.png'}"
-            shutil.copyfile(source_path, target)
-            target.chmod(0o644)
-            mask_record = {"file": target.name, "sha256": sha256_file(target)}
+            name = f"mask{source_path.suffix.lower() or '.png'}"
+            stored_mask = self._store_files(directory, {name: source_path})
+            mask_record = {"file": name, "sha256": stored_mask[name]}
 
         if agent and agent.get("trace"):
             atomic_write_text(
@@ -675,6 +674,23 @@ class AssetStore:
             if len(items) >= limit:
                 break
         return items
+
+    def _store_files(
+        self, directory: Path, files: dict[str, Path]
+    ) -> dict[str, str]:
+        """Copy files into a revision and return ``{name: sha256}``."""
+
+        stored: dict[str, str] = {}
+        for stored_name, source in files.items():
+            source_path = Path(source)
+            if not source_path.is_file():
+                continue
+            target = directory / Path(stored_name).name
+            if source_path.resolve() != target.resolve():
+                shutil.copyfile(source_path, target)
+            target.chmod(0o644)
+            stored[target.name] = sha256_file(target)
+        return stored
 
     def _write_manifest(self, asset_id: str, manifest: dict[str, Any]) -> None:
         atomic_write_text(

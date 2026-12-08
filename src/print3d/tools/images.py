@@ -12,15 +12,162 @@ from ..errors import (
     AdapterUnavailable,
     InvalidArgument,
     NotFound,
-    Print3DError,
 )
 from ..images import MAX_IMAGE_BYTES, GeneratedImage, ReferenceStore, sniff_image_mime
-from ..runtime import Runtime, tool_error
+from ..runtime import Runtime
 from .common import (
     _image_result,
     _image_settings,
     confirm_or_raise,
 )
+
+
+def import_reference(rt: Runtime, path: str, name: str, confirm: str) -> dict[str, Any]:
+    name = validate_name(name)
+    expected = f"IMPORT {name}"
+    confirm_or_raise(confirm, expected)
+    source = Path(path).expanduser()
+    if not source.is_absolute():
+        source = Path.cwd() / source
+    if not source.is_file():
+        raise NotFound(
+            f"Image not found: {source}",
+            hint="Pass an absolute path, or a path relative to the server's cwd.",
+        )
+    data = source.read_bytes()
+    if not data:
+        raise InvalidArgument("The image file is empty")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise InvalidArgument(
+            f"The image is too large ({len(data)} bytes, limit {MAX_IMAGE_BYTES})",
+            hint="Resize it first.",
+        )
+    mime = sniff_image_mime(data[:32])
+    if mime is None:
+        raise InvalidArgument(
+            "The file is not a PNG, JPEG or WebP image",
+            details={"path": str(source)},
+        )
+
+    image = GeneratedImage(
+        data=data,
+        provider="local",
+        model="upload",
+        size="",
+        prompt=f"imported from {source.name}",
+    )
+    store = ReferenceStore(rt.workspace)
+    meta = store.create(
+        image,
+        prompt=f"imported from {source.name}",
+        provider="local",
+        model="upload",
+    )
+    relative = rt.workspace.rel(store.directory(meta["reference_id"]) / meta["file"])
+    return {
+        "ok": True,
+        "writes_performed": True,
+        "reference_id": meta["reference_id"],
+        "image_path": relative,
+        "name": name,
+        "source_path": str(source),
+        "mime": mime,
+        "bytes": meta["bytes"],
+        "sha256": meta["sha256"],
+        "hint": (
+            f"Now call model_write with reference={relative!r} and confirm='WRITE {name}'."
+        ),
+    }
+
+
+def generate_image(
+    rt: Runtime,
+    prompt: str,
+    name: str,
+    confirm: str,
+    provider: str = "",
+    size: str = "",
+) -> Any:
+    name = validate_name(name)
+    expected = f"IMAGE {name}"
+    confirm_or_raise(confirm, expected)
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise InvalidArgument(
+            "prompt must not be empty",
+            hint="Describe the product, style, material and the key features.",
+        )
+
+    provider_id, settings = _image_settings(rt, provider)
+    key = rt.secrets.provider_key(provider_id, api_key_env=settings.api_key_env)
+    if not key:
+        raise AdapterUnavailable(
+            f"No API key for image provider {provider_id!r}",
+            hint=(
+                f"Set {settings.api_key_env} (or images.{provider_id}.api_key_env), "
+                "or put the key in secrets.json under providers."
+            ),
+            details={"provider": provider_id, "env": settings.api_key_env},
+        )
+
+    adapter = settings.adapter or provider_id
+    generator = rt.registry.create(
+        "image",
+        adapter,
+        settings=settings.model_dump(),
+        api_key=key,
+        provider_id=provider_id,
+    )
+    image = generator.generate(prompt, size=size or settings.size)
+
+    store = ReferenceStore(rt.workspace)
+    meta = store.create(
+        image,
+        prompt=prompt.strip(),
+        provider=provider_id,
+        model=settings.model,
+    )
+    image_path = store.directory(meta["reference_id"]) / meta["file"]
+    relative = rt.workspace.rel(image_path)
+
+    payload = {
+        "ok": True,
+        "writes_performed": True,
+        "reference_id": meta["reference_id"],
+        "image_path": relative,
+        "name": name,
+        "provider": provider_id,
+        "model": meta["model"],
+        "size": meta["size"],
+        "bytes": meta["bytes"],
+        "sha256": meta["sha256"],
+        "elapsed_s": meta["elapsed_s"],
+        "prompt": meta["prompt"],
+        "hint": (
+            f"Now write the build123d script and call model_write with "
+            f"reference={relative!r} and confirm='WRITE {name}'."
+        ),
+    }
+    return _image_result(payload, [(image.data, image.mime, None)])
+
+
+def dispatch(
+    rt: Runtime,
+    action: str = "generate",
+    name: str = "",
+    prompt: str = "",
+    provider: str = "",
+    size: str = "",
+    path: str = "",
+    confirm: str = "",
+) -> Any:
+    if action == "import":
+        return import_reference(rt, path, name, confirm)
+    if action == "generate":
+        return generate_image(rt, prompt, name, confirm, provider=provider, size=size)
+    raise InvalidArgument(
+        f"unknown image action {action!r}",
+        hint="Use action=generate|import.",
+    )
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -36,64 +183,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         ),
     )
     def reference_import(path: str, name: str, confirm: str) -> dict[str, Any]:
-        try:
-            name = validate_name(name)
-            expected = f"IMPORT {name}"
-            confirm_or_raise(confirm, expected)
-            source = Path(path).expanduser()
-            if not source.is_absolute():
-                source = Path.cwd() / source
-            if not source.is_file():
-                raise NotFound(
-                    f"Image not found: {source}",
-                    hint="Pass an absolute path, or a path relative to the server's cwd.",
-                )
-            data = source.read_bytes()
-            if not data:
-                raise InvalidArgument("The image file is empty")
-            if len(data) > MAX_IMAGE_BYTES:
-                raise InvalidArgument(
-                    f"The image is too large ({len(data)} bytes, limit {MAX_IMAGE_BYTES})",
-                    hint="Resize it first.",
-                )
-            mime = sniff_image_mime(data[:32])
-            if mime is None:
-                raise InvalidArgument(
-                    "The file is not a PNG, JPEG or WebP image",
-                    details={"path": str(source)},
-                )
-
-            image = GeneratedImage(
-                data=data,
-                provider="local",
-                model="upload",
-                size="",
-                prompt=f"imported from {source.name}",
-            )
-            store = ReferenceStore(rt.workspace)
-            meta = store.create(
-                image,
-                prompt=f"imported from {source.name}",
-                provider="local",
-                model="upload",
-            )
-            relative = rt.workspace.rel(store.directory(meta["reference_id"]) / meta["file"])
-            return {
-                "ok": True,
-                "writes_performed": True,
-                "reference_id": meta["reference_id"],
-                "image_path": relative,
-                "name": name,
-                "source_path": str(source),
-                "mime": mime,
-                "bytes": meta["bytes"],
-                "sha256": meta["sha256"],
-                "hint": (
-                    f"Now call model_write with reference={relative!r} and confirm='WRITE {name}'."
-                ),
-            }
-        except Print3DError as exc:
-            return tool_error(exc)
+        return import_reference(rt, path, name, confirm)
 
     @server.tool(
         name="image_generate",
@@ -114,69 +204,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         provider: str = "",
         size: str = "",
     ) -> Any:
-        try:
-            name = validate_name(name)
-            expected = f"IMAGE {name}"
-            confirm_or_raise(confirm, expected)
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise InvalidArgument(
-                    "prompt must not be empty",
-                    hint="Describe the product, style, material and the key features.",
-                )
-
-            provider_id, settings = _image_settings(rt, provider)
-            key = rt.secrets.provider_key(provider_id, api_key_env=settings.api_key_env)
-            if not key:
-                raise AdapterUnavailable(
-                    f"No API key for image provider {provider_id!r}",
-                    hint=(
-                        f"Set {settings.api_key_env} (or images.{provider_id}.api_key_env), "
-                        "or put the key in secrets.json under providers."
-                    ),
-                    details={"provider": provider_id, "env": settings.api_key_env},
-                )
-
-            adapter = settings.adapter or provider_id
-            generator = rt.registry.create(
-                "image",
-                adapter,
-                settings=settings.model_dump(),
-                api_key=key,
-                provider_id=provider_id,
-            )
-            image = generator.generate(prompt, size=size or settings.size)
-
-            store = ReferenceStore(rt.workspace)
-            meta = store.create(
-                image,
-                prompt=prompt.strip(),
-                provider=provider_id,
-                model=settings.model,
-            )
-            image_path = store.directory(meta["reference_id"]) / meta["file"]
-            relative = rt.workspace.rel(image_path)
-
-            payload = {
-                "ok": True,
-                "writes_performed": True,
-                "reference_id": meta["reference_id"],
-                "image_path": relative,
-                "name": name,
-                "provider": provider_id,
-                "model": meta["model"],
-                "size": meta["size"],
-                "bytes": meta["bytes"],
-                "sha256": meta["sha256"],
-                "elapsed_s": meta["elapsed_s"],
-                "prompt": meta["prompt"],
-                "hint": (
-                    f"Now write the build123d script and call model_write with "
-                    f"reference={relative!r} and confirm='WRITE {name}'."
-                ),
-            }
-            return _image_result(payload, [(image.data, image.mime, None)])
-        except Print3DError as exc:
-            return tool_error(exc)
+        return generate_image(rt, prompt, name, confirm, provider=provider, size=size)
 
     @server.tool(
         name="image",
@@ -195,13 +223,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
         path: str = "",
         confirm: str = "",
     ) -> Any:
-        if action == "import":
-            return reference_import(path, name, confirm)
-        if action == "generate":
-            return image_generate(prompt, name, confirm, provider=provider, size=size)
-        return tool_error(
-            InvalidArgument(
-                f"unknown image action {action!r}",
-                hint="Use action=generate|import.",
-            )
+        return dispatch(
+            rt,
+            action,
+            name,
+            prompt,
+            provider=provider,
+            size=size,
+            path=path,
+            confirm=confirm,
         )

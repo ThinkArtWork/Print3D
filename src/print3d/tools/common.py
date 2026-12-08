@@ -43,6 +43,34 @@ from ..viewer import (
 GCODE_CAPABLE_ADAPTERS = {"moonraker", "octoprint"}
 
 
+def resolve_revision(
+    assets: AssetStore,
+    asset_id: str,
+    revision: str = "",
+    *,
+    not_found: bool = False,
+    no_revisions_hint: str = "Call model_write first.",
+    no_revisions_message: str = "",
+) -> tuple[dict[str, Any], str, Path]:
+    """Load one readable asset revision without changing the caller's error contract.
+
+    Callers that permit legacy or failed-revision analysis keep their existing
+    policy and do not use this helper. Here failed revisions stay unreadable even
+    when named explicitly, so printable evidence cannot use a failed build.
+    """
+
+    manifest = assets.load(asset_id)
+    target = revision or assets.latest_revision(manifest) or ""
+    if not target:
+        error_type = NotFound if not_found else InvalidArgument
+        raise error_type(
+            no_revisions_message or f"Asset {asset_id} has no revisions",
+            hint=no_revisions_hint,
+        )
+    assets.require_readable(manifest, target)
+    return manifest, target, assets.revision_dir(asset_id, target)
+
+
 def confirm_or_raise(confirm: str, expected: str, *, hint: str | None = None) -> None:
     """Require the caller to echo the exact expected confirmation string."""
     if confirm == expected:
@@ -281,8 +309,10 @@ def _slice_options(
         "aux_fan_speed": aux_fan_speed,
         "fan_first_layers": fan_first_layers,
     }
+    parsed: dict[str, float | int | None] = {}
     for name, value in numeric.items():
         if value is None or isinstance(value, bool):
+            parsed[name] = value
             continue
         try:
             number = float(value)
@@ -295,11 +325,29 @@ def _slice_options(
                 f"{name} must be positive or left unset (got {value})",
                 hint="Omit the option or pass a positive value; 0 means unset.",
             )
+        parsed[name] = number
 
-    def positive(value: float | int) -> float | None:
+    layer_height = parsed["layer_height"]
+    infill_density = parsed["infill_density"]
+    walls = parsed["walls"]
+    top_shells = parsed["top_shells"]
+    bottom_shells = parsed["bottom_shells"]
+    bed_temp = parsed["bed_temp"]
+    nozzle_temp = parsed["nozzle_temp"]
+    flow_ratio = parsed["flow_ratio"]
+    pressure_advance = parsed["pressure_advance"]
+    line_width = parsed["line_width"]
+    outer_wall_line_width = parsed["outer_wall_line_width"]
+    inner_wall_line_width = parsed["inner_wall_line_width"]
+    top_surface_line_width = parsed["top_surface_line_width"]
+    fan_speed = parsed["fan_speed"]
+    aux_fan_speed = parsed["aux_fan_speed"]
+    fan_first_layers = parsed["fan_first_layers"]
+
+    def positive(value: float | int | None) -> float | None:
         return float(value) if value and value > 0 else None
 
-    def count(value: int) -> int | None:
+    def count(value: float | int | None) -> int | None:
         return int(value) if value and value > 0 else None
 
     density = float(infill_density) if infill_density is not None and infill_density >= 0 else None

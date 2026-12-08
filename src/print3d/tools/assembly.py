@@ -9,8 +9,8 @@ from mcp.server.fastmcp import FastMCP
 
 from ..assembly import DEFAULT_GAP_MM, contact_graph, graph_digest, resolve_parts
 from ..assets import AssetStore
-from ..errors import InvalidArgument, Print3DError
-from ..runtime import Runtime, tool_error
+from ..errors import InvalidArgument
+from ..runtime import Runtime
 
 
 def _number(value: Any, name: str, *, minimum: float = 0.0) -> float:
@@ -38,57 +38,54 @@ def register(server: FastMCP, rt: Runtime) -> None:
         gap_mm: float = DEFAULT_GAP_MM,
         timeout_s: float = 180.0,
     ) -> dict[str, Any]:
-        try:
-            gap = _number(gap_mm, "gap_mm")
-            timeout = _number(timeout_s, "timeout_s", minimum=1.0)
-            store = AssetStore(rt.workspace)
-            resolved, missing = resolve_parts(store, parts)
-            if missing:
-                return {
-                    "ok": True,
-                    "writes_performed": False,
-                    "status": "needs_evidence",
-                    "method": "step-brep-distance",
-                    "parts": [
-                        {"asset_id": part.asset_id, "revision": part.revision}
-                        for part in resolved
-                    ],
-                    "missing": missing,
-                    "hint": "Build each part so model.step exists; STL-only revisions cannot be measured.",
-                }
-            digest = graph_digest(resolved, gap)
-            workdir = rt.workspace.safe_path(
-                f"cache/assembly/{digest}", create_parents=True
-            )
-            graph = contact_graph(
-                resolved,
-                gap_mm=gap,
-                workdir=workdir,
-                python=rt.loaded.config.cad.python or None,
-                timeout_s=timeout,
-            )
-            summary = graph["summary"]
-            if summary["unknown"]:
-                verdict = "needs_evidence"
-            elif summary["interference"]:
-                verdict = "fail"
-            elif summary["contact"]:
-                verdict = "warn"
-            else:
-                verdict = "pass"
+        gap = _number(gap_mm, "gap_mm")
+        timeout = _number(timeout_s, "timeout_s", minimum=1.0)
+        store = AssetStore(rt.workspace)
+        resolved, missing = resolve_parts(store, parts)
+        if missing:
             return {
                 "ok": True,
                 "writes_performed": False,
-                "status": verdict,
+                "status": "needs_evidence",
                 "method": "step-brep-distance",
-                **graph,
-                "hint": (
-                    "Contact means the surfaces are within gap_mm; interference means "
-                    "shared volume. Check the placement frame before trusting either."
-                ),
+                "parts": [
+                    {"asset_id": part.asset_id, "revision": part.revision}
+                    for part in resolved
+                ],
+                "missing": missing,
+                "hint": "Build each part so model.step exists; STL-only revisions cannot be measured.",
             }
-        except Print3DError as exc:
-            return tool_error(exc)
+        digest = graph_digest(resolved, gap)
+        workdir = rt.workspace.safe_path(
+            f"cache/assembly/{digest}", create_parents=True
+        )
+        graph = contact_graph(
+            resolved,
+            gap_mm=gap,
+            workdir=workdir,
+            python=rt.loaded.config.cad.python or None,
+            timeout_s=timeout,
+        )
+        summary = graph["summary"]
+        if summary["unknown"]:
+            verdict = "needs_evidence"
+        elif summary["interference"]:
+            verdict = "fail"
+        elif summary["contact"]:
+            verdict = "warn"
+        else:
+            verdict = "pass"
+        return {
+            "ok": True,
+            "writes_performed": False,
+            "status": verdict,
+            "method": "step-brep-distance",
+            **graph,
+            "hint": (
+                "Contact means the surfaces are within gap_mm; interference means "
+                "shared volume. Check the placement frame before trusting either."
+            ),
+        }
 
 
 __all__ = ["register"]

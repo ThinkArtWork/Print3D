@@ -9,7 +9,7 @@
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
-> - 0.5.2（本地构建，待 Windows 回归）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
+> - 0.5.2（已冻结，待 Windows 回归）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
 > - 0.5.0（已发布）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名（19 个）已从 MCP 面移除、不可调用、G-code 解析拆到 `print3d/gcode.py`。
 > - 0.4.3（已通过 Windows 回归）修复失败构建遮蔽上一版、未知打印机状态可发送、跨源重定向泄露密钥、负数切片参数被静默忽略、`printer_save` 更新丢字段，并把 OCC `is_valid` 纳入证据判决；详见 README「0.4.3 修复」。
 > - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。
@@ -790,6 +790,10 @@ slice_inspect(slice_id="s_…")
 ```
 
 `slice_inspect` 返回层数、预计时间、耗材、`printer_model`、G-code 路径和 warnings。切片失败时先看 job 的 stderr 和 `slice_inspect` 的 warnings，再查预设路径/切片器版本。
+
+切片记录里的 `options` 是**你提交的原始请求**，`effective_options` 是规范化并叠加槽位/材料推断后的值，`effective` 块给出可证明的 profiles、G-code 统计与 warnings（`complete=false`，表示不含完整预设解析）；旧记录可能没有 `effective_options`。失败 revision 对 `printability_check`、`orientation_plan`、`model_measure`、`model_fit` 同样不可读。
+
+`options` 里的控制键是严格解析的：`allow_open` 必须是 JSON 布尔值（`"false"`、`0`、`1` 都会报错），`slot` 必须是整数或整数字符串，`timeout_s` 必须是非负有限数值（数字字符串可用）；非法值在加载模型前就返回 `invalid_argument`。
 
 ### 8.4 常用参数
 
