@@ -11,7 +11,6 @@ from ..assets import AssetStore, validate_asset_id
 from ..errors import (
     InvalidArgument,
     NotFound,
-    Print3DError,
 )
 from ..printability import (
     THIN_WALL_MM,
@@ -21,9 +20,7 @@ from ..printability import (
     printability_report,
 )
 from ..runtime import Runtime, tool_error
-from .common import (
-    _bed_for_target,
-)
+from .common import _bed_for_target, resolve_revision
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -40,11 +37,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_asset_id(asset_id)
             assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            rev = revision or assets.latest_revision(manifest) or ""
-            if not rev:
-                raise NotFound(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
-            stl = assets.revision_dir(asset_id, rev) / "model.stl"
+            _, rev, directory = resolve_revision(
+                assets,
+                asset_id,
+                revision,
+                not_found=True,
+            )
+            stl = directory / "model.stl"
             if not stl.is_file():
                 raise NotFound(
                     f"Revision {rev} has no built model yet",
@@ -66,8 +65,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "call orientation_plan for ranked build orientations."
                 ),
             }
-        except Print3DError as exc:
-            return tool_error(exc)
         except ValueError as exc:
             return tool_error(InvalidArgument(f"Could not inspect the mesh: {exc}"))
 
@@ -87,11 +84,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
             if not 1 <= int(limit) <= 24:
                 raise InvalidArgument("limit must be between 1 and 24")
             assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            rev = revision or assets.latest_revision(manifest) or ""
-            if not rev:
-                raise NotFound(f"Asset {asset_id} has no revisions", hint="Call model_write first.")
-            stl = assets.revision_dir(asset_id, rev) / "model.stl"
+            _, rev, directory = resolve_revision(
+                assets,
+                asset_id,
+                revision,
+                not_found=True,
+            )
+            stl = directory / "model.stl"
             if not stl.is_file():
                 raise NotFound(
                     f"Revision {rev} has no built model yet",
@@ -138,7 +137,5 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "reorienting; supports still need slicer settings."
                 ),
             }
-        except Print3DError as exc:
-            return tool_error(exc)
         except ValueError as exc:
             return tool_error(InvalidArgument(f"Could not inspect the mesh: {exc}"))

@@ -6,9 +6,39 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..errors import InvalidArgument, Print3DError
+from ..errors import InvalidArgument
 from ..recipes import list_recipes, render_recipe
-from ..runtime import Runtime, tool_error
+from ..runtime import Runtime
+
+
+def recipe_list(rt: Runtime) -> dict[str, Any]:
+    _ = rt
+    return list_recipes()
+
+
+def recipe_render(
+    rt: Runtime,
+    name: str,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    _ = rt
+    return render_recipe(name, params)
+
+
+def dispatch(
+    rt: Runtime,
+    action: str = "list",
+    name: str = "",
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if action == "list":
+        return recipe_list(rt)
+    if action == "render":
+        return recipe_render(rt, name, params)
+    raise InvalidArgument(
+        f"unknown recipe action {action!r}",
+        hint="Use action=list|render.",
+    )
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
@@ -21,10 +51,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         ),
     )
     def recipe_list_tool() -> dict[str, Any]:
-        try:
-            return list_recipes()
-        except Print3DError as exc:
-            return tool_error(exc)
+        return recipe_list(rt)
 
     @server.tool(
         name="recipe_render",
@@ -36,12 +63,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         ),
     )
     def recipe_render_tool(name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        try:
-            return render_recipe(name, params)
-        except Print3DError as exc:
-            return tool_error(exc)
-
-    _ = rt
+        return recipe_render(rt, name, params)
 
     @server.tool(
         name="recipe",
@@ -55,13 +77,4 @@ def register(server: FastMCP, rt: Runtime) -> None:
         name: str = "",
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if action == "list":
-            return recipe_list_tool()
-        if action == "render":
-            return recipe_render_tool(name, params)
-        return tool_error(
-            InvalidArgument(
-                f"unknown recipe action {action!r}",
-                hint="Use action=list|render.",
-            )
-        )
+        return dispatch(rt, action, name, params)

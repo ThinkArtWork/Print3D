@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import secrets
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +29,11 @@ from ..evaluation import (
     validation_report,
 )
 from ..features import measure_features
-from ..images import sniff_image_mime
+from ..images import sniff_image_file, sniff_image_mime
 from ..jobs import sha256_file
 from ..preview import render_views
-from ..render import render_spec
-from ..runtime import Runtime, tool_error
+from ..render import RenderSpec, render_spec
+from ..runtime import Runtime
 from ..script_policy import check_script, summarise
 from ..viewer import (
     viewer_alias_path,
@@ -71,35 +73,383 @@ def _render_cache_key(digest: str, spec: Any) -> str:
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:10]
 
 
-def register(server: FastMCP, rt: Runtime) -> None:
-    @server.tool(
-        name="model_write",
-        description=(
-            "Store a build123d script as a new asset revision, without calling any "
-            "LLM. The script must follow Print3D's contract (from build123d import *, "
-            "a build_part() returning one solid, PARAMS in mm, base on z=0) and passes "
-            "the static safety checks; nothing is executed here. Use asset_id to "
-            "append to an existing asset, or name to create one. Optional `reference` "
-            "attaches a concept image (the image_path returned by image_generate) to "
-            "this revision so the model has a visual record of the request. Optional "
-            "`spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
-            "named dimensions with the revision; `mask` stores a reference silhouette. "
-            "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
-            "'WRITE <asset_id>' to append. Then call model_build."
+ImageBlock = tuple[bytes, str, str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewContext:
+    assets: AssetStore
+    manifest: dict[str, Any]
+    asset_id: str
+    revision: str
+    directory: Path
+    stl: Path
+    spec: RenderSpec
+    digest: str
+    width: int
+    height: int
+
+
+@dataclass(slots=True)
+class BlenderPreview:
+    pngs: list[Path]
+    engine: str = "software-raster"
+    cached: bool = False
+    error: str | None = None
+
+
+def _preview_dimension(value: Any, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool):
+        raise InvalidArgument(f"{name} must be an integer")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidArgument(f"{name} must be an integer") from None
+    if not math.isfinite(number) or not number.is_integer():
+        raise InvalidArgument(f"{name} must be an integer")
+    result = int(number)
+    if not minimum <= result <= maximum:
+        raise InvalidArgument(f"{name} must be between {minimum} and {maximum} pixels")
+    return result
+
+
+def resolve_preview(
+    rt: Runtime,
+    asset_id: str,
+    revision: str,
+    views: str,
+    width: int,
+    height: int,
+    quality: str,
+) -> tuple[PreviewContext, str]:
+    validate_asset_id(asset_id)
+    mode = (quality or "raster").strip().lower()
+    if mode not in {"raster", "render"}:
+        raise InvalidArgument(
+            "quality must be 'raster' or 'render'",
+            hint="raster is the instant software preview; render uses Cycles.",
+        )
+    assets = AssetStore(rt.workspace)
+    manifest = assets.load(asset_id)
+    target = revision or assets.latest_revision(manifest)
+    if not target:
+        raise InvalidArgument(
+            f"Asset {asset_id} has no revisions",
+            hint="Call model_write first.",
+        )
+    assets.require_readable(manifest, target)
+    directory = assets.revision_dir(asset_id, target)
+    stl = directory / "model.stl"
+    if not stl.is_file():
+        raise InvalidArgument(
+            f"Revision {target} has no built model yet",
+            hint=(
+                f"Call model_build with asset_id {asset_id!r} and "
+                f"confirm 'BUILD {asset_id}' first."
+            ),
+        )
+    requested_width = _preview_dimension(width, "width", 320, 1600)
+    requested_height = _preview_dimension(height, "height", 240, 1200)
+    spec = render_spec("views", views, width=requested_width, height=requested_height)
+    digest = sha256_file(stl)[:8]
+    return (
+        PreviewContext(
+            assets=assets,
+            manifest=manifest,
+            asset_id=asset_id,
+            revision=target,
+            directory=directory,
+            stl=stl,
+            spec=spec,
+            digest=digest,
+            width=requested_width,
+            height=requested_height,
         ),
+        mode,
     )
-    def model_write(
-        script: str,
-        confirm: str,
-        name: str = "",
-        asset_id: str = "",
-        prompt: str = "",
-        reference: str = "",
-        spec: dict[str, Any] | None = None,
-        spec_path: str = "",
-        mask: str = "",
-    ) -> dict[str, Any]:
+
+
+def raster_preview(rt: Runtime, ctx: PreviewContext) -> tuple[bytes, Path, bool]:
+    wanted = ctx.spec.views
+    view_key = "-".join(wanted)
+    cache = rt.workspace.safe_path(
+        "cache/previews/"
+        f"{ctx.asset_id}_{ctx.revision}_{ctx.digest}_"
+        f"{ctx.width}x{ctx.height}_{view_key}.png",
+        create_parents=True,
+    )
+    cached = cache.is_file()
+    if cached:
+        return cache.read_bytes(), cache, True
+    caption = f"{ctx.manifest.get('name') or ctx.asset_id} {ctx.revision}"
+    try:
+        png = render_views(
+            ctx.stl,
+            views=wanted,
+            width=ctx.width,
+            height=ctx.height,
+            caption=caption,
+        )
+    except ValueError as exc:
+        raise InvalidArgument(
+            f"Cannot render the model: {exc}",
+            hint="Check the views names or rebuild the model.",
+            details={"views": list(wanted)},
+        ) from None
+    atomic_write_bytes(cache, png, mode=0o644)
+    return png, cache, False
+
+
+def _contained_reference(directory: Path, reference_file: str) -> bool:
+    if not reference_file or Path(reference_file).name != reference_file:
+        return False
+    candidate = directory / reference_file
+    try:
+        return candidate.resolve().is_relative_to(directory.resolve())
+    except OSError:
+        return False
+
+
+def reference_preview(ctx: PreviewContext) -> tuple[list[ImageBlock], str]:
+    directory = ctx.directory
+    reference_file = ""
+    params_path = directory / "params.json"
+    if params_path.is_file():
         try:
+            params = json.loads(params_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            params = {}
+        if not isinstance(params, dict):
+            params = {}
+        reference = params.get("reference")
+        reference_file = str(reference.get("file") or "") if isinstance(reference, dict) else ""
+    if not reference_file:
+        candidates = sorted(directory.glob("reference.*"))
+        reference_file = candidates[0].name if candidates else ""
+    if reference_file and not _contained_reference(directory, reference_file):
+        reference_file = ""
+    images: list[ImageBlock] = []
+    if reference_file:
+        ref_path = directory / reference_file
+        if ref_path.is_file():
+            data = ref_path.read_bytes()
+            ref_mime = sniff_image_mime(data[:32]) or "image/png"
+            images.append((data, ref_mime, "Concept reference (what was asked for):"))
+    return images, reference_file
+
+
+def blender_preview(rt: Runtime, ctx: PreviewContext) -> BlenderPreview:
+    spec = ctx.spec
+    key = _render_cache_key(ctx.digest, spec)
+    workdir = rt.workspace.safe_path(
+        f"cache/previews/{ctx.asset_id}_{ctx.revision}_{ctx.digest}_render_{key}",
+        create_parents=True,
+    )
+    meta_path = workdir / RENDER_META
+    expected = [workdir / f"render_{view}.png" for view in spec.views]
+    if meta_path.is_file() and all(path.is_file() for path in expected):
+        meta = _read_json(meta_path)
+        engine = f"blender-{str(meta.get('engine') or 'cycles').lower()}"
+        return BlenderPreview(pngs=expected, engine=engine, cached=True)
+
+    try:
+        result = run_blender(
+            import_stl=ctx.stl,
+            workdir=workdir,
+            render=spec,
+            save_blend=False,
+            timeout_s=float(rt.loaded.config.render.timeout_s),
+        )
+    except Print3DError as exc:  # Blender missing is not a preview failure
+        return BlenderPreview(pngs=[], error=exc.message)
+
+    shots = (result.render or {}).get("images") or []
+    pngs = [
+        workdir / shot["file"]
+        for shot in shots
+        if isinstance(shot, dict) and shot.get("file")
+    ]
+    pngs = [path for path in pngs if path.is_file()]
+    if result.ok and pngs:
+        engine = (
+            f"blender-"
+            f"{((result.render or {}).get('engine') or 'cycles').lower()}"
+        )
+        atomic_write_text(
+            meta_path,
+            json.dumps(
+                {
+                    "engine": (result.render or {}).get("engine"),
+                    "seconds": (result.render or {}).get("seconds"),
+                    "version": result.version,
+                },
+                sort_keys=True,
+            ),
+            mode=0o644,
+        )
+        return BlenderPreview(pngs=pngs, engine=engine, cached=False)
+    return BlenderPreview(
+        pngs=pngs,
+        engine=f"blender-{str((result.render or {}).get('engine') or 'cycles').lower()}"
+        if pngs
+        else "software-raster",
+        error=result.error or ((result.render or {}).get("error") or "no rendered images"),
+    )
+
+
+def preview_response(
+    rt: Runtime,
+    ctx: PreviewContext,
+    *,
+    mode: str,
+    images: list[ImageBlock],
+    image_path: Path,
+    engine: str,
+    cached: bool,
+    reference_file: str,
+    render_error: str | None,
+) -> dict[str, Any]:
+    asset_id = ctx.asset_id
+    target = ctx.revision
+    viewer_file = viewer_alias_path(
+        ctx.assets.asset_dir(asset_id),
+        name=str(ctx.manifest.get("name") or ""),
+        asset_id=asset_id,
+    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "writes_performed": False,
+        "asset_id": asset_id,
+        "revision": target,
+        "quality": mode,
+        "engine": engine,
+        "image_path": rt.workspace.rel(image_path),
+        "viewer_path": rt.workspace.rel(viewer_file) if viewer_file.is_file() else None,
+        "viewer_file": str(viewer_file) if viewer_file.is_file() else None,
+        "cached": cached,
+        "views": list(ctx.spec.views),
+        "width": ctx.width,
+        "height": ctx.height,
+        "bytes": sum(len(block[0]) for block in images),
+        "reference": rt.workspace.rel(ctx.directory / reference_file)
+        if reference_file
+        else None,
+        "hint": (
+            "Compare the render with the request and the concept reference. "
+            "If proportions or features are wrong, edit model.py and call "
+            "model_write (new revision) then model_build again."
+        ),
+    }
+    if render_error:
+        payload["render_error"] = render_error
+        payload["hint"] = (
+            "quality='render' did not complete all requested views. "
+            + (
+                "This is the software raster fallback. "
+                if engine == "software-raster"
+                else "Available Cycles views are attached; missing views were not replaced. "
+            )
+            + "Read render_error, then check Blender 4.2+ and render.blender_path."
+        )
+    return _image_result(payload, images)
+
+
+def render_model_preview(
+    rt: Runtime,
+    asset_id: str,
+    revision: str = "",
+    views: str = "",
+    width: int = 900,
+    height: int = 700,
+    quality: str = "raster",
+) -> Any:
+    ctx, mode = resolve_preview(rt, asset_id, revision, views, width, height, quality)
+    wanted = ctx.spec.views
+    images, reference_file = reference_preview(ctx)
+    render_error: str | None = None
+    engine = "software-raster"
+    cached = False
+    pngs: list[Path] = []
+    if mode == "render":
+        rendered = blender_preview(rt, ctx)
+        pngs = rendered.pngs
+        engine = rendered.engine
+        cached = rendered.cached
+        render_error = rendered.error
+
+    image_path: Path
+    if pngs:
+        for path in pngs:
+            images.append(
+                (
+                    path.read_bytes(),
+                    "image/png",
+                    f"Cycles render ({path.stem.removeprefix('render_')}, "
+                    f"revision {ctx.revision}):",
+                )
+            )
+        image_path = pngs[0]
+    if not pngs:
+        png, image_path, cached = raster_preview(rt, ctx)
+        engine = "software-raster"
+        images.append(
+            (
+                png,
+                "image/png",
+                f"Rendered model, revision {ctx.revision} "
+                f"(views: {', '.join(wanted)}):",
+            )
+        )
+
+    return preview_response(
+        rt,
+        ctx,
+        mode=mode,
+        images=images,
+        image_path=image_path,
+        engine=engine,
+        cached=cached,
+        reference_file=reference_file,
+        render_error=render_error,
+    )
+
+
+def register(server: FastMCP, rt: Runtime) -> None:
+    _register_model_write(server, rt)
+    _register_model_build(server, rt)
+    _register_model_drawing(server, rt)
+    _register_model_preview(server, rt)
+    _register_model_view(server, rt)
+
+
+def _register_model_write(server: FastMCP, rt: Runtime) -> None:
+        @server.tool(
+            name="model_write",
+            description=(
+                "Store a build123d script as a new asset revision, without calling any "
+                "LLM. The script must follow Print3D's contract (from build123d import *, "
+                "a build_part() returning one solid, PARAMS in mm, base on z=0) and passes "
+                "the static safety checks; nothing is executed here. Use asset_id to "
+                "append to an existing asset, or name to create one. Optional `reference` "
+                "attaches a concept image (the image_path returned by image_generate) to "
+                "this revision so the model has a visual record of the request. Optional "
+                "`spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
+                "named dimensions with the revision; `mask` stores a reference silhouette. "
+                "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
+                "'WRITE <asset_id>' to append. Then call model_build."
+            ),
+        )
+        def model_write(
+            script: str,
+            confirm: str,
+            name: str = "",
+            asset_id: str = "",
+            prompt: str = "",
+            reference: str = "",
+            spec: dict[str, Any] | None = None,
+            spec_path: str = "",
+            mask: str = "",
+        ) -> dict[str, Any]:
             target = asset_id or name
             expected = f"WRITE {target}"
             confirm_or_raise(confirm, expected)
@@ -147,7 +497,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         hint="White or opaque pixels mark the object; holes must stay black/transparent.",
                         details={"path": mask},
                     )
-                if sniff_image_mime(mask_path.read_bytes()[:32]) is None:
+                if sniff_image_file(mask_path) is None:
                     raise InvalidArgument(
                         "mask is not a valid image file",
                         hint="Pass a real PNG/JPEG/WebP silhouette inside the workspace.",
@@ -164,8 +514,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         hint="Use the image_path returned by image_generate.",
                         details={"path": reference},
                     )
-                head = reference_path.read_bytes()[:32]
-                if sniff_image_mime(head) is None:
+                if sniff_image_file(reference_path) is None:
                     raise InvalidArgument(
                         "reference is not a valid image file",
                         hint="Use the image_path returned by image_generate.",
@@ -209,34 +558,33 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     f"confirm 'BUILD {manifest['asset_id']}'."
                 ),
             }
-        except Print3DError as exc:
-            return tool_error(exc)
 
-    @server.tool(
-        name="model_build",
-        description=(
-            "Execute a stored asset revision in Print3D's sandboxed build123d "
-            "interpreter (CPU/time/file limits, no API keys in the environment) and "
-            "attach the result to that revision. Returns real geometry checks "
-            "(watertight, boundary/non-manifold edges, bbox, volume) and stores "
-            "model.stl/model.step plus a self-contained interactive viewer.html. "
-            "Pass `input` with a .step/.stp path to import an existing part: the "
-            "file is copied into the revision as input.step and its absolute path "
-            "is exposed to the script as the module global INPUT_STEP, so a script "
-            "can do `part = import_step(INPUT_STEP)` and edit or re-validate it "
-            "without redrawing geometry. This is the feedback step of the closed "
-            "loop: read the checks, fix the script, call model_write again, and call "
-            "`present` with viewer_file so the user can open the 3D preview. WRITES "
-            "files: confirm must be exactly 'BUILD <asset_id>'."
-        ),
-    )
-    def model_build(
-        asset_id: str,
-        confirm: str,
-        revision: str = "",
-        input: str = "",
-    ) -> dict[str, Any]:
-        try:
+
+def _register_model_build(server: FastMCP, rt: Runtime) -> None:
+        @server.tool(
+            name="model_build",
+            description=(
+                "Execute a stored asset revision in Print3D's sandboxed build123d "
+                "interpreter (CPU/time/file limits, no API keys in the environment) and "
+                "attach the result to that revision. Returns real geometry checks "
+                "(watertight, boundary/non-manifold edges, bbox, volume) and stores "
+                "model.stl/model.step plus a self-contained interactive viewer.html. "
+                "Pass `input` with a .step/.stp path to import an existing part: the "
+                "file is copied into the revision as input.step and its absolute path "
+                "is exposed to the script as the module global INPUT_STEP, so a script "
+                "can do `part = import_step(INPUT_STEP)` and edit or re-validate it "
+                "without redrawing geometry. This is the feedback step of the closed "
+                "loop: read the checks, fix the script, call model_write again, and call "
+                "`present` with viewer_file so the user can open the 3D preview. WRITES "
+                "files: confirm must be exactly 'BUILD <asset_id>'."
+            ),
+        )
+        def model_build(
+            asset_id: str,
+            confirm: str,
+            revision: str = "",
+            input: str = "",
+        ) -> dict[str, Any]:
             validate_asset_id(asset_id)
             expected = f"BUILD {asset_id}"
             confirm_or_raise(confirm, expected)
@@ -402,33 +750,32 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 **viewer,
                 "hint": hint,
             }
-        except Print3DError as exc:
-            return tool_error(exc)
 
-    @server.tool(
-        name="model_drawing",
-        description=(
-            "Project a built revision's model.step into an engineering drawing: one "
-            "sheet with "
-            + ", ".join(DRAWING_VIEWS)
-            + " views laid out third-angle, dashed hidden lines (orthographic views) and "
-            "view labels, "
-            "written as drawing.svg and drawing.dxf inside the revision. Use it "
-            "after model_build when a printed sheet is wanted, or to hand the part "
-            "to someone without a slicer. Returns the sheet size and per-view edge "
-            "counts; export the files with asset_export(artifact='svg' or 'dxf'). "
-            "WRITES files: confirm must be exactly 'DRAWING <asset_id>'."
-        ),
-    )
-    def model_drawing(
-        asset_id: str,
-        confirm: str,
-        revision: str = "",
-        views: str = "",
-        scale: float = 1.0,
-        hidden: bool = True,
-    ) -> dict[str, Any]:
-        try:
+
+def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
+        @server.tool(
+            name="model_drawing",
+            description=(
+                "Project a built revision's model.step into an engineering drawing: one "
+                "sheet with "
+                + ", ".join(DRAWING_VIEWS)
+                + " views laid out third-angle, dashed hidden lines (orthographic views) and "
+                "view labels, "
+                "written as drawing.svg and drawing.dxf inside the revision. Use it "
+                "after model_build when a printed sheet is wanted, or to hand the part "
+                "to someone without a slicer. Returns the sheet size and per-view edge "
+                "counts; export the files with asset_export(artifact='svg' or 'dxf'). "
+                "WRITES files: confirm must be exactly 'DRAWING <asset_id>'."
+            ),
+        )
+        def model_drawing(
+            asset_id: str,
+            confirm: str,
+            revision: str = "",
+            views: str = "",
+            scale: float = 1.0,
+            hidden: bool = True,
+        ) -> dict[str, Any]:
             validate_asset_id(asset_id)
             expected = f"DRAWING {asset_id}"
             confirm_or_raise(confirm, expected)
@@ -511,244 +858,53 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "copy them out with asset_export(artifact='svg') or ('dxf')."
                 ),
             }
-        except Print3DError as exc:
-            return tool_error(exc)
 
-    @server.tool(
-        name="model_preview",
-        description=(
-            "Render a built revision's model.stl to a PNG with labelled orthographic "
-            "views (iso/front/top/right by default) and return it inline, together "
-            "with the concept reference when the revision has one. Use "
-            "quality='render' for a Cycles studio render (slower, needs Blender "
-            "4.2+); the default 'raster' path is an instant software render. The "
-            "response names the engine so a raster preview is never mistaken for a "
-            "final render. Read-only for assets: previews are cached under "
-            "cache/previews/."
-        ),
-    )
-    def model_preview(
-        asset_id: str,
-        revision: str = "",
-        views: str = "",
-        width: int = 900,
-        height: int = 700,
-        quality: str = "raster",
-    ) -> Any:
-        try:
-            validate_asset_id(asset_id)
-            mode = (quality or "raster").strip().lower()
-            if mode not in {"raster", "render"}:
-                raise InvalidArgument(
-                    "quality must be 'raster' or 'render'",
-                    hint="raster is the instant software preview; render uses Cycles.",
-                )
-            assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            target = revision or assets.latest_revision(manifest)
-            if not target:
-                raise InvalidArgument(
-                    f"Asset {asset_id} has no revisions",
-                    hint="Call model_write first.",
-                )
-            assets.require_readable(manifest, target)
-            directory = assets.revision_dir(asset_id, target)
-            stl = directory / "model.stl"
-            if not stl.is_file():
-                raise InvalidArgument(
-                    f"Revision {target} has no built model yet",
-                    hint=(
-                        f"Call model_build with asset_id {asset_id!r} and "
-                        f"confirm 'BUILD {asset_id}' first."
-                    ),
-                )
-            if not 320 <= int(width) <= 1600:
-                raise InvalidArgument("width must be between 320 and 1600 pixels")
-            if not 240 <= int(height) <= 1200:
-                raise InvalidArgument("height must be between 240 and 1200 pixels")
 
-            spec = render_spec("views", views, width=int(width), height=int(height))
-            wanted = spec.views
-            digest = sha256_file(stl)[:8]
-
-            def raster_preview() -> tuple[bytes, Path, bool]:
-                view_key = "-".join(wanted)
-                cache = rt.workspace.safe_path(
-                    "cache/previews/"
-                    f"{asset_id}_{target}_{digest}_{int(width)}x{int(height)}_{view_key}.png",
-                    create_parents=True,
-                )
-                cached = cache.is_file()
-                if cached:
-                    return cache.read_bytes(), cache, True
-                caption = f"{manifest.get('name') or asset_id} {target}"
-                try:
-                    png = render_views(
-                        stl,
-                        views=wanted,
-                        width=int(width),
-                        height=int(height),
-                        caption=caption,
-                    )
-                except ValueError as exc:
-                    raise InvalidArgument(
-                        f"Cannot render the model: {exc}",
-                        hint="Check the views names or rebuild the model.",
-                        details={"views": list(wanted)},
-                    ) from None
-                atomic_write_bytes(cache, png, mode=0o644)
-                return png, cache, False
-
-            images: list[tuple[bytes, str, str | None]] = []
-            reference_file = ""
-            params_path = directory / "params.json"
-            if params_path.is_file():
-                try:
-                    params = json.loads(params_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    params = {}
-                reference_file = str((params.get("reference") or {}).get("file") or "")
-            if not reference_file:
-                candidates = sorted(directory.glob("reference.*"))
-                reference_file = candidates[0].name if candidates else ""
-            if reference_file and (directory / reference_file).is_file():
-                ref_path = directory / reference_file
-                ref_mime = sniff_image_mime(ref_path.read_bytes()[:32]) or "image/png"
-                images.append(
-                    (ref_path.read_bytes(), ref_mime, "Concept reference (what was asked for):")
-                )
-
-            render_error: str | None = None
-            engine = "software-raster"
-            image_path: Path
-            pngs: list[Path] = []
-            if mode == "render":
-                key = _render_cache_key(digest, spec)
-                workdir = rt.workspace.safe_path(
-                    f"cache/previews/{asset_id}_{target}_{digest}_render_{key}",
-                    create_parents=True,
-                )
-                meta_path = workdir / RENDER_META
-                expected = [workdir / f"render_{view}.png" for view in spec.views]
-                if meta_path.is_file() and all(path.is_file() for path in expected):
-                    meta = _read_json(meta_path)
-                    pngs = expected
-                    engine = f"blender-{str(meta.get('engine') or 'cycles').lower()}"
-                    cached = True
-                else:
-                    try:
-                        result = run_blender(
-                            import_stl=stl,
-                            workdir=workdir,
-                            render=spec,
-                            save_blend=False,
-                            timeout_s=float(rt.loaded.config.render.timeout_s),
-                        )
-                    except Print3DError as exc:  # Blender missing is not a preview failure
-                        render_error = exc.message
-                    else:
-                        shots = (result.render or {}).get("images") or []
-                        pngs = [
-                            workdir / shot["file"]
-                            for shot in shots
-                            if isinstance(shot, dict) and shot.get("file")
-                        ]
-                        pngs = [path for path in pngs if path.is_file()]
-                        if result.ok and pngs:
-                            engine = (
-                                f"blender-"
-                                f"{((result.render or {}).get('engine') or 'cycles').lower()}"
-                            )
-                            atomic_write_text(
-                                meta_path,
-                                json.dumps(
-                                    {
-                                        "engine": (result.render or {}).get("engine"),
-                                        "seconds": (result.render or {}).get("seconds"),
-                                        "version": result.version,
-                                    },
-                                    sort_keys=True,
-                                ),
-                                mode=0o644,
-                            )
-                            cached = False
-                        else:
-                            render_error = result.error or (
-                                (result.render or {}).get("error") or "no rendered images"
-                            )
-            if pngs:
-                for path in pngs:
-                    images.append(
-                        (
-                            path.read_bytes(),
-                            "image/png",
-                            f"Cycles render ({path.stem.removeprefix('render_')}, "
-                            f"revision {target}):",
-                        )
-                    )
-                image_path = pngs[0]
-            if not pngs:
-                png, image_path, cached = raster_preview()
-                engine = "software-raster"
-                images.append(
-                    (
-                        png,
-                        "image/png",
-                        f"Rendered model, revision {target} (views: {', '.join(wanted)}):",
-                    )
-                )
-
-            viewer_file = viewer_alias_path(
-                assets.asset_dir(asset_id),
-                name=str(manifest.get("name") or ""),
-                asset_id=asset_id,
+def _register_model_preview(server: FastMCP, rt: Runtime) -> None:
+        @server.tool(
+            name="model_preview",
+            description=(
+                "Render a built revision's model.stl to a PNG with labelled orthographic "
+                "views (iso/front/top/right by default) and return it inline, together "
+                "with the concept reference when the revision has one. Use "
+                "quality='render' for a Cycles studio render (slower, needs Blender "
+                "4.2+); the default 'raster' path is an instant software render. The "
+                "response names the engine so a raster preview is never mistaken for a "
+                "final render. Read-only for assets: previews are cached under "
+                "cache/previews/."
+            ),
+        )
+        def model_preview(
+            asset_id: str,
+            revision: str = "",
+            views: str = "",
+            width: int = 900,
+            height: int = 700,
+            quality: str = "raster",
+        ) -> Any:
+            return render_model_preview(
+                rt,
+                asset_id,
+                revision=revision,
+                views=views,
+                width=width,
+                height=height,
+                quality=quality,
             )
-            payload: dict[str, Any] = {
-                "ok": True,
-                "writes_performed": False,
-                "asset_id": asset_id,
-                "revision": target,
-                "quality": mode,
-                "engine": engine,
-                "image_path": rt.workspace.rel(image_path),
-                "viewer_path": rt.workspace.rel(viewer_file) if viewer_file.is_file() else None,
-                "viewer_file": str(viewer_file) if viewer_file.is_file() else None,
-                "cached": cached,
-                "views": list(wanted),
-                "width": int(width),
-                "height": int(height),
-                "bytes": sum(len(block[0]) for block in images),
-                "reference": rt.workspace.rel(directory / reference_file)
-                if reference_file
-                else None,
-                "hint": (
-                    "Compare the render with the request and the concept reference. "
-                    "If proportions or features are wrong, edit model.py and call "
-                    "model_write (new revision) then model_build again."
-                ),
-            }
-            if render_error:
-                payload["render_error"] = render_error
-                payload["hint"] = (
-                    "quality='render' failed, so this is the software raster preview. "
-                    "Read render_error, then check Blender 4.2+ and render.blender_path."
-                )
-            return _image_result(payload, images)
-        except Print3DError as exc:
-            return tool_error(exc)
 
-    @server.tool(
-        name="model_view",
-        description=(
-            "Write one self-contained interactive 3D viewer (HTML, orbit / pan / "
-            "zoom, no server or CDN) per asset. The file embeds every built "
-            "revision and has a revision dropdown, so only one file is ever handed "
-            "to the user. Open it in a browser or pass it to `present`. WRITES one "
-            "file in the asset directory: confirm must be exactly 'VIEW <asset_id>'."
-        ),
-    )
-    def model_view(asset_id: str, confirm: str, revision: str = "") -> dict[str, Any]:
-        try:
+
+def _register_model_view(server: FastMCP, rt: Runtime) -> None:
+        @server.tool(
+            name="model_view",
+            description=(
+                "Write one self-contained interactive 3D viewer (HTML, orbit / pan / "
+                "zoom, no server or CDN) per asset. The file embeds every built "
+                "revision and has a revision dropdown, so only one file is ever handed "
+                "to the user. Open it in a browser or pass it to `present`. WRITES one "
+                "file in the asset directory: confirm must be exactly 'VIEW <asset_id>'."
+            ),
+        )
+        def model_view(asset_id: str, confirm: str, revision: str = "") -> dict[str, Any]:
             token = validate_asset_id(asset_id)
             expected = f"VIEW {token}"
             confirm_or_raise(confirm, expected)
@@ -796,5 +952,3 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "give the user an open action in DSH."
                 ),
             }
-        except Print3DError as exc:
-            return tool_error(exc)

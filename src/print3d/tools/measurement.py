@@ -9,7 +9,7 @@ import numpy as np
 from mcp.server.fastmcp import FastMCP
 
 from ..assets import AssetStore, validate_asset_id
-from ..errors import InvalidArgument, NotFound, Print3DError
+from ..errors import InvalidArgument, NotFound
 from ..evaluation import measure_model
 from ..features import (
     DEFAULT_WALL_SAMPLES,
@@ -19,6 +19,7 @@ from ..features import (
 )
 from ..preview import load_stl
 from ..runtime import Runtime, tool_error
+from .common import resolve_revision
 
 MEASURE_PARTS = {"summary", "walls", "holes", "gaps"}
 DIFF_SAMPLES = 800
@@ -27,14 +28,7 @@ DIFF_SAMPLES = 800
 def _revision(
     assets: AssetStore, asset_id: str, revision: str
 ) -> tuple[dict[str, Any], str, Path]:
-    manifest = assets.load(asset_id)
-    target = revision or assets.latest_revision(manifest)
-    if not target:
-        raise InvalidArgument(
-            f"Asset {asset_id} has no revisions",
-            hint="Call model_write first.",
-        )
-    return manifest, target, assets.revision_dir(asset_id, target)
+    return resolve_revision(assets, asset_id, revision)
 
 
 def _stl(directory: Path, asset_id: str, revision: str) -> Path:
@@ -202,8 +196,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "parallel to Z). Use model_validate for a declared tolerance gate."
             )
             return payload
-        except Print3DError as exc:
-            return tool_error(exc)
         except (OSError, ValueError) as exc:
             return tool_error(InvalidArgument(f"Could not measure the model: {exc}"))
 
@@ -285,7 +277,5 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "region before slicing."
                 ),
             }
-        except Print3DError as exc:
-            return tool_error(exc)
         except (OSError, ValueError) as exc:
             return tool_error(InvalidArgument(f"Could not diff the revisions: {exc}"))

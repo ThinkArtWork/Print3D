@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.5.0 已发布（PyPI / GitHub / npm）；0.5.2 为本地构建、待 Windows 回归；0.4.3 与 0.5.0 均通过 Windows 回归。**
+> **0.5.0 已发布（PyPI / GitHub / npm）；0.5.2 已冻结、待 Windows 回归；0.4.3 与 0.5.0 均通过 Windows 回归。**
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -56,6 +56,9 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - 失败重建会清空该 revision 的产物映射（文件留作诊断），`asset_export` 不再导出上一版残留的 STL。
 - 新建任务先取得执行租约、再写 `job.json`，避免启动恢复把刚提交的任务误判为遗留任务。
 - 启动恢复只在服务器启动时执行；只读 CLI 命令不再改写遗留任务状态。
+- 切片记录区分**原始请求** `options` 与**规范化后的** `effective_options`；`effective` 块记录可证明的 profiles、统计和 warnings（`complete=false` 声明证据边界）。
+- `slice` 的控制参数改为严格解析：`allow_open` 只接受 JSON 布尔，`slot` 只接受整数或整数字符串，`timeout_s` 只接受非负有限数值；非法值在加载模型前返回 `invalid_argument`。
+- 失败 revision 对 `printability_check`、`orientation_plan`、`model_measure`、`model_fit` 也不再可读，与预览/校验/切片一致。
 
 ## 0.5.0 变更（已发布）
 

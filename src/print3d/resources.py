@@ -25,22 +25,6 @@ def _dumps(payload: Any) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=False, default=str)
 
 
-def _asset_summary(manifest: dict[str, Any]) -> dict[str, Any]:
-    revisions = manifest.get("revisions") or []
-    latest = revisions[-1] if revisions else {}
-    return {
-        "asset_id": manifest.get("asset_id"),
-        "name": manifest.get("name"),
-        "kind": manifest.get("kind", "build123d"),
-        "created_at": manifest.get("created_at"),
-        "updated_at": manifest.get("updated_at"),
-        "revisions": len(revisions),
-        "latest_revision": latest.get("revision"),
-        "latest_checks": latest.get("checks"),
-        "latest_spec": latest.get("spec"),
-    }
-
-
 def register_resources(server: FastMCP, rt: Runtime) -> None:
     """Register static and templated read-only resources."""
 

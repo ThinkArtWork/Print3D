@@ -9,9 +9,10 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from ..assets import AssetStore
-from ..errors import InvalidArgument, Print3DError
+from ..errors import InvalidArgument
 from ..fit import run_fit
-from ..runtime import Runtime, tool_error
+from ..runtime import Runtime
+from .common import resolve_revision
 
 CHECK_TYPES = {"clearance", "interference", "hole_shaft"}
 DEFAULT_CHECKS: list[dict[str, Any]] = [
@@ -65,11 +66,14 @@ def _parse_checks(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
 
 
 def _revision(store: AssetStore, asset_id: str, revision: str) -> tuple[str, Path]:
-    manifest = store.load(asset_id)
-    chosen = revision or store.latest_revision(manifest)
-    if not chosen:
-        raise InvalidArgument(f"asset {asset_id!r} has no built revision", hint="Call model_build first.")
-    return chosen, store.revision_dir(asset_id, chosen)
+    _, chosen, directory = resolve_revision(
+        store,
+        asset_id,
+        revision,
+        no_revisions_message=f"asset {asset_id!r} has no built revision",
+        no_revisions_hint="Call model_build first.",
+    )
+    return chosen, directory
 
 
 def _check(
@@ -186,99 +190,96 @@ def register(server: FastMCP, rt: Runtime) -> None:
         revision_b: str = "",
         timeout_s: float = 180.0,
     ) -> dict[str, Any]:
-        try:
-            specs = _parse_checks(checks)
-            store = AssetStore(rt.workspace)
-            rev_a, dir_a = _revision(store, asset_a, revision_a)
-            rev_b, dir_b = _revision(store, asset_b, revision_b)
-            step_a = dir_a / "model.step"
-            step_b = dir_b / "model.step"
-            missing = [f"{asset_a}@{rev_a}" for path in (step_a,) if not path.is_file()]
-            missing += [f"{asset_b}@{rev_b}" for path in (step_b,) if not path.is_file()]
-            if missing:
-                results = [
-                    _check(
-                        spec,
-                        status="needs_evidence",
-                        measured=None,
-                        expected=spec,
-                        detail="model.step is missing; fit needs B-rep geometry",
-                    )
-                    for spec in specs
-                ]
-                return {
-                    "ok": True,
-                    "writes_performed": False,
-                    "status": "needs_evidence",
-                    "blocking": False,
-                    "assets": {
-                        "a": {"asset_id": asset_a, "revision": rev_a},
-                        "b": {"asset_id": asset_b, "revision": rev_b},
-                    },
-                    "checks": results,
-                    "summary": {"pass": 0, "warn": 0, "fail": 0, "needs_evidence": len(results)},
-                    "hint": "Export STEP from model_build; STL-only revisions cannot be fitted.",
-                }
-            workdir = rt.workspace.root / "cache" / "fit" / f"{asset_a}_{rev_a}__{asset_b}_{rev_b}"
-            result = run_fit(
-                step_a,
-                step_b,
-                workdir=workdir,
-                timeout_s=max(1.0, float(timeout_s)),
-                python=getattr(rt.loaded.config.cad, "python", None),
-            )
-            if not result.ok:
-                return {
-                    "ok": False,
-                    "writes_performed": False,
-                    "error": result.error or "fit measurement failed",
-                    "hint": result.hint,
-                    "error_code": result.payload.get("code") if result.payload else None,
-                    "assets": {
-                        "a": {"asset_id": asset_a, "revision": rev_a},
-                        "b": {"asset_id": asset_b, "revision": rev_b},
-                    },
-                }
-            payload = result.payload
-            results = [_evaluate(spec, payload) for spec in specs]
-            summary = {status: sum(1 for item in results if item["status"] == status) for status in ("pass", "warn", "fail", "needs_evidence")}
-            if summary["fail"]:
-                status = "fail"
-            elif summary["needs_evidence"]:
-                status = "needs_evidence"
-            elif summary["warn"]:
-                status = "warn"
-            else:
-                status = "pass"
+        specs = _parse_checks(checks)
+        store = AssetStore(rt.workspace)
+        rev_a, dir_a = _revision(store, asset_a, revision_a)
+        rev_b, dir_b = _revision(store, asset_b, revision_b)
+        step_a = dir_a / "model.step"
+        step_b = dir_b / "model.step"
+        missing = [f"{asset_a}@{rev_a}" for path in (step_a,) if not path.is_file()]
+        missing += [f"{asset_b}@{rev_b}" for path in (step_b,) if not path.is_file()]
+        if missing:
+            results = [
+                _check(
+                    spec,
+                    status="needs_evidence",
+                    measured=None,
+                    expected=spec,
+                    detail="model.step is missing; fit needs B-rep geometry",
+                )
+                for spec in specs
+            ]
             return {
                 "ok": True,
                 "writes_performed": False,
-                "status": status,
-                "blocking": any(item["blocking"] for item in results),
+                "status": "needs_evidence",
+                "blocking": False,
                 "assets": {
                     "a": {"asset_id": asset_a, "revision": rev_a},
                     "b": {"asset_id": asset_b, "revision": rev_b},
                 },
                 "checks": results,
-                "summary": summary,
-                "measurements": {
-                    "min_distance_mm": payload.get("min_distance_mm"),
-                    "interference_volume_mm3": payload.get("interference_volume_mm3"),
-                    "hole_shaft_pairs": payload.get("pairs", [])[:10],
-                    "holes": payload.get("holes", [])[:20],
-                    "shafts": payload.get("shafts", [])[:20],
-                },
-                "bbox_a_mm": payload.get("bbox_a_mm"),
-                "bbox_b_mm": payload.get("bbox_b_mm"),
-                "duration_s": round(result.duration_s, 3),
-                "hint": (
-                    "Positions are in the authored STEP coordinates; place both parts in "
-                    "one assembly frame before fitting. Use hole_shaft for clearance/offset, "
-                    "interference for overlap and clearance for closest approach."
-                ),
+                "summary": {"pass": 0, "warn": 0, "fail": 0, "needs_evidence": len(results)},
+                "hint": "Export STEP from model_build; STL-only revisions cannot be fitted.",
             }
-        except Print3DError as exc:
-            return tool_error(exc)
+        workdir = rt.workspace.root / "cache" / "fit" / f"{asset_a}_{rev_a}__{asset_b}_{rev_b}"
+        result = run_fit(
+            step_a,
+            step_b,
+            workdir=workdir,
+            timeout_s=max(1.0, float(timeout_s)),
+            python=getattr(rt.loaded.config.cad, "python", None),
+        )
+        if not result.ok:
+            return {
+                "ok": False,
+                "writes_performed": False,
+                "error": result.error or "fit measurement failed",
+                "hint": result.hint,
+                "error_code": result.payload.get("code") if result.payload else None,
+                "assets": {
+                    "a": {"asset_id": asset_a, "revision": rev_a},
+                    "b": {"asset_id": asset_b, "revision": rev_b},
+                },
+            }
+        payload = result.payload
+        results = [_evaluate(spec, payload) for spec in specs]
+        summary = {status: sum(1 for item in results if item["status"] == status) for status in ("pass", "warn", "fail", "needs_evidence")}
+        if summary["fail"]:
+            status = "fail"
+        elif summary["needs_evidence"]:
+            status = "needs_evidence"
+        elif summary["warn"]:
+            status = "warn"
+        else:
+            status = "pass"
+        return {
+            "ok": True,
+            "writes_performed": False,
+            "status": status,
+            "blocking": any(item["blocking"] for item in results),
+            "assets": {
+                "a": {"asset_id": asset_a, "revision": rev_a},
+                "b": {"asset_id": asset_b, "revision": rev_b},
+            },
+            "checks": results,
+            "summary": summary,
+            "measurements": {
+                "min_distance_mm": payload.get("min_distance_mm"),
+                "interference_volume_mm3": payload.get("interference_volume_mm3"),
+                "hole_shaft_pairs": payload.get("pairs", [])[:10],
+                "holes": payload.get("holes", [])[:20],
+                "shafts": payload.get("shafts", [])[:20],
+            },
+            "bbox_a_mm": payload.get("bbox_a_mm"),
+            "bbox_b_mm": payload.get("bbox_b_mm"),
+            "duration_s": round(result.duration_s, 3),
+            "hint": (
+                "Positions are in the authored STEP coordinates; place both parts in "
+                "one assembly frame before fitting. Use hole_shaft for clearance/offset, "
+                "interference for overlap and clearance for closest approach."
+            ),
+        }
 
 
 __all__ = ["register", "CHECK_TYPES"]

@@ -9,7 +9,7 @@
 > - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
-> - Version 0.5.2 (local build, awaiting Windows regression) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild, leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
+> - Version 0.5.2 (frozen, awaiting Windows regression) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild, leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
 > - Version 0.5.0 (released) adds a cross-process `config.json` lock, re-checks meshes sliced with `allow_open` before `send`, creates the bridge token directory `0700`, removes the 19 pre-0.4.0 tool names from the MCP surface, and moves G-code parsing to `print3d/gcode.py`.
 > - Version 0.4.3 (passed Windows regression) fixes failed builds shadowing the last good revision, jobs sent to printers in unknown states, cross-origin redirect leaks, silently ignored negative slice options, and `printer_save` dropping fields; it also feeds OCC `is_valid` into the evidence verdict. See “Fixes in 0.4.3” in the [README](../README.en.md).
 > - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §17, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
@@ -790,6 +790,11 @@ slice_inspect(slice_id="s_…")
 ```
 
 `slice_inspect` returns the layer count, estimated time, filament, `printer_model`, the G-code path and warnings. When slicing fails, look at the job's stderr and the `slice_inspect` warnings first, then at the preset paths / slicer version.
+
+In a slice record, `options` is the **request as submitted**, `effective_options` is the normalised value with slot/material inference applied, and the `effective` block carries the provable profiles, G-code statistics and warnings (`complete=false` means no full preset resolution); older records may not have `effective_options`. Failed revisions are also unreadable for `printability_check`, `orientation_plan`, `model_measure` and `model_fit`.
+
+Control keys inside `options` are parsed strictly: `allow_open` must be a JSON boolean (`"false"`, `0` and `1` are rejected), `slot` must be an integer or integer string, and `timeout_s` must be a finite non-negative number (numeric strings are accepted). Invalid values return `invalid_argument` before any model is loaded.
+
 
 ### 8.4 Common parameters
 

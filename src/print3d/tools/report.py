@@ -7,9 +7,8 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from ..assets import validate_asset_id
-from ..errors import Print3DError
 from ..report import build_report
-from ..runtime import Runtime, tool_error
+from ..runtime import Runtime
 from .common import confirm_or_raise
 
 
@@ -30,20 +29,17 @@ def register(server: FastMCP, rt: Runtime) -> None:
         note: str = "",
         compare_revision: str = "",
     ) -> dict[str, Any]:
-        try:
-            validate_asset_id(asset_id)
-            expected = f"REPORT {asset_id}"
-            confirm_or_raise(confirm, expected)
-            result = build_report(
-                rt,
-                asset_id,
-                revision,
-                note=note,
-                compare_revision=compare_revision,
-            )
-            return result
-        except Print3DError as exc:
-            return tool_error(exc)
+        validate_asset_id(asset_id)
+        expected = f"REPORT {asset_id}"
+        confirm_or_raise(confirm, expected)
+        result = build_report(
+            rt,
+            asset_id,
+            revision,
+            note=note,
+            compare_revision=compare_revision,
+        )
+        return result
 
 
 __all__ = ["register"]

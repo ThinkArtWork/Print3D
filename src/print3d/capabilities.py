@@ -32,10 +32,6 @@ def _exists(raw: str | None) -> bool:
     return Path(raw).expanduser().exists()
 
 
-def _which(name: str) -> str | None:
-    return shutil.which(name)
-
-
 def probe_providers(cfg: LoadedConfig, secrets: Secrets) -> dict[str, Any]:
     config = cfg.config
     cloud = []

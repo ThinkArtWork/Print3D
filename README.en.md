@@ -6,7 +6,7 @@
 
 > Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
 
-> **0.5.0 shipped (PyPI / GitHub / npm); 0.5.2 is a local build awaiting Windows regression; both 0.4.3 and 0.5.0 passed the Windows regression.**
+> **0.5.0 shipped (PyPI / GitHub / npm); 0.5.2 is frozen and awaiting Windows regression; both 0.4.3 and 0.5.0 passed the Windows regression.**
 
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -56,6 +56,9 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - A failed rebuild clears that revision's artifact mapping (files stay for diagnosis); `asset_export` no longer hands back the previous attempt's STL.
 - A new job takes its execution lease before `job.json` exists, so startup recovery cannot mistake a freshly submitted job for a leftover.
 - Startup recovery runs only when the server starts; read-only CLI commands no longer rewrite stale job state.
+- Slice records separate the **raw request** (`options`) from the **normalised** `effective_options`; the `effective` block records provable profiles, statistics and warnings (`complete=false` marks the evidence boundary).
+- Control parameters for `slice` are parsed strictly: `allow_open` accepts only a JSON boolean, `slot` only an integer or integer string, and `timeout_s` only a finite non-negative number; invalid values return `invalid_argument` before any model is loaded.
+- Failed revisions are no longer readable by `printability_check`, `orientation_plan`, `model_measure` or `model_fit`, matching preview/validation/slicing.
 
 ## What's new in 0.5.0
 

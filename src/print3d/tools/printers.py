@@ -1,4 +1,8 @@
-"""MCP tools: printers."""
+"""MCP tools: printers.
+
+``dispatch`` owns the tier gate and the MCP error boundary; the module-level
+action functions are internal helpers and must not be registered directly.
+"""
 
 from __future__ import annotations
 
@@ -224,7 +228,17 @@ def printer_save(
     def keep(value: str, previous: str | None) -> str | None:
         return value.strip() or previous
 
-    heads = int(toolheads) if toolheads else int(existing.toolheads if existing else 1)
+    if isinstance(toolheads, bool) or (
+        isinstance(toolheads, float) and not toolheads.is_integer()
+    ):
+        raise InvalidArgument("invalid printer config: toolheads must be an integer")
+    try:
+        heads = int(toolheads) if toolheads else int(existing.toolheads if existing else 1)
+    except (TypeError, ValueError) as exc:
+        raise InvalidArgument(
+            "invalid printer config: toolheads must be an integer",
+            hint="See printer_save fields.",
+        ) from exc
     if not 1 <= heads <= 9:
         raise InvalidArgument(
             "toolheads must be between 1 and 9",
@@ -245,6 +259,8 @@ def printer_save(
     merged_http = http if http is not None else dict(existing.http or {}) if existing else {}
     if chosen == "http":
         validate_http_config(merged_http)
+    if slots is not None and not isinstance(slots, list):
+        raise InvalidArgument("invalid printer config: slots must be a list of objects")
     slot_table = (
         normalise_slots(slots, toolheads=heads)
         if slots is not None
@@ -257,6 +273,10 @@ def printer_save(
         plate_keys = list(existing.plate_keys or [])
     if flow_calibration is None and existing is not None:
         flow_calibration = dict(existing.flow_calibration or {})
+    if build_plates is not None and not isinstance(build_plates, list):
+        raise InvalidArgument("invalid printer config: build_plates must be a list of strings")
+    if plate_keys is not None and not isinstance(plate_keys, list):
+        raise InvalidArgument("invalid printer config: plate_keys must be a list of strings")
     supported_plates = [normalise_build_plate(str(item)) for item in (build_plates or [])]
     plate_key_list = [str(item).strip() for item in (plate_keys or []) if str(item).strip()]
     calibration = normalise_flow_calibration(flow_calibration)
@@ -373,7 +393,11 @@ def dispatch(
     *,
     tier: str = "all",
 ) -> dict[str, Any]:
-    """Dispatch one grouped printer action without registering legacy names."""
+    """Route one grouped printer action.
+
+    Raises ``Print3DError`` for invalid input; the MCP boundary
+    (``tool_errors``) turns it into the structured error envelope.
+    """
 
     if action == "list":
         return printer_list(rt)
@@ -396,8 +420,16 @@ def dispatch(
     if action == "cancel":
         return printer_cancel(rt, printer_id, confirm)
 
-    fields = {key: value for key, value in (config or {}).items() if key != "confirm"}
-    fields.setdefault("printer_id", printer_id)
+    if config is not None and not isinstance(config, dict):
+        raise InvalidArgument("invalid printer config: config must be an object")
+    reserved = sorted(set(config or {}) & {"printer_id", "confirm"})
+    if reserved:
+        raise InvalidArgument(
+            f"invalid printer config: {', '.join(reserved)} belong to the tool arguments",
+            hint="Pass printer_id and confirm as tool arguments; config carries save fields only.",
+        )
+    fields = dict(config or {})
+    fields["printer_id"] = printer_id
     fields["confirm"] = confirm
     try:
         _PRINTER_SAVE_SIGNATURE.bind(rt, **fields)
@@ -478,7 +510,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     hint="Slice with a target whose printer_model matches this printer.",
                 )
             used = [int(item) for item in (record.get("metadata") or {}).get("toolheads", [])]
-            material = str((record.get("options") or {}).get("material") or "").upper()
+            resolved = record.get("effective_options") or record.get("options") or {}
+            material = str(resolved.get("material") or "").upper()
             slots = list(entry.slots or [])
             slot_checks: list[dict[str, Any]] = []
             material_warnings: list[str] = []
