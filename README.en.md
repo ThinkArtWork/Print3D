@@ -6,7 +6,7 @@
 
 > Not the same project as [mfranzon/print3d](https://github.com/mfranzon/print3d) (a Hermes Agent plugin): this is a standalone MCP server covering parametric CAD, slicing and real printer control.
 
-> **0.5.0 shipped (PyPI / GitHub / npm); 0.5.2 is frozen and awaiting Windows regression; both 0.4.3 and 0.5.0 passed the Windows regression.**
+> **0.5.2 is shipped (PyPI / GitHub / npm) and passed the Windows regression; 0.4.3 and 0.5.0 passed it too.**
 
 [![PyPI version](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -49,7 +49,7 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
-## Fixes in 0.5.2 (local build, awaiting Windows regression)
+## Fixes in 0.5.2 (released)
 
 - Printer merges in `config.json` now happen **inside the lock**, field by field: a concurrent update can no longer roll back a field another writer just changed.
 - On Windows, `msvcrt` lock-contention errors (`ERROR_LOCK_VIOLATION`) are treated as "already held" instead of crashing CLI/server startup.
