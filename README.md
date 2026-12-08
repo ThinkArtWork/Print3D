@@ -8,7 +8,7 @@
 
 > 与同名项目 [mfranzon/print3d](https://github.com/mfranzon/print3d)（Hermes Agent 插件）不是同一个项目：本项目是独立 MCP 服务，覆盖参数化建模、切片与真机打印。
 
-> **0.5.0 已发布（PyPI / GitHub / npm）；0.5.2 已冻结、待 Windows 回归；0.4.3 与 0.5.0 均通过 Windows 回归。**
+> **0.5.2 已发布（PyPI / GitHub / npm）并通过 Windows 回归；0.4.3 与 0.5.0 同样通过。**
 
 [![PyPI 版本](https://img.shields.io/pypi/v/Print3D?label=PyPI)](https://pypi.org/project/Print3D/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/downloads/)
@@ -49,7 +49,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
-## 0.5.2 修复（本地构建，待 Windows 回归）
+## 0.5.2 修复（已发布）
 
 - `config.json` 的打印机合并改为**在锁内合并字段**：并发更新同一台打印机时，后写入者不会再回滚别人刚改的字段。
 - Windows 上 `msvcrt` 的锁冲突错误（`ERROR_LOCK_VIOLATION`）按“已被占用”处理，不再让 CLI/服务器启动直接报错。

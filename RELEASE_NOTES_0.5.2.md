@@ -1,6 +1,6 @@
 # Print3D 0.5.2
 
-> 冻结构建，待 Windows 回归。0.5.2 把 PyPI、GitHub、npm 与仓库统一到同一个版本号；0.5.0 的已发布产物保持不变。
+> 已发布（PyPI / GitHub / npm）并通过 Windows 回归。0.5.2 把 PyPI、GitHub、npm 与仓库统一到同一个版本号；0.5.0 的已发布产物保持不变。
 
 ## 修复
 
@@ -37,6 +37,7 @@
 - 全量 pytest：见 `windows环境/regression-0.5.2/` 中的回归说明与构建时的本地结果。
 - 新增回归：Windows 锁错误码识别、配置锁内合并、失败重建清空产物、失败 revision 导出拒绝、任务租赁先行、启动恢复 opt-in、`mesh_fit` 失败不可用、manifest 并发、严格控制参数、失败 revision 统一不可读。
 - 全量 pytest（冻结时）：**587 passed / 12 skipped / 0 failed**（131.79 s）；28 工具 schema 与冻结前一致。
+- Windows x64：修正 2 个测试代码问题后 **586 passed / 13 skipped / 0 failed**（599 收集，220.78 s）；wheel/sdist 未改。
 
 ## 资产
 
