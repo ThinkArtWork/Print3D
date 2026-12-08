@@ -21,71 +21,6 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 
 <p align="center"><sub>120 × 80 × 22 mm 三格收纳盘 · build123d 脚本生成 · <code>model_preview</code> 渲染</sub></p>
 
-## 功能
-
-| 能力 | 说明 |
-| --- | --- |
-| **参数化建模** | 用 build123d 写脚本，输出 STL + STEP，返回水密性、壁厚、包围盒等真实几何检查 |
-| **多种输入** | 文字直接建模（默认，不需要图片）、概念图、参考图/草图、STL/GLB/OBJ、STEP、Blender bpy 脚本 |
-| **模型生成** | 云端：腾讯混元 3D（`hunyuan`）、Tripo AI（`tripo`）；本地部署：`generate_local`；本机 Blender：`blender_scene` 执行 bpy 脚本生成 mesh，并出 Cycles 四视图与 `.blend` |
-| **资产与版本** | 每个资产保留多个 revision、脚本、参考图和检查结果；四视图 PNG 和可旋转的 HTML 查看器 |
-| **证据与验证** | 可选 spec（v2）记录命名尺寸、孔/壁厚特征、公差和来源，STL/STEP 实测并给出 pass/fail；`model_measure` 量孔/壁厚/间隙，`model_diff` 比版本，`model_fit` 量两 revision 的间隙/干涉/孔轴配合；单视图 mask 轮廓比对（advisory）与 overlay，不依赖视觉模型 |
-| **工程图** | 从 STEP 投影第三角四视图，导出 SVG / DXF，带隐藏线 |
-| **可打印性** | 水密性、悬垂、支撑体积、薄壁、热床接触、0–100 评分，以及 24 向摆放排序 |
-| **切片** | OrcaSlicer / PrusaSlicer / Bambu Studio 适配；可覆盖层高、填充、墙数、温度、流量、压力提前、线宽、风扇 |
-| **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；支持多工具头和多材料槽 |
-| **安全** | 工作区路径沙箱、脚本静态审查 + 子进程资源限额、写操作确认串、密钥脱敏 |
-
-## 支持什么
-
-- **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
-- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本生成 mesh（Blender 4.2+，附带 Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`，以及可选的 GUI attach 与版本回退）。
-- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_scene`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
-- **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
-- **证据与验证**：spec 命名尺寸/公差/来源、孔与壁厚特征，STL/STEP 实测报告；`model_validate` 逐项判定；`model_measure` 量孔/壁厚/平面间隙；`model_diff` 比版本；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
-- **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
-- **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
-- **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
-
-## 0.5.2 修复（已发布）
-
-- `config.json` 的打印机合并改为**在锁内合并字段**：并发更新同一台打印机时，后写入者不会再回滚别人刚改的字段。
-- Windows 上 `msvcrt` 的锁冲突错误（`ERROR_LOCK_VIOLATION`）按“已被占用”处理，不再让 CLI/服务器启动直接报错。
-- 失败重建会清空该 revision 的产物映射（文件留作诊断），`asset_export` 不再导出上一版残留的 STL。
-- 新建任务先取得执行租约、再写 `job.json`，避免启动恢复把刚提交的任务误判为遗留任务。
-- 启动恢复只在服务器启动时执行；只读 CLI 命令不再改写遗留任务状态。
-- 切片记录区分**原始请求** `options` 与**规范化后的** `effective_options`；`effective` 块记录可证明的 profiles、统计和 warnings（`complete=false` 声明证据边界）。
-- `slice` 的控制参数改为严格解析：`allow_open` 只接受 JSON 布尔，`slot` 只接受整数或整数字符串，`timeout_s` 只接受非负有限数值；非法值在加载模型前返回 `invalid_argument`。
-- 失败 revision 对 `printability_check`、`orientation_plan`、`model_measure`、`model_fit` 也不再可读，与预览/校验/切片一致。
-
-## 0.5.0 变更（已发布）
-
-- `config.json` 写入增加跨进程锁（POSIX `flock` / Windows `msvcrt.locking`），两个进程同时保存打印机不再互相覆盖。
-- `send` 对切片时 `allow_open=True` 的结果再做一次源网格检查：开放/空网格不允许上传。
-- 本机 bridge token 目录在 POSIX 上创建为 `0700`，token 文件保持 `0600`。
-- 旧工具名（0.4.0 之前的 19 个）在 0.5.0 已从 MCP 面移除：不再注册、不可调用；迁移请用分组工具（`printer`/`slice`/`asset`/`recipe`/`image`/`generate`/`blender_scene`）；**没有兼容开关**。
-- G-code 解析拆到 `print3d/gcode.py`；新增核心旅程、配置并发写、默认工具面测试。
-
-## 0.4.3 修复（已通过 Windows 回归）
-
-- 失败构建现在标记为 `failed`，不再遮蔽上一版：`model_build` 失败不复制产物，`model_preview`/`model_measure`/切片默认跳到最近一个可用 revision，显式指定失败 revision 会报错。
-- `send` 改为显式就绪白名单：只有在线且 `idle/ready/standby/operational/finished` 的打印机接收新任务；`unknown/offline/error/preparing` 拒绝。
-- 打印机 HTTP 客户端不再跟随重定向：3xx 直接报错，避免 API Key/自定义头被转发到其它源。
-- 切片参数负数改为报错（0 仍表示未设置），不再静默忽略。
-- `printer_save` 默认合并：更新一个字段不会清空已配置的槽位、密钥环境变量或 `http` 配置；需要全量覆盖时传 `mode="replace"`。
-- OCC 实体有效性（`is_valid=false`）进入证据判决：网格闭合但实体无效时给 `warn`，不再显示 pass。
-
-## 0.4.2 更新与 Agent 集成
-
-2026-12-07 发布。重点是把工具面做成可分层的 Agent 集成面。
-
-- **工具分层**：`core`（12）/ `standard`（26）/ `all`（28，默认）；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不列出。
-- **Agent 集成**：`print3d://printers|assets|jobs|capabilities` 只读资源，加 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词；`print3d install-mcp` 一键写 Claude Desktop/Cursor/Gemini CLI/Windsurf/Claude Code/Codex（默认 dry-run）；`print3d bundle` 生成 `.mcpb`，附 Dockerfile。
-- **配方与技能**：5 个内置配方 + spec v2；`print3d-design`、`print3d-blender` skill 可安装。
-- **切片器**：新增 PrusaSlicer / Bambu Studio 适配；Bambu JSON 预设继承合并、Prusa 读 `.ini` 的 `bed_shape`，A1/MK4 床尺寸已回归。
-- **新工具**：`design_rules`（带出处规则）、`model_assembly`（STEP 装配接触图）、`model_report` 批注/before-after；`blender_scene` 支持渲染、`.blend`、facts、回退和可选 GUI attach。
-- **验证与边界**：全量测试与 ruff 通过；PrusaSlicer 2.9.7、Bambu Studio 02.09.02.62 真实二进制跑通切片；Windows x64 回归 488 passed / 0 failed（含 GUI attach）。Prusa/Bambu 尚未实机打印，详见 [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
-
 ## 安装
 
 需要 Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)；支持 macOS、Linux、Windows 10/11 x64。推荐从 [PyPI](https://pypi.org/project/Print3D/) 安装，不需要 clone 仓库。
@@ -190,6 +125,71 @@ uv sync --extra dev --extra cad
 ```
 
 `command` 必须能被 Agent 找到，且不能含 `~`；Windows 换成 `.venv\Scripts\print3d.exe` 的绝对路径，JSON 里的反斜杠要写成 `\\`。源码安装仅用于开发，普通用户优先用上面的 `uvx`。
+
+## 功能
+
+| 能力 | 说明 |
+| --- | --- |
+| **参数化建模** | 用 build123d 写脚本，输出 STL + STEP，返回水密性、壁厚、包围盒等真实几何检查 |
+| **多种输入** | 文字直接建模（默认，不需要图片）、概念图、参考图/草图、STL/GLB/OBJ、STEP、Blender bpy 脚本 |
+| **模型生成** | 云端：腾讯混元 3D（`hunyuan`）、Tripo AI（`tripo`）；本地部署：`generate_local`；本机 Blender：`blender_scene` 执行 bpy 脚本生成 mesh，并出 Cycles 四视图与 `.blend` |
+| **资产与版本** | 每个资产保留多个 revision、脚本、参考图和检查结果；四视图 PNG 和可旋转的 HTML 查看器 |
+| **证据与验证** | 可选 spec（v2）记录命名尺寸、孔/壁厚特征、公差和来源，STL/STEP 实测并给出 pass/fail；`model_measure` 量孔/壁厚/间隙，`model_diff` 比版本，`model_fit` 量两 revision 的间隙/干涉/孔轴配合；单视图 mask 轮廓比对（advisory）与 overlay，不依赖视觉模型 |
+| **工程图** | 从 STEP 投影第三角四视图，导出 SVG / DXF，带隐藏线 |
+| **可打印性** | 水密性、悬垂、支撑体积、薄壁、热床接触、0–100 评分，以及 24 向摆放排序 |
+| **切片** | OrcaSlicer / PrusaSlicer / Bambu Studio 适配；可覆盖层高、填充、墙数、温度、流量、压力提前、线宽、风扇 |
+| **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；支持多工具头和多材料槽 |
+| **安全** | 工作区路径沙箱、脚本静态审查 + 子进程资源限额、写操作确认串、密钥脱敏 |
+
+## 支持什么
+
+- **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
+- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本生成 mesh（Blender 4.2+，附带 Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`，以及可选的 GUI attach 与版本回退）。
+- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_scene`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
+- **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
+- **证据与验证**：spec 命名尺寸/公差/来源、孔与壁厚特征，STL/STEP 实测报告；`model_validate` 逐项判定；`model_measure` 量孔/壁厚/平面间隙；`model_diff` 比版本；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
+- **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
+- **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
+- **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
+
+## 0.5.2 修复（已发布）
+
+- `config.json` 的打印机合并改为**在锁内合并字段**：并发更新同一台打印机时，后写入者不会再回滚别人刚改的字段。
+- Windows 上 `msvcrt` 的锁冲突错误（`ERROR_LOCK_VIOLATION`）按“已被占用”处理，不再让 CLI/服务器启动直接报错。
+- 失败重建会清空该 revision 的产物映射（文件留作诊断），`asset_export` 不再导出上一版残留的 STL。
+- 新建任务先取得执行租约、再写 `job.json`，避免启动恢复把刚提交的任务误判为遗留任务。
+- 启动恢复只在服务器启动时执行；只读 CLI 命令不再改写遗留任务状态。
+- 切片记录区分**原始请求** `options` 与**规范化后的** `effective_options`；`effective` 块记录可证明的 profiles、统计和 warnings（`complete=false` 声明证据边界）。
+- `slice` 的控制参数改为严格解析：`allow_open` 只接受 JSON 布尔，`slot` 只接受整数或整数字符串，`timeout_s` 只接受非负有限数值；非法值在加载模型前返回 `invalid_argument`。
+- 失败 revision 对 `printability_check`、`orientation_plan`、`model_measure`、`model_fit` 也不再可读，与预览/校验/切片一致。
+
+## 0.5.0 变更（已发布）
+
+- `config.json` 写入增加跨进程锁（POSIX `flock` / Windows `msvcrt.locking`），两个进程同时保存打印机不再互相覆盖。
+- `send` 对切片时 `allow_open=True` 的结果再做一次源网格检查：开放/空网格不允许上传。
+- 本机 bridge token 目录在 POSIX 上创建为 `0700`，token 文件保持 `0600`。
+- 旧工具名（0.4.0 之前的 19 个）在 0.5.0 已从 MCP 面移除：不再注册、不可调用；迁移请用分组工具（`printer`/`slice`/`asset`/`recipe`/`image`/`generate`/`blender_scene`）；**没有兼容开关**。
+- G-code 解析拆到 `print3d/gcode.py`；新增核心旅程、配置并发写、默认工具面测试。
+
+## 0.4.3 修复（已通过 Windows 回归）
+
+- 失败构建现在标记为 `failed`，不再遮蔽上一版：`model_build` 失败不复制产物，`model_preview`/`model_measure`/切片默认跳到最近一个可用 revision，显式指定失败 revision 会报错。
+- `send` 改为显式就绪白名单：只有在线且 `idle/ready/standby/operational/finished` 的打印机接收新任务；`unknown/offline/error/preparing` 拒绝。
+- 打印机 HTTP 客户端不再跟随重定向：3xx 直接报错，避免 API Key/自定义头被转发到其它源。
+- 切片参数负数改为报错（0 仍表示未设置），不再静默忽略。
+- `printer_save` 默认合并：更新一个字段不会清空已配置的槽位、密钥环境变量或 `http` 配置；需要全量覆盖时传 `mode="replace"`。
+- OCC 实体有效性（`is_valid=false`）进入证据判决：网格闭合但实体无效时给 `warn`，不再显示 pass。
+
+## 0.4.2 更新与 Agent 集成
+
+2026-12-07 发布。重点是把工具面做成可分层的 Agent 集成面。
+
+- **工具分层**：`core`（12）/ `standard`（26）/ `all`（28，默认）；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不列出。
+- **Agent 集成**：`print3d://printers|assets|jobs|capabilities` 只读资源，加 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词；`print3d install-mcp` 一键写 Claude Desktop/Cursor/Gemini CLI/Windsurf/Claude Code/Codex（默认 dry-run）；`print3d bundle` 生成 `.mcpb`，附 Dockerfile。
+- **配方与技能**：5 个内置配方 + spec v2；`print3d-design`、`print3d-blender` skill 可安装。
+- **切片器**：新增 PrusaSlicer / Bambu Studio 适配；Bambu JSON 预设继承合并、Prusa 读 `.ini` 的 `bed_shape`，A1/MK4 床尺寸已回归。
+- **新工具**：`design_rules`（带出处规则）、`model_assembly`（STEP 装配接触图）、`model_report` 批注/before-after；`blender_scene` 支持渲染、`.blend`、facts、回退和可选 GUI attach。
+- **验证与边界**：全量测试与 ruff 通过；PrusaSlicer 2.9.7、Bambu Studio 02.09.02.62 真实二进制跑通切片；Windows x64 回归 488 passed / 0 failed（含 GUI attach）。Prusa/Bambu 尚未实机打印，详见 [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
 
 ## 尚未实现
 
