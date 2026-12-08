@@ -17,9 +17,18 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 
 </div>
 
-![120 × 80 × 22 mm 三格收纳盘](https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/parts-tray.png)
-
-<p align="center"><sub>120 × 80 × 22 mm 三格收纳盘 · build123d 脚本生成 · <code>model_preview</code> 渲染</sub></p>
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/parts-tray.png" alt="120 × 80 × 22 mm 三格收纳盘" width="440">
+      <br><sub>120 × 80 × 22 mm 三格收纳盘 · build123d 脚本生成 · <code>model_preview</code> 渲染</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/temple.png" alt="三层中式楼阁" width="440">
+      <br><sub>三层中式楼阁 · Blender 脚本 <a href="https://github.com/ThinkArtWork/Print3D/blob/main/docs/examples/build_temple.py"><code>build_temple.py</code></a> 生成 · Blender EEVEE 渲染</sub>
+    </td>
+  </tr>
+</table>
 
 ## 功能
 
