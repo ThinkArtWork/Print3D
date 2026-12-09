@@ -17,6 +17,7 @@ from typing import Any
 
 from . import processes
 from .errors import ErrorCode, InvalidArgument, NotFound
+from .numbers import is_finite_number
 
 WORKER = Path(__file__).with_name("cad_worker.py")
 DEFAULT_TIMEOUT_S = 120.0
@@ -164,8 +165,8 @@ def run_script(
             f"model script not found: {script}",
             hint="Call write_script first, or pass an existing model.py path.",
         )
-    if timeout_s <= 0:
-        raise InvalidArgument("timeout_s must be positive")
+    if not is_finite_number(timeout_s) or timeout_s <= 0:
+        raise InvalidArgument("timeout_s must be a positive finite number")
     input_path = Path(input_step).expanduser().resolve() if input_step else None
     if input_path is not None and not input_path.is_file():
         raise NotFound(

@@ -29,6 +29,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from .errors import AdapterUnavailable, AdapterUnknown, InvalidArgument
+from .numbers import is_finite_number
 
 MAX_MODEL_BYTES = 150 * 1024 * 1024
 MAX_REDIRECTS = 3
@@ -619,8 +620,8 @@ def to_stl(data: bytes, suffix: str, *, scale: float = 1.0) -> bytes:
     """Convert a provider mesh to binary STL, applying ``scale`` in all cases."""
 
     suffix = suffix.lower()
-    if scale <= 0:
-        raise InvalidArgument("scale must be positive")
+    if not is_finite_number(scale) or scale <= 0:
+        raise InvalidArgument("scale must be a positive finite number")
     if suffix == ".stl" and scale == 1.0:
         return data
     try:

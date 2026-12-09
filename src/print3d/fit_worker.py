@@ -228,22 +228,36 @@ def main() -> int:
         return 0
 
     distance = None
+    distance_error = None
     try:
         extrema = BRepExtrema_DistShapeShape(first, second)
         extrema.Perform()
         if extrema.IsDone():
-            distance = _round(extrema.Value(), 4)
-    except Exception:  # pragma: no cover - defensive for unusual OCCT builds
-        distance = None
+            candidate = _round(extrema.Value(), 4)
+            if math.isfinite(candidate):
+                distance = candidate
+            else:
+                distance_error = "BRepExtrema_DistShapeShape returned a non-finite distance"
+        else:
+            distance_error = "BRepExtrema_DistShapeShape did not complete"
+    except Exception as exc:  # pragma: no cover - defensive for unusual OCCT builds
+        distance_error = f"{type(exc).__name__}: {exc}"
 
-    interference = 0.0
+    interference = None
+    interference_error = None
     try:
         common = BRepAlgoAPI_Common(first, second)
         common.Build()
         if common.IsDone():
-            interference = _round(_volume(common.Shape()), 4)
-    except Exception:  # pragma: no cover - defensive for unusual OCCT builds
-        interference = 0.0
+            candidate = _round(_volume(common.Shape()), 4)
+            if math.isfinite(candidate):
+                interference = candidate
+            else:
+                interference_error = "BRepAlgoAPI_Common returned a non-finite volume"
+        else:
+            interference_error = "BRepAlgoAPI_Common did not complete"
+    except Exception as exc:  # pragma: no cover - defensive for unusual OCCT builds
+        interference_error = f"{type(exc).__name__}: {exc}"
 
     holes, shafts = _cylinders(first)
     _, second_shafts = _cylinders(second)
@@ -252,8 +266,17 @@ def main() -> int:
         result_path,
         {
             "ok": True,
+            # ``ok`` means the worker produced a payload; ``complete`` means both
+            # independent measurements succeeded.  The flat values stay for
+            # backwards compatibility, but callers must use the explicit success
+            # flags rather than an ``or 0.0`` fallback.
+            "complete": distance is not None and interference is not None,
             "min_distance_mm": distance,
+            "min_distance_ok": distance is not None,
+            "min_distance_error": distance_error,
             "interference_volume_mm3": interference,
+            "interference_ok": interference is not None,
+            "interference_error": interference_error,
             "holes": holes,
             "shafts": second_shafts,
             "pairs": pairs,

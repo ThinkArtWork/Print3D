@@ -95,12 +95,36 @@ def _check(
     }
 
 
+def _measurement(payload: dict[str, Any], key: str) -> float | None:
+    """Return a finite measured value, or None when the worker could not measure it.
+
+    A real measurement may be ``0.0``; only ``None`` means unknown, so callers
+    must not turn a missing value into zero.
+    """
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _measurement_error(payload: dict[str, Any], key: str) -> str:
+    error = payload.get(f"{key.removesuffix('_mm3').removesuffix('_mm')}_error")
+    return f" ({error})" if error else ""
+
+
 def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     kind = spec["type"]
     if kind == "clearance":
-        measured = payload.get("min_distance_mm")
-        if not isinstance(measured, (int, float)):
-            return _check(spec, status="needs_evidence", measured=None, expected=spec, detail="minimum distance is unavailable")
+        measured = _measurement(payload, "min_distance_mm")
+        if measured is None:
+            return _check(
+                spec,
+                status="needs_evidence",
+                measured=None,
+                expected=spec,
+                detail="minimum distance is unavailable" + _measurement_error(payload, "min_distance_mm"),
+            )
         nominal = float(spec["nominal_mm"])
         tolerance = float(spec["tolerance_mm"])
         if measured < nominal - tolerance:
@@ -112,13 +136,21 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         return _check(
             spec,
             status=status,
-            measured=round(float(measured), 3),
+            measured=round(measured, 3),
             expected={"nominal_mm": nominal, "tolerance_mm": tolerance},
             detail=f"closest surface distance {measured:.3f} mm (nominal {nominal:g} ± {tolerance:g})",
         )
 
     if kind == "interference":
-        measured = float(payload.get("interference_volume_mm3") or 0.0)
+        measured = _measurement(payload, "interference_volume_mm3")
+        if measured is None:
+            return _check(
+                spec,
+                status="needs_evidence",
+                measured=None,
+                expected=spec,
+                detail="interference volume is unavailable" + _measurement_error(payload, "interference_volume_mm3"),
+            )
         limit = float(spec["max_volume_mm3"])
         if measured > limit:
             status = "fail"
@@ -144,8 +176,19 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
             detail="no parallel hole/shaft pair was found; place both parts in the same assembly frame",
         )
     pair = min(pairs, key=lambda item: (item.get("axis_offset_mm", 0.0), -item.get("clearance_mm", 0.0)))
-    clearance = float(pair["clearance_mm"])
-    offset = float(pair["axis_offset_mm"])
+    try:
+        clearance = float(pair["clearance_mm"])
+        offset = float(pair["axis_offset_mm"])
+    except (KeyError, TypeError, ValueError):
+        clearance = offset = float("nan")
+    if not math.isfinite(clearance) or not math.isfinite(offset):
+        return _check(
+            spec,
+            status="needs_evidence",
+            measured=None,
+            expected=spec,
+            detail="hole/shaft clearance is unavailable",
+        )
     nominal = float(spec["nominal_clearance_mm"])
     tolerance = float(spec["tolerance_mm"])
     max_offset = float(spec["max_offset_mm"])
@@ -264,6 +307,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             },
             "checks": results,
             "summary": summary,
+            "measurements_complete": payload.get("complete"),
             "measurements": {
                 "min_distance_mm": payload.get("min_distance_mm"),
                 "interference_volume_mm3": payload.get("interference_volume_mm3"),

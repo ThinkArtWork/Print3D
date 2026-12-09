@@ -505,7 +505,7 @@ blender_scene(action="build", name="rounded-tray", confirm="BLENDER rounded-tray
 Run in an open Blender GUI:
 
 ```text
-blender_scene(action="attach", port=9876, ops=[
+blender_scene(action="attach", port=9876, confirm="ATTACH 9876", ops=[
   {"op": "torus", "major_radius": 20, "minor_radius": 4, "name": "ring"},
   {"op": "paint", "target": "ring", "color": "#C0392B"},
   {"op": "smooth", "target": "ring"},
@@ -516,14 +516,14 @@ Call rules:
 
 - Units are millimetres; parts sit on `z = 0` unless `at` says otherwise. An omitted `target` acts on the part touched last.
 - `cut` / `unite` / `intersect` require `target`: the most recent object is usually the cutter, so omitting it cuts the wrong way.
-- Pass exactly one of `script=` and `ops=`; `build` needs the exact `confirm="BLENDER <name|asset_id>"`. The op table covers primitives, transforms, modifiers, booleans, bevels and materials; vertex-level edits, imported meshes and per-face work still need `script=`.
+- Pass exactly one of `script=` and `ops=`; `build` needs the exact `confirm="BLENDER <name|asset_id>"`. `attach` without a script is a read-only probe and needs no confirmation; `attach` with `script=` / `ops=` executes in the live GUI and writes a screenshot, so it needs `confirm="ATTACH <port>"`. `rollback` needs `confirm="ROLLBACK <asset_id>"`; a mismatch changes no revision. The op table covers primitives, transforms, modifiers, booleans, bevels and materials; vertex-level edits, imported meshes and per-face work still need `script=`.
 - Suits chamfers, booleans, arrays, modifiers and Blender's own modelling tools; build123d is not involved.
 - Requires Blender 4.2+ (4.0/4.1 are untested, 3.x lacks `wm.stl_export`). `print3d doctor` and `capabilities` report the version found.
 - Only `MESH` objects are exported. Remember to delete helper objects used for boolean cuts, empties, cameras and lights, or they end up in the STL as well.
 - Image input: `blender_scene(action="build", image="/path/ref.png", ...)`; the script receives the same path after `--` in `sys.argv`.
 - Append a revision with `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`.
-- One entry point: `build` creates a revision, `inspect` shows scene facts/evidence, `rollback` restores an older revision (later built revisions become `rolled_back`; files stay on disk), `attach` drives an open Blender GUI (optional), and `ops` returns the read-only verb table.
-- `attach` needs `src/print3d/blender_addon.py` installed in Blender and the Print3D Bridge addon enabled (listens on `127.0.0.1:9876`). The addon writes a one-time token to `~/.print3d/bridge-token` (override with `PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts loopback peers. The client also verifies the bridge identity and returns `available=false, reason="foreign_bridge"` when another bridge owns port 9876, pointing back to headless builds. Scripts pass the static safety check first; without a GUI `attach` returns `available=false` and headless `build` is unaffected.
+- One entry point: `build` creates a revision, `inspect` shows scene facts/evidence, `rollback` restores an older revision (later built revisions become `rolled_back`; files stay on disk; needs `confirm="ROLLBACK <asset_id>"`), `attach` drives an open Blender GUI (optional; a scriptless call is a read-only probe, a script call needs `confirm="ATTACH <port>"`), and `ops` returns the read-only verb table.
+- `attach` needs `src/print3d/blender_addon.py` installed in Blender and the Print3D Bridge addon enabled (listens on `127.0.0.1:9876`). The addon writes a one-time token to `~/.print3d/bridge-token` (override with `PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts loopback peers. The client also verifies the bridge identity and returns `available=false, reason="foreign_bridge"` when another bridge owns port 9876, pointing back to headless builds. Scripts pass the static safety check first; without a GUI `attach` returns `available=false` and headless `build` is unaffected. A scripted `attach` that actually ran reports `writes_performed=true`, instead of guessing from whether a screenshot came back.
 - The old `blender_run` name is removed in 0.5.0: not registered, not callable; use `blender_scene(action="build", ...)`.
 - Rendering defaults to `render="views"`: four 400×300, 16 spp Cycles views in about 5 seconds. `"hero"` is one 1200×900, 64 spp close-up; `"turntable"` renders eight orbit frames plus a GIF; `"none"` disables rendering. A failed render never fails the build; it shows up in `warnings` / `render.error`.
 - `save_blend=False` skips `scene.blend`; internal callers such as `mesh_fit` already disable rendering.

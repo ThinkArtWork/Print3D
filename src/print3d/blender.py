@@ -34,6 +34,7 @@ from . import processes
 from .cad import clean_env
 from .errors import ErrorCode, InvalidArgument
 from .mesh import stats_for_stl
+from .numbers import is_finite_number
 from .render import (
     RenderSpec,
     parse_result,
@@ -280,8 +281,8 @@ def run_blender(
     :class:`RenderSpec` or a mode name (``none``/``views``/``hero``/``turntable``).
     """
 
-    if timeout_s <= 0:
-        raise InvalidArgument("timeout must be positive")
+    if not is_finite_number(timeout_s) or timeout_s <= 0:
+        raise InvalidArgument("timeout must be a positive finite number")
     if not script and not import_stl:
         raise InvalidArgument(
             "Pass a bpy script= or an import_stl= file",

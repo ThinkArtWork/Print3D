@@ -49,7 +49,7 @@ def mesh_stats(triangles: np.ndarray) -> dict[str, Any]:
 
     # Manifoldness: merge vertices at 0.1 µm, count undirected edge uses.
     quantised = np.round(vertices, 4)
-    _, inverse = np.unique(quantised, axis=0, return_inverse=True)
+    unique, inverse = np.unique(quantised, axis=0, return_inverse=True)
     faces = inverse.reshape(-1, 3).astype(np.int64)
     # Drop faces whose vertices collapse onto fewer than three points; keeping
     # them would add phantom boundary or non-manifold edges.
@@ -63,7 +63,7 @@ def mesh_stats(triangles: np.ndarray) -> dict[str, Any]:
     if faces.size:
         edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
         edges = np.sort(edges, axis=1)
-        n_vertices = int(inverse.max()) + 1 if inverse.size else 0
+        n_vertices = len(unique)
         keys = edges[:, 0] * max(n_vertices, 1) + edges[:, 1]
         _, counts = np.unique(keys, return_counts=True)
         boundary = int((counts == 1).sum())
@@ -73,7 +73,7 @@ def mesh_stats(triangles: np.ndarray) -> dict[str, Any]:
 
     return {
         "triangles": int(len(tris)),
-        "vertices": int(len(np.unique(quantised, axis=0))),
+        "vertices": int(len(unique)),
         "bbox_mm": [_num(value) for value in size],
         "bbox_min_mm": [_num(value) for value in bbox_min],
         "bbox_max_mm": [_num(value) for value in bbox_max],

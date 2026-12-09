@@ -2,9 +2,9 @@
 
 Hosts use ``readOnlyHint``/``destructiveHint``/``idempotentHint`` to decide
 whether a call needs confirmation, whether it can be retried, and whether it
-touches the outside world.  The hints live here instead of in 32 decorators so
-one table stays reviewable; ``install`` wraps ``FastMCP.tool`` once, before the
-registrars run.
+touches the outside world.  The hints live here instead of in one decorator per
+registrar so one table stays reviewable; the registration policy wraps ``FastMCP.tool``
+once, before the registrars run.
 
 Only live tools belong in these tables.  A retired name (``tiers.LEGACY``) is
 never registered, so keeping it here would be dead weight that also hides the

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,6 +81,14 @@ def _status(distance: float, interference: float, gap_mm: float) -> str:
     return "clear"
 
 
+def _measurement(value: Any) -> float | None:
+    """Accept only a finite real measurement; bool and missing values are unknown."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def contact_graph(
     parts: list[Part],
     *,
@@ -116,8 +125,34 @@ def contact_graph(
                     }
                 )
                 continue
-            distance = float(result.payload.get("min_distance_mm") or 0.0)
-            interference = float(result.payload.get("interference_volume_mm3") or 0.0)
+            distance = _measurement(result.payload.get("min_distance_mm"))
+            interference = _measurement(result.payload.get("interference_volume_mm3"))
+            if distance is None or interference is None:
+                missing = []
+                if distance is None:
+                    missing.append("minimum distance")
+                if interference is None:
+                    missing.append("interference volume")
+                errors = [
+                    error
+                    for error in (
+                        result.payload.get("min_distance_error"),
+                        result.payload.get("interference_error"),
+                    )
+                    if error
+                ]
+                pairs.append(
+                    {
+                        "a": {"asset_id": first.asset_id, "revision": first.revision},
+                        "b": {"asset_id": second.asset_id, "revision": second.revision},
+                        "label": label,
+                        "status": "unknown",
+                        "min_distance_mm": round(distance, 3) if distance is not None else None,
+                        "interference_volume_mm3": round(interference, 3) if interference is not None else None,
+                        "error": "; ".join(errors) or f"measurement unavailable: {', '.join(missing)}",
+                    }
+                )
+                continue
             pairs.append(
                 {
                     "a": {"asset_id": first.asset_id, "revision": first.revision},
