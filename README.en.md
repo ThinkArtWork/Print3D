@@ -56,6 +56,17 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
+## Fixes in 0.5.3 (released)
+
+- Blender STL import now uses **1 Blender unit = 1 mm**; a 20 mm cube no longer becomes 0.02 mm, with a real Blender import→export round-trip test.
+- Blender repair runs before bounds/facts/materials; facts record `repaired` / `repair_failed` / `imported` / `original`, and `bmesh` is released in `try/finally`.
+- `model_fit` / assembly return `None` with `needs_evidence` / `unknown` when a distance or interference measurement fails, instead of writing `0.0`; a legitimate double `0.0` still means contact.
+- `size_mm`, `max_dimension_mm`, `progress`, cloud/local scale, `timeout` and drawing entry points reject NaN/Inf.
+- Bambu MQTT uses the effective timeout, checks the publish return code, and no longer reports a wait that did not happen.
+- A scripted `blender_scene` `attach` needs `confirm="ATTACH <port>"`; `rollback` needs `confirm="ROLLBACK <asset_id>"`; a script-free attach remains a read-only probe.
+- Removed the unreachable duplicate background-build branch in `scene_dispatch`; the tier filter restores `server.tool` on exit, preventing repeated wrapping.
+- `feature_report` returns `not_applicable` for an empty list; process timeout/cancel cleanup shares one path; mesh stats reuse the unique result and wall percentiles are computed once.
+
 ## Fixes in 0.5.2 (released)
 
 - Printer merges in `config.json` now happen **inside the lock**, field by field: a concurrent update can no longer roll back a field another writer just changed.

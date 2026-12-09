@@ -56,6 +56,17 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
+## 0.5.3 修复（已发布）
+
+- Blender STL 导入统一为 **1 Blender unit = 1 mm**，20 mm 立方体不再变成 0.02 mm；新增真实 Blender 导入→导出往返测试。
+- Blender repair 提前到 bounds/facts/材质之前，facts 记录 `repaired` / `repair_failed` / `imported` / `original`；`bmesh` 用 `try/finally` 释放。
+- `model_fit` / assembly 在距离或干涉测量失败时返回 `None` 与 `needs_evidence` / `unknown`，不再把失败写成 `0.0`；合法的双 `0.0` 仍表示 contact。
+- `size_mm`、`max_dimension_mm`、`progress`、云/本地缩放、`timeout` 和 drawing 等入口拒绝 NaN/Inf。
+- Bambu MQTT 使用实际生效的超时，检查 publish 返回码，错误文案不再声称等待了并未等待的时间。
+- `blender_scene` 的带脚本 `attach` 需要 `confirm="ATTACH <port>"`，`rollback` 需要 `confirm="ROLLBACK <asset_id>"`；无脚本 attach 仍是只读探针。
+- 删除 `scene_dispatch` 不可达的重复后台构建分支；tier 过滤退出时恢复 `server.tool`，避免重复包装。
+- `feature_report` 空列表返回 `not_applicable`；进程超时/取消收尾共用一套逻辑；mesh 统计复用 unique，wall 分位数一次计算。
+
 ## 0.5.2 修复（已发布）
 
 - `config.json` 的打印机合并改为**在锁内合并字段**：并发更新同一台打印机时，后写入者不会再回滚别人刚改的字段。
