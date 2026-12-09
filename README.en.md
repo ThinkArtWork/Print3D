@@ -207,7 +207,7 @@ uv sync --extra dev --extra cad
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests but have not been fully verified on that hardware; the Snapmaker U1 is the only hardware-verified target.
-- **A stable release**: the project is Alpha. The latest published release is `0.5.2`, installable with the pinned `uvx` command above. Alpha versions may include breaking changes — read the release notes before upgrading.
+- **A stable release**: the project is Alpha. The latest GitHub Release is `0.5.3`; the PyPI stable install is still `0.5.2` until 0.5.3 is uploaded. Alpha versions may include breaking changes — read the release notes before upgrading.
 
 ## Version history
 
@@ -215,6 +215,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 
 | Version | Released | Install | Notes |
 | --- | --- | --- | --- |
+| 0.5.3 | 2026-12-09 | — (PyPI pending) | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.3) |
 | 0.5.2 | 2026-12-08 | `print3d[cad]==0.5.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.2) |
 | 0.5.0 | 2026-12-06 | `print3d[cad]==0.5.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.0) |
 | 0.4.2 | 2026-12-06 | `print3d[cad]==0.4.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2) |
@@ -222,7 +223,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
+0.5.3 has a GitHub Release; the `print3d[cad]==0.5.3` install command will be added after the PyPI upload. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
 
 ## Acknowledgements
 
