@@ -211,6 +211,8 @@ class BlenderResult:
     warnings: list[str] = field(default_factory=list)
     #: ``{"index", "total", "verb", "at_s"}`` per ``PRINT3D_OP`` marker.
     ops: list[dict[str, Any]] = field(default_factory=list)
+    #: True when the host asked to stop the build and the process tree was killed.
+    cancelled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -219,6 +221,7 @@ class BlenderResult:
             "exit_code": self.exit_code,
             "duration_s": round(self.duration_s, 3),
             "timed_out": self.timed_out,
+            "cancelled": self.cancelled,
             "version": self.version,
             "checks": self.checks,
             "artifacts": sorted(self.artifacts),
@@ -268,6 +271,7 @@ def run_blender(
     render: RenderSpec | str = "views",
     import_stl: str | Path | None = None,
     save_blend: bool = True,
+    cancel: threading.Event | None = None,
 ) -> BlenderResult:
     """Run the Blender passes, then export, inspect and (optionally) render.
 
@@ -379,9 +383,22 @@ def run_blender(
             env=env,
             timeout=timeout_s,
             on_stdout_line=observe,
+            cancel=cancel,
         )
     if bounded.start_error is not None:
         return BlenderResult(ok=False, error=f"Could not start Blender: {bounded.start_error}")
+    if bounded.cancelled:
+        return BlenderResult(
+            ok=False,
+            exit_code=None,
+            duration_s=bounded.duration_s,
+            stdout=bounded.stdout[-max_output_chars:],
+            stderr=bounded.stderr[-max_output_chars:],
+            cancelled=True,
+            ops=ops,
+            error="Blender build cancelled by request",
+            hint="Re-run blender_scene(action='build', ...) when you are ready; nothing was kept.",
+        )
     if bounded.timed_out:
         return BlenderResult(
             ok=False,

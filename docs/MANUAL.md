@@ -443,6 +443,14 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
 
 #### op 程序示例
 
+长构建可以传 `background=True`：工具立即返回 `job_id`，用 `job_status` 轮询完成；取消用：
+
+```text
+blender_scene(action="cancel", job_id="j_…", confirm="CANCEL j_…")
+```
+
+取消会终止 Blender 进程树，并把该 revision 标记为 `failed`；半成品不会留在 revision 上。该取消只对 `background=True` 启动的 Blender 构建有效。
+
 op 表只编译、不执行：`ops` 生成的 bpy 脚本仍走同一套安全检查、导出、修复、渲染和版本管理。`blender_scene(action="ops")` 返回每个 verb 的键、默认值和一条可运行示例。下面四个 build 程序已在真机 Blender 上验证（watertight，包围盒与标称一致）。
 
 `ops` 编译出的脚本会在每一步前打印 `PRINT3D_OP i/N <verb>`；宿主逐行读取 stdout，结果里的 `ops` 给出每步的相对耗时（`at_s`），超时错误会指出卡在哪个 op。Blender 并发默认上限 2，可用环境变量 `PRINT3D_BLENDER_CONCURRENCY` 调整；超过上限的构建排队，不会同时抢内存。
