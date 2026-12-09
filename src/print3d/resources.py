@@ -136,8 +136,8 @@ def register_prompts(server: FastMCP, rt: Runtime) -> None:
             "3. Call model_build, then model_preview; compare with the requirement.\n"
             "4. Call model_measure and model_validate; fix the script while any "
             "measured dimension or feature is out of tolerance.\n"
-            "5. Call printability_check, then slice_plan; only slice_run and send "
-            "after the plan reports ready.\n\n"
+            "5. Call printability_check, then slice(action='plan'); only "
+            "slice(action='run') and send after the plan reports ready.\n\n"
             "Never guess a measured value: measure it, or mark it as an assumption "
             "with evidence 'assumed'. Sending to a printer requires the exact "
             "confirm string and the user's approval."
@@ -156,9 +156,9 @@ def register_prompts(server: FastMCP, rt: Runtime) -> None:
             "2. Call model_validate (the stored spec is used automatically) and "
             "model_measure; report any fail/needs_evidence and the measured values.\n"
             "3. Call printability_check with the target and list blocking issues.\n"
-            f"4. Call slice_plan{f' with target={target!r}' if target else ''} and "
+            f"4. Call slice(action='plan'){f' with target={target!r}' if target else ''} and "
             "confirm ready=true, the bed fit and the estimated time/material.\n"
-            "5. Stop and ask the user before slice_run or send. Summarise: measured "
+            "5. Stop and ask the user before slice(action='run') or send. Summarise: measured "
             "dimensions, spec status, printability issues, slice plan warnings."
         )
 
@@ -180,7 +180,7 @@ def register_prompts(server: FastMCP, rt: Runtime) -> None:
             "4. Write the change as a new revision (asset_id=..., not a new asset), "
             "build it and validate it again.\n"
             "5. Ask before reprinting. Do not claim the fix worked until the new "
-            "revision passes model_validate and slice_plan."
+            "revision passes model_validate and slice(action='plan')."
         )
 
     @server.prompt(
@@ -191,12 +191,14 @@ def register_prompts(server: FastMCP, rt: Runtime) -> None:
     def choose_recipe(requirement: str) -> str:
         return (
             f"Pick a starting point for: {requirement}\n\n"
-            "1. Call recipe_list and read the parameters of the closest recipe "
-            "(bracket, enclosure, adapter, spacer, calibration).\n"
-            "2. Call recipe_render with your dimensions; it returns a build123d "
-            "script without writing files.\n"
-            "3. Review the script (especially the spec it suggests), then call "
-            "model_write with that script and a spec, and continue with model_build.\n"
+            "1. Call recipe(action='list') and read the parameters and engine of the "
+            "closest recipe (build123d: bracket, enclosure, adapter, spacer, "
+            "calibration; Blender: knob, cable_clip, rounded_tray).\n"
+            "2. Call recipe(action='render') with your dimensions; it returns a "
+            "script plus a suggested spec without writing files.\n"
+            "3. Review the script and spec, then store it: engine='cad' goes to "
+            "model_write + model_build, engine='blender' goes to "
+            "blender_scene(action='build').\n"
             "Do not edit the generated script blindly: every number must come from "
             "the requirement or a stated assumption."
         )

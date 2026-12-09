@@ -1,9 +1,23 @@
 """Built-in parametric recipes.
 
-A recipe is a small, reviewed build123d script plus a suggested spec.  It is
-not a generator that writes assets: ``recipe_render`` returns the script and
-the host decides whether to store it with ``model_write``.  That keeps the
-recipe surface deterministic and auditable.
+A recipe is a small, reviewed script plus a suggested spec.  It is not a
+generator that writes assets: ``recipe_render`` returns the script and the host
+decides whether to store it.  That keeps the recipe surface deterministic and
+auditable.
+
+Two engines share the surface:
+
+``cad``
+    A ``build123d`` script with a ``build_part()`` function.  The host stores it
+    with ``model_write`` and runs ``model_build``.
+``blender``
+    A ``bpy`` script, same ``build_part()`` contract, that the host hands to
+    ``blender_scene(action="build")``.  Worth a recipe when the shape needs a
+    bevel, a boolean on a dense mesh, or a rounded profile that is awkward to
+    express as a 2D sketch.
+
+Both engines produce the same ``PARAMS`` + ``build_part()`` shape so a model
+that has learned one recipe can read the other without relearning.
 """
 
 from __future__ import annotations
@@ -13,8 +27,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .blender_policy import check_blender_script
 from .errors import InvalidArgument
 from .script_policy import check_script, summarise
+
+#: Engines a recipe can target; the value is the engine name in the payload.
+ENGINES: tuple[str, ...] = ("cad", "blender")
 
 
 @dataclass(frozen=True)
@@ -24,19 +42,46 @@ class Recipe:
     description: str
     params: dict[str, float]
     build: Callable[[dict[str, float]], tuple[str, dict[str, Any]]]
+    engine: str = "cad"
+
+
+def _params_block(params: dict[str, float]) -> str:
+    return ",\n".join(f'    "{key}": {value!r}' for key, value in params.items())
+
+
+def _indent(body: str) -> str:
+    return "\n".join(
+        f"    {line}" if line else ""
+        for line in textwrap.dedent(body).strip().splitlines()
+    )
 
 
 def _script(params: dict[str, float], body: str) -> str:
-    rendered = ",\n".join(f'    "{key}": {value!r}' for key, value in params.items())
     return (
         "from build123d import *\n\n"
-        f"PARAMS = {{\n{rendered},\n}}\n\n\n"
+        f"PARAMS = {{\n{_params_block(params)},\n}}\n\n\n"
         "def build_part():\n"
-        + "\n".join(
-            f"    {line}" if line else ""
-            for line in textwrap.dedent(body).strip().splitlines()
-        )
+        + _indent(body)
         + "\n"
+    )
+
+
+def _blender_script(params: dict[str, float], body: str, *, bmesh: bool = False) -> str:
+    """A bpy script with the same PARAMS/build_part() contract as a CAD recipe.
+
+    ``build_part()`` is called at module level: Blender runs the file as a
+    script, there is no runner to invoke the function afterwards.
+    """
+
+    imports = "import bpy\n" + ("import bmesh\n" if bmesh else "")
+    return (
+        imports
+        + "\n"
+        + f"PARAMS = {{\n{_params_block(params)},\n}}\n\n"
+        + "# Units are millimetres: one Blender unit is one millimetre, base at z = 0.\n"
+        + "def build_part():\n"
+        + _indent(body)
+        + "\n\n\nbuild_part()\n"
     )
 
 
@@ -218,6 +263,228 @@ def _calibration(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
     return _script(p, body), spec
 
 
+def _knob(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
+    body = """
+    diameter = PARAMS["diameter"]
+    height = PARAMS["height"]
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=96,
+        radius=diameter / 2,
+        depth=height,
+        location=(0.0, 0.0, height / 2),
+    )
+    knob = bpy.context.object
+    knob.name = "knob"
+
+    bevel = knob.modifiers.new("chamfer", "BEVEL")
+    bevel.width = PARAMS["chamfer"]
+    bevel.segments = 4
+    bevel.limit_method = "ANGLE"
+    bpy.context.view_layer.objects.active = knob
+    bpy.ops.object.modifier_apply(modifier=bevel.name)
+
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=64,
+        radius=PARAMS["shaft_d"] / 2,
+        depth=height + 2.0,
+        location=(0.0, 0.0, height / 2),
+    )
+    shaft = bpy.context.object
+    shaft.name = "shaft_slot"
+    cut = knob.modifiers.new("shaft", "BOOLEAN")
+    cut.operation = "DIFFERENCE"
+    cut.solver = "EXACT"
+    cut.object = shaft
+    bpy.context.view_layer.objects.active = knob
+    bpy.ops.object.modifier_apply(modifier=cut.name)
+    bpy.data.objects.remove(shaft, do_unlink=True)
+"""
+    spec = {
+        "schema_version": 2,
+        "profile": "functional",
+        "dimensions": [
+            {"id": "diameter", "measure": "bbox_x", "nominal_mm": p["diameter"], "tolerance_mm": 0.2},
+            {
+                "id": "diameter_y",
+                "measure": "bbox_y",
+                "nominal_mm": p["diameter"],
+                "tolerance_mm": 0.2,
+            },
+            {"id": "height", "measure": "bbox_z", "nominal_mm": p["height"], "tolerance_mm": 0.2},
+        ],
+        "features": [
+            {
+                "id": "shaft_bore",
+                "type": "hole",
+                "diameter_mm": p["shaft_d"],
+                "count": 1,
+                "position_mm": [0.0, 0.0],
+                "position_tolerance_mm": 0.2,
+                "tolerance_mm": 0.15,
+            }
+        ],
+    }
+    return _blender_script(p, body), spec
+
+
+def _cable_clip(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
+    body = """
+    length = PARAMS["length"]
+    width = PARAMS["width"]
+    height = PARAMS["height"]
+    cable_d = PARAMS["cable_d"]
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, height / 2))
+    clip = bpy.context.object
+    clip.name = "cable_clip"
+    clip.scale = (length, width, height)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+    # The bore runs along X so the cable drops in from the top slot.
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=64,
+        radius=cable_d / 2,
+        depth=length + 4.0,
+        rotation=(0.0, 1.5707963, 0.0),
+        location=(0.0, 0.0, height / 2 + cable_d / 4),
+    )
+    bore = bpy.context.object
+    bore.name = "cable_bore"
+    cut = clip.modifiers.new("bore", "BOOLEAN")
+    cut.operation = "DIFFERENCE"
+    cut.solver = "EXACT"
+    cut.object = bore
+    bpy.context.view_layer.objects.active = clip
+    bpy.ops.object.modifier_apply(modifier=cut.name)
+    bpy.data.objects.remove(bore, do_unlink=True)
+
+    bpy.ops.mesh.primitive_cube_add(
+        size=1.0, location=(0.0, 0.0, height - PARAMS["slot"] / 2 + 2.0)
+    )
+    slot = bpy.context.object
+    slot.name = "entry_slot"
+    slot.scale = (PARAMS["slot"], width + 2.0, height)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    cut = clip.modifiers.new("slot", "BOOLEAN")
+    cut.operation = "DIFFERENCE"
+    cut.solver = "EXACT"
+    cut.object = slot
+    bpy.context.view_layer.objects.active = clip
+    bpy.ops.object.modifier_apply(modifier=cut.name)
+    bpy.data.objects.remove(slot, do_unlink=True)
+"""
+    spec = {
+        "schema_version": 2,
+        "profile": "functional",
+        "dimensions": [
+            {"id": "length", "measure": "bbox_x", "nominal_mm": p["length"], "tolerance_mm": 0.2},
+            {"id": "width", "measure": "bbox_y", "nominal_mm": p["width"], "tolerance_mm": 0.2},
+            {"id": "height", "measure": "bbox_z", "nominal_mm": p["height"], "tolerance_mm": 0.2},
+        ],
+        "features": [
+            {
+                "id": "cable_bore",
+                "type": "hole",
+                "diameter_mm": p["cable_d"],
+                "count": 1,
+                "position_mm": [0.0, 0.0],
+                "position_tolerance_mm": 0.2,
+                "tolerance_mm": 0.2,
+            },
+            {
+                "id": "side_wall",
+                "type": "wall",
+                "min_mm": (p["width"] - p["cable_d"]) / 2,
+                "tolerance_mm": 0.2,
+            },
+        ],
+    }
+    return _blender_script(p, body), spec
+
+
+def _rounded_tray(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
+    body = """
+    length = PARAMS["length"]
+    width = PARAMS["width"]
+    height = PARAMS["height"]
+    wall = PARAMS["wall"]
+    floor = PARAMS["floor"]
+
+    def round_vertical_edges(obj, radius, segments):
+        # Only the four upright edges are rounded, so the part still sits flat
+        # on z = 0 and the top rim stays a clean straight lip for the slicer.
+        if radius <= 0:
+            return
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        picked = []
+        for edge in bm.edges:
+            a = edge.verts[0].co
+            b = edge.verts[1].co
+            upright = abs(a.z - b.z) > 1e-6 and abs(a.x - b.x) < 1e-6 and abs(a.y - b.y) < 1e-6
+            if upright:
+                picked.append(edge)
+        if picked:
+            bmesh.ops.bevel(
+                bm,
+                geom=picked,
+                offset=radius,
+                offset_type="OFFSET",
+                segments=segments,
+                profile=0.5,
+                affect="EDGES",
+                clamp_overlap=True,
+            )
+        bm.to_mesh(obj.data)
+        bm.free()
+        obj.data.update()
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, height / 2))
+    shell = bpy.context.object
+    shell.name = "tray"
+    shell.scale = (length, width, height)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+    bpy.ops.mesh.primitive_cube_add(
+        size=1.0, location=(0.0, 0.0, floor + (height - floor + 1.0) / 2)
+    )
+    cavity = bpy.context.object
+    cavity.name = "cavity"
+    cavity.scale = (length - 2 * wall, width - 2 * wall, height - floor + 1.0)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+    radius = PARAMS["radius"]
+    round_vertical_edges(shell, radius, 4)
+    round_vertical_edges(cavity, max(radius - wall, 0.4), 4)
+
+    cut = shell.modifiers.new("cavity", "BOOLEAN")
+    cut.operation = "DIFFERENCE"
+    cut.solver = "EXACT"
+    cut.object = cavity
+    bpy.context.view_layer.objects.active = shell
+    bpy.ops.object.modifier_apply(modifier=cut.name)
+    bpy.data.objects.remove(cavity, do_unlink=True)
+"""
+    spec = {
+        "schema_version": 2,
+        "profile": "functional",
+        "dimensions": [
+            {"id": "length", "measure": "bbox_x", "nominal_mm": p["length"], "tolerance_mm": 0.2},
+            {"id": "width", "measure": "bbox_y", "nominal_mm": p["width"], "tolerance_mm": 0.2},
+            {"id": "height", "measure": "bbox_z", "nominal_mm": p["height"], "tolerance_mm": 0.2},
+        ],
+        "features": [
+            {
+                "id": "side_wall",
+                "type": "wall",
+                "min_mm": p["wall"],
+                "tolerance_mm": 0.2,
+            }
+        ],
+    }
+    return _blender_script(p, body, bmesh=True), spec
+
+
 RECIPES: dict[str, Recipe] = {
     "bracket": Recipe(
         name="bracket",
@@ -274,6 +541,46 @@ RECIPES: dict[str, Recipe] = {
             "tower": 14.0,
         },
         build=_calibration,
+    ),
+    "knob": Recipe(
+        name="knob",
+        title="Chamfered control knob",
+        description=(
+            "Cylindrical knob with a chamfered top and bottom rim and a concentric "
+            "shaft bore. The chamfer is a bevel modifier, so it stays one mesh."
+        ),
+        params={"diameter": 38.0, "height": 22.0, "chamfer": 1.2, "shaft_d": 8.0},
+        build=_knob,
+        engine="blender",
+    ),
+    "cable_clip": Recipe(
+        name="cable_clip",
+        title="Snap-on cable clip",
+        description=(
+            "Block with a through bore along X and a top entry slot, so a cable "
+            "presses in from above and stays put."
+        ),
+        params={"length": 26.0, "width": 22.0, "height": 14.0, "cable_d": 7.0, "slot": 4.0},
+        build=_cable_clip,
+        engine="blender",
+    ),
+    "rounded_tray": Recipe(
+        name="rounded_tray",
+        title="Open tray with rounded corners",
+        description=(
+            "Open-top tray whose four upright edges are filleted; the floor and the "
+            "top rim stay flat, so it prints without a chamfered base."
+        ),
+        params={
+            "length": 80.0,
+            "width": 60.0,
+            "height": 18.0,
+            "wall": 2.4,
+            "floor": 2.4,
+            "radius": 6.0,
+        },
+        build=_rounded_tray,
+        engine="blender",
     ),
 }
 
@@ -335,6 +642,43 @@ def _constraints(name: str, p: dict[str, float]) -> None:
         p["tower_length"] > p["length"] or p["tower_width"] > p["width"]
     ):
         raise InvalidArgument("tower must fit on the base")
+    elif name == "knob":
+        if p["chamfer"] * 2 >= min(p["height"], p["diameter"]):
+            raise InvalidArgument("chamfer is too large for this knob")
+        if p["shaft_d"] >= p["diameter"] / 2:
+            raise InvalidArgument("shaft_d must be well below diameter")
+    elif name == "cable_clip":
+        if p["cable_d"] >= p["width"] - 2.0:
+            raise InvalidArgument("cable_d leaves no side wall; widen the clip")
+        if 0.75 * p["cable_d"] >= p["height"] / 2:
+            raise InvalidArgument("cable_d is too large for this height")
+        if p["slot"] >= p["height"]:
+            raise InvalidArgument("slot must be shorter than height")
+    elif name == "rounded_tray":
+        if 2 * p["wall"] >= min(p["length"], p["width"]):
+            raise InvalidArgument("wall is too thick for this tray")
+        if p["floor"] >= p["height"]:
+            raise InvalidArgument("floor must be lower than height")
+        if p["radius"] * 2 >= min(p["length"], p["width"]):
+            raise InvalidArgument("radius must be smaller than half the short side")
+
+
+def catalog_summary() -> str:
+    """One line naming every recipe and its engine, for tool descriptions.
+
+    Generated rather than written out: a hardcoded list in a tool description is
+    exactly the kind of text that goes stale the next time a recipe is added.
+    """
+
+    grouped: dict[str, list[str]] = {engine: [] for engine in ENGINES}
+    for recipe in RECIPES.values():
+        grouped.setdefault(recipe.engine, []).append(recipe.name)
+    parts = [
+        f"{', '.join(sorted(names))} ({engine})"
+        for engine, names in grouped.items()
+        if names
+    ]
+    return f"{len(RECIPES)} recipes — " + "; ".join(parts)
 
 
 def list_recipes() -> dict[str, Any]:
@@ -346,22 +690,42 @@ def list_recipes() -> dict[str, Any]:
                 "name": recipe.name,
                 "title": recipe.title,
                 "description": recipe.description,
+                "engine": recipe.engine,
                 "params": recipe.params,
             }
             for recipe in RECIPES.values()
         ],
-        "hint": "Call recipe_render(name, params) to get a build123d script and a suggested spec.",
+        "hint": (
+            "Call recipe(action=\"render\", name=..., params=...) for a script plus a suggested spec. "
+            "engine='cad' scripts go to model_write + model_build; "
+            "engine='blender' scripts go to blender_scene(action='build')."
+        ),
     }
+
+
+def _render_hint(engine: str) -> str:
+    if engine == "blender":
+        return (
+            "Review the script, then call blender_scene(action='build', script=..., "
+            "confirm='BLENDER <name>'). The spec is a starting point: adjust "
+            "tolerances to the real requirement."
+        )
+    return (
+        "Review the script, then call model_write(script=..., spec=...) and model_build. "
+        "The spec is a starting point: adjust tolerances to the real requirement."
+    )
 
 
 def render_recipe(name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(name, str) or not name.strip():
         raise InvalidArgument("recipe name must be a non-empty string")
-    merged = _validate(name.strip().lower(), params)
-    _constraints(name.strip().lower(), merged)
-    recipe = RECIPES[name.strip().lower()]
+    key = name.strip().lower()
+    merged = _validate(key, params)
+    _constraints(key, merged)
+    recipe = RECIPES[key]
     script, spec = recipe.build(merged)
-    report = summarise(check_script(script))
+    checker = check_blender_script if recipe.engine == "blender" else check_script
+    report = summarise(checker(script))
     if not report["ok"]:
         raise InvalidArgument(
             f"Recipe {name!r} generated a script that fails policy checks",
@@ -371,15 +735,13 @@ def render_recipe(name: str, params: dict[str, Any] | None = None) -> dict[str, 
         "ok": True,
         "writes_performed": False,
         "name": recipe.name,
+        "engine": recipe.engine,
         "params": merged,
         "script": script,
         "spec": spec,
         "checks": report,
-        "hint": (
-            "Review the script, then call model_write(script=..., spec=...) and model_build. "
-            "The spec is a starting point: adjust tolerances to the real requirement."
-        ),
+        "hint": _render_hint(recipe.engine),
     }
 
 
-__all__ = ["RECIPES", "Recipe", "list_recipes", "render_recipe"]
+__all__ = ["ENGINES", "RECIPES", "Recipe", "catalog_summary", "list_recipes", "render_recipe"]

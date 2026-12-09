@@ -5,6 +5,11 @@ whether a call needs confirmation, whether it can be retried, and whether it
 touches the outside world.  The hints live here instead of in 32 decorators so
 one table stays reviewable; ``install`` wraps ``FastMCP.tool`` once, before the
 registrars run.
+
+Only live tools belong in these tables.  A retired name (``tiers.LEGACY``) is
+never registered, so keeping it here would be dead weight that also hides the
+one thing worth noticing: a table and a registrar that disagree.  ``print3d
+tools --check`` fails on either direction of that drift.
 """
 
 from __future__ import annotations
@@ -21,7 +26,6 @@ except ImportError:  # pragma: no cover - depends on the installed MCP SDK
 
 READ_ONLY = frozenset(
     {
-        "asset_list",
         "capabilities",
         "design_rules",
         "job_status",
@@ -36,37 +40,21 @@ READ_ONLY = frozenset(
         "orientation_plan",
         "printability_check",
         "recipe",
-        "printer_list",
-        "printer_probe_slots",
-        "printer_status",
-        "recipe_list",
-        "recipe_render",
-        "slice_capabilities",
-        "slice_inspect",
-        "slice_plan",
         "system_status",
     }
 )
 
-DESTRUCTIVE = frozenset(
-    {
-        "printer",
-        "printer_cancel",
-        "printer_remove",
-        "printer_save",
-        "send",
-    }
-)
+#: ``printer`` and ``send`` are separate from the write table because a print is
+#: destructive, not merely a write: it cannot be undone by rebuilding.
+DESTRUCTIVE = frozenset({"printer", "send"})
 
 IDEMPOTENT = frozenset(
     {
         # Read-only calls and deterministic regenerations are safe to repeat.
         *READ_ONLY,
-        "asset_export",
         "model_drawing",
         "model_report",
         "model_view",
-        "printer_save",
         # send deduplicates by (printer, slice, gcode hash, flags) via locks.py.
         "send",
     }
@@ -74,48 +62,49 @@ IDEMPOTENT = frozenset(
 
 OPEN_WORLD = frozenset(
     {
-        "blender_run",
         "generate",
-        "generate_cloud",
-        "generate_local",
         "image",
-        "image_generate",
         "printer",
-        "printer_cancel",
-        "printer_probe_slots",
-        "printer_remove",
-        "printer_save",
-        "printer_status",
         "send",
         "slice",
-        "slice_run",
     }
 )
 
-# Every registered tool must be classified; an unknown name gets a conservative
-# non-read-only hint instead of silently advertising itself as safe.
+#: Tools that write to the workspace or the outside world.  Every registered
+#: tool must appear here or in READ_ONLY; an unknown name gets a conservative
+#: non-read-only hint instead of silently advertising itself as safe.
 _WRITE_TOOLS = frozenset(
     {
         "asset",
-        "asset_export",
         "blender_scene",
-        "blender_run",
         "generate",
-        "generate_cloud",
-        "generate_local",
         "image",
-        "image_generate",
         "mesh_fit",
         "model_build",
         "model_drawing",
         "model_report",
         "model_view",
         "model_write",
-        "reference_import",
         "slice",
-        "slice_run",
     }
 )
+
+
+def hinted() -> frozenset[str]:
+    """Names that receive an annotation; every registered tool must be here.
+
+    ``IDEMPOTENT``/``OPEN_WORLD`` only modulate a hint, so a name that appears
+    nowhere else is silently unclassified.  ``print3d tools --check`` and
+    :mod:`print3d.tool_surface` fail on exactly that gap.
+    """
+
+    return READ_ONLY | DESTRUCTIVE | _WRITE_TOOLS
+
+
+def known() -> frozenset[str]:
+    """Every tool name any table in this module mentions, hints included."""
+
+    return hinted() | IDEMPOTENT | OPEN_WORLD
 
 
 def annotations_for(name: str) -> Any | None:
@@ -156,4 +145,4 @@ def install(server: FastMCP) -> None:
     server.tool = tool  # type: ignore[method-assign]
 
 
-__all__ = ["annotations_for", "install"]
+__all__ = ["annotations_for", "hinted", "install", "known"]

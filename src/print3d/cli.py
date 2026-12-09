@@ -152,6 +152,7 @@ def cmd_recipe(args: argparse.Namespace) -> int:
                 "name": recipe.name,
                 "title": recipe.title,
                 "description": recipe.description,
+                "engine": recipe.engine,
                 "params": recipe.params,
             }
         )
@@ -179,22 +180,34 @@ def cmd_tools(args: argparse.Namespace) -> int:
     import asyncio
 
     from .server import Runtime, build_server
+    from .tool_surface import check_surface
 
+    check = bool(getattr(args, "check", False))
     runtime = Runtime.create(workspace=_workspace(args), config_path=args.config)
-    server = build_server(runtime, tier=args.tier)
-    tier = getattr(args, "tier", None) or runtime.loaded.config.server.tool_tier
+    # A consistency check has to see the whole surface: a filtered tier would
+    # report every unregistered-in-this-tier tool as stale.
+    tier = "all" if check else (getattr(args, "tier", None) or runtime.loaded.config.server.tool_tier)
+    server = build_server(runtime, tier=tier)
     tools = sorted(asyncio.run(server.list_tools()), key=lambda t: t.name)
-    _print_json(
-        {
-            "ok": True,
-            "tier": tier,
-            "count": len(tools),
-            "tools": [
-                {"name": t.name, "description": t.description, "input_schema": t.inputSchema}
-                for t in tools
-            ],
-        }
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "tier": tier,
+        "count": len(tools),
+        "tools": [
+            {"name": t.name, "description": t.description, "input_schema": t.inputSchema}
+            for t in tools
+        ],
+    }
+    if check:
+        report = check_surface(
+            (tool.name for tool in tools),
+            {tool.name: tool.description or "" for tool in tools},
+        )
+        payload["check"] = report
+        payload["ok"] = report["ok"]
+        _print_json(payload)
+        return 0 if report["ok"] else 1
+    _print_json(payload)
     return 0
 
 
@@ -524,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     rp = rsub.add_parser("show", help="show one recipe")
     rp.add_argument("name")
     rp.set_defaults(func=cmd_recipe)
-    rp = rsub.add_parser("render", help="render a recipe to a build123d script")
+    rp = rsub.add_parser("render", help="render a recipe to a script (cad or blender) plus a spec")
     rp.add_argument("name")
     rp.add_argument("--params", default=None, help="JSON object of overrides")
     rp.set_defaults(func=cmd_recipe)
@@ -546,6 +559,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_config)
 
     p = sub.add_parser("tools", parents=[common], help="print registered MCP tools (JSON)")
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help=(
+            "verify the registry, the hint tables, the bundled skills and the recipe "
+            "docs agree; exits non-zero when they drift"
+        ),
+    )
     p.add_argument("--tier", default=None, help="core / standard / all (default: config)")
     p.set_defaults(func=cmd_tools)
 

@@ -172,41 +172,6 @@ def dispatch(
 
 def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
-        name="reference_import",
-        description=(
-            "Import an image the user already has (a sketch, a photo, a screenshot) "
-            "into the workspace as a concept reference, so it can be attached to a "
-            "model revision with model_write(reference=...). This is the image-input "
-            "half of the text/image -> model path: the client model looks at the "
-            "image and writes the script; Print3D keeps the image as provenance. "
-            "WRITES files: confirm must be exactly 'IMPORT <name>'."
-        ),
-    )
-    def reference_import(path: str, name: str, confirm: str) -> dict[str, Any]:
-        return import_reference(rt, path, name, confirm)
-
-    @server.tool(
-        name="image_generate",
-        description=(
-            "Generate a concept image from a text prompt and store it as a reference "
-            "in the workspace (references/<id>/). This is step one of the "
-            "text -> image -> model path: pass the returned image_path to model_write "
-            "as `reference`, then build and preview the model. Any OpenAI-compatible "
-            "images endpoint works (config.images.<id>). WRITES files and calls a paid "
-            "service: confirm must be exactly 'IMAGE <name>'. The image is also "
-            "returned inline so you can see it."
-        ),
-    )
-    def image_generate(
-        prompt: str,
-        name: str,
-        confirm: str,
-        provider: str = "",
-        size: str = "",
-    ) -> Any:
-        return generate_image(rt, prompt, name, confirm, provider=provider, size=size)
-
-    @server.tool(
         name="image",
         description=(
             "Image entry point: action=generate|import. generate calls a paid image "

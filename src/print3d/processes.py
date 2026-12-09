@@ -32,8 +32,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -386,6 +387,7 @@ def child(
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
+        "bufsize": 1,  # line buffered reads so streamed markers arrive promptly
     }
     if IS_WINDOWS:  # pragma: no cover - Windows only
         options["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
@@ -432,6 +434,7 @@ def run_bounded(
     cwd: str | os.PathLike[str] | None = None,
     env: dict[str, str] | None = None,
     timeout: float | None = None,
+    on_stdout_line: Callable[[str], None] | None = None,
 ) -> Bounded:
     """Run ``command`` to completion, killing the whole tree on timeout.
 
@@ -443,6 +446,8 @@ def run_bounded(
     started = time.monotonic()
     try:
         with child(command, cwd=cwd, env=env) as process:
+            if on_stdout_line is not None:
+                return _stream_bounded(process, started, timeout=timeout, on_line=on_stdout_line)
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -464,6 +469,57 @@ def run_bounded(
             )
     except OSError as exc:
         return Bounded("", "", None, time.monotonic() - started, False, str(exc))
+
+
+def _stream_bounded(
+    process: subprocess.Popen[str],
+    started: float,
+    *,
+    timeout: float | None,
+    on_line: Callable[[str], None],
+) -> Bounded:
+    """Drain pipes on reader threads so markers arrive while the child runs.
+
+    The callback runs on the stdout reader thread; it must stay cheap and must
+    not block.  Lines are also kept for the normal tail in :class:`Bounded`.
+    """
+
+    stdout: list[str] = []
+    stderr: list[str] = []
+
+    def pump(stream: Any, sink: list[str], callback: Callable[[str], None] | None) -> None:
+        for line in stream:
+            sink.append(line)
+            if callback is not None:
+                try:
+                    callback(line.rstrip("\n"))
+                except Exception:  # noqa: BLE001 - a bad observer must not stall the child
+                    continue
+
+    out_thread = threading.Thread(target=pump, args=(process.stdout, stdout, on_line), daemon=True)
+    err_thread = threading.Thread(target=pump, args=(process.stderr, stderr, None), daemon=True)
+    out_thread.start()
+    err_thread.start()
+    timed_out = False
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        terminate_tree(process)
+        process.wait()
+    finally:
+        out_thread.join()
+        err_thread.join()
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+    return Bounded(
+        "".join(stdout),
+        "".join(stderr),
+        process.returncode,
+        time.monotonic() - started,
+        timed_out,
+    )
 
 
 # --------------------------------------------------------------- reporting ----

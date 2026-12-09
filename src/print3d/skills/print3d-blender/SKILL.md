@@ -6,14 +6,21 @@ description: Build, inspect, render and repair parametric 3D models with the Pri
 # Print3D Blender skill
 
 `blender_scene` is one entry point with four actions: `build`, `inspect`,
-`rollback`, `attach`. Use it before `blender_run`, which is the deprecated name
-for the same build pipeline.
+`rollback`, `attach`. It is the only Blender build entry point in this version;
+there is no separate flat tool name.
 
 ## Contract for `action="build"`
 
 - `script` is Python that runs inside `blender -b --factory-startup`.
   Allowed imports: `bpy`, `bmesh`, `mathutils`, `math`, `random`, `re`, `json`,
   `itertools`, `functools`, `sys`.
+- `ops=[{"op": ...}, ...]` is the reviewed alternative to `script`: it compiles
+  to the same bpy code, so the safety check, export, repair, render and
+  revisions are identical. `blender_scene(action="ops")` returns the live verb
+  table with keys, defaults and one runnable example per verb. Use `ops` when
+  it covers the part; keep `script` for vertex-level edits, imported meshes and
+  anything the table cannot express.
+- Pass exactly one of `script` or `ops`, never both.
 - Units are millimetres: one Blender unit is one millimetre.
 - Base the part on `z = 0`; keep one closed mesh (or a clearly separated
   assembly) and avoid loose geometry.
@@ -21,6 +28,20 @@ for the same build pipeline.
   and `model.glb`. Do not call `bpy.ops.wm.stl_export` yourself.
 - `confirm` is `BLENDER <name>` for a new asset or `BLENDER <asset_id>` to add
   a revision.
+
+### Example op program
+
+```json
+[
+  {"op": "cylinder", "radius": 19, "height": 22, "name": "knob"},
+  {"op": "bevel", "target": "knob", "width": 1.2, "segments": 4},
+  {"op": "cylinder", "radius": 3, "height": 24, "name": "shaft"},
+  {"op": "cut", "target": "knob", "tool": "shaft"}
+]
+```
+
+The result is a normal revision whose stored `model.py` is the generated bpy
+script, so `inspect`, `rollback` and `attach` work unchanged.
 
 ## What the build returns
 
@@ -34,7 +55,8 @@ for the same build pipeline.
 
 ## Workflow
 
-1. Sketch the script with primitives, `bmesh`, booleans and modifiers.
+1. Sketch the part as an `ops` program, or a script when the table cannot
+   express it.
 2. `blender_scene(action="build", ...)`, then look at the rendered views.
 3. If the part is wrong, edit the script and build a new revision.
 4. `blender_scene(action="inspect", asset_id=...)` to read facts and evidence.

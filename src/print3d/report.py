@@ -141,7 +141,7 @@ def _issue_rows(printable: dict[str, Any]) -> str:
 
 def _slice_section(record: dict[str, Any] | None) -> str:
     if record is None:
-        return "<p class=\"muted\">No slice record for this revision. Run <code>slice_plan</code> / <code>slice_run</code> to add one.</p>"
+        return "<p class=\"muted\">No slice record for this revision. Run <code>slice(action='plan')</code> / <code>slice(action='run')</code> to add one.</p>"
     stats = record.get("statistics") or {}
     checks = record.get("checks") or {}
     warnings = record.get("warnings") or checks.get("warnings") or []

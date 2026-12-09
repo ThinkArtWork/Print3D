@@ -16,6 +16,8 @@ from mcp.server.fastmcp import FastMCP
 from .. import blender_attach
 from ..assets import AssetStore, validate_asset_id, validate_name
 from ..blender import run_blender
+from ..blender_ops import catalog as op_catalog
+from ..blender_ops import compile_program
 from ..blender_policy import check_blender_script
 from ..cloud import build_provider, download_model, to_stl
 from ..errors import (
@@ -616,11 +618,45 @@ def scene_inspect(rt: Runtime, asset_id: str, revision: str) -> dict[str, Any]:
     }
 
 
+def scene_ops() -> dict[str, Any]:
+    verbs = op_catalog()
+    return {
+        "ok": True,
+        "writes_performed": False,
+        "action": "ops",
+        "count": len(verbs),
+        "ops": verbs,
+        "hint": (
+            "Pass these objects as ops=[...] to action='build' or action='attach'. "
+            "Units are millimetres; each verb takes the keys listed."
+        ),
+    }
+
+
+def _build_script(script: str, ops: list[dict[str, Any]] | None, action: str) -> str:
+    """Resolve the two build inputs: a raw bpy script, or a reviewed op program."""
+
+    if ops is None:
+        return script
+    if action not in {"build", "attach"}:
+        raise InvalidArgument(
+            f"ops= is only for action=build or action=attach, not {action!r}",
+            hint="Call blender_scene(action='ops') to list the operation vocabulary.",
+        )
+    if script:
+        raise InvalidArgument(
+            "Pass script= or ops=, not both",
+            hint="ops= compiles to the same bpy script; use script= only for raw bpy.",
+        )
+    return compile_program(ops)
+
+
 def scene_dispatch(
     rt: Runtime,
     build: Callable[..., dict[str, Any]],
     action: str = "build",
     script: str = "",
+    ops: list[dict[str, Any]] | None = None,
     name: str = "",
     asset_id: str = "",
     confirm: str = "",
@@ -633,6 +669,9 @@ def scene_dispatch(
     revision: str = "",
     port: int = blender_attach.DEFAULT_PORT,
 ) -> dict[str, Any]:
+    if action == "ops":
+        return scene_ops()
+    script = _build_script(script, ops, action)
     if action == "build":
         return build(
             script,
@@ -654,38 +693,17 @@ def scene_dispatch(
         return scene_inspect(rt, asset_id, revision)
     raise InvalidArgument(
         f"unknown blender action {action!r}",
-        hint="Use action=build|attach|rollback|inspect.",
+        hint="Use action=build|attach|rollback|inspect|ops.",
     )
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
     _register_blender_run(server, rt)
     _register_mesh_fit(server, rt)
-    _register_generate_cloud_tool(server, rt)
-    _register_generate_local_tool(server, rt)
     _register_generate(server, rt)
 
 
 def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="blender_run",
-            description=(
-                "Turn a bpy Python script into a printable mesh by running Blender in "
-                "background mode (blender -b --factory-startup --python scene.py), then "
-                "exporting every mesh object to model.stl + model.glb, writing an "
-                "interactive viewer.html, and inspecting it. It also renders preview "
-                "views with Cycles (render='views' by default; 'hero' is one larger "
-                "close-up, 'turntable' adds an orbit GIF, 'none' skips rendering), "
-                "keeps scene.blend unless save_blend=False, and reports scene facts. "
-                "Pass spec= (JSON) to check declared dimensions against the built mesh. "
-                "This is the Blender path for text-to-3D: the client model writes the "
-                "scene (primitive_*, bmesh, solidify, remesh, ...); for image-to-3D it "
-                "looks at the attached image itself and the script can read the same "
-                "file from sys.argv after '--'. Pass asset_id to append a new revision "
-                "to an existing Blender asset. WRITES files and executes code in "
-                "Blender: confirm must be exactly 'BLENDER <name>' or 'BLENDER <asset_id>'."
-            ),
-        )
         def blender_run(
             script: str,
             confirm: str,
@@ -784,7 +802,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                         "stdout_tail": result.stdout[-1500:],
                         "stderr_tail": result.stderr[-1500:],
                         "hint": (
-                            "Read stderr_tail, fix scene.py, then call blender_run again "
+                            "Read stderr_tail, fix scene.py, then call blender_scene(action='build') again "
                             "with asset_id to add the next revision."
                         ),
                     }
@@ -836,11 +854,13 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
         @server.tool(
             name="blender_scene",
             description=(
-                "Blender entry point: action=build|attach|rollback|inspect. build is the "
-                "headless pipeline behind blender_run (same script/confirm/spec/render/"
-                "save_blend arguments). attach pings the optional GUI bridge on "
+                "Blender entry point: action=build|attach|rollback|inspect|ops. build is the "
+                "headless pipeline (script/confirm/spec/render/save_blend arguments). Pass "
+                "script= for raw bpy, or ops=[{...}, ...] for a reviewed operation program "
+                "that compiles to the same bpy script; action='ops' lists the verbs, their "
+                "keys and examples. attach pings the optional GUI bridge on "
                 "127.0.0.1:9876 (install blender_addon.py in Blender) and, when given a "
-                "script, runs it in the live session. rollback re-opens an earlier "
+                "script or ops, runs it in the live session. rollback re-opens an earlier "
                 "revision and closes later built ones. inspect returns a revision's "
                 "facts, checks and render evidence without doing work."
             ),
@@ -848,6 +868,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
         def blender_scene(
             action: str = "build",
             script: str = "",
+            ops: list[dict[str, Any]] | None = None,
             name: str = "",
             asset_id: str = "",
             confirm: str = "",
@@ -865,6 +886,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 blender_run,
                 action,
                 script=script,
+                ops=ops,
                 name=name,
                 asset_id=asset_id,
                 confirm=confirm,
@@ -1012,15 +1034,24 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                 f"cache/mesh_fit/{manifest['asset_id']}_{revision}_{secrets.token_hex(4)}",
                 create_parents=True,
             )
-            result = run_blender(
-                script,
-                workdir=workdir,
-                image=image_path,
-                blender_path=blender_path or render_config.blender_path,
-                timeout_s=float(timeout_s or render_config.timeout_s),
-                render="none",
-                save_blend=False,
-            )
+            try:
+                result = run_blender(
+                    script,
+                    workdir=workdir,
+                    image=image_path,
+                    blender_path=blender_path or render_config.blender_path,
+                    timeout_s=float(timeout_s or render_config.timeout_s),
+                    render="none",
+                    save_blend=False,
+                )
+            except Exception as exc:
+                assets.fail_revision(
+                    manifest["asset_id"],
+                    revision,
+                    error=str(exc) or exc.__class__.__name__,
+                    hint=getattr(exc, "hint", None),
+                )
+                raise
 
             stored: dict[str, Path] = {}
             if not result.ok:
@@ -1051,11 +1082,17 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
             if result.ok:
                 stl_path = assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
                 if stl_path.is_file():
-                    accuracy = evidence(
-                        stl_path,
-                        checks=result.checks,
-                        spec=size_spec(exact, uniform),
-                    )
+                    try:
+                        accuracy = evidence(
+                            stl_path,
+                            checks=result.checks,
+                            spec=size_spec(exact, uniform),
+                        )
+                    except Exception as exc:  # evidence failure must not hide built geometry
+                        accuracy = {
+                            "verdict": "needs_evidence",
+                            "error": str(exc) or exc.__class__.__name__,
+                        }
                 viewer = _asset_viewer(
                     rt,
                     assets,
@@ -1097,73 +1134,6 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                 **viewer,
                 "hint": hint,
             }
-
-
-def _register_generate_cloud_tool(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="generate_cloud",
-            description=(
-                "Generate a 3D model with a cloud provider (tripo, hunyuan_openai or "
-                "hunyuan TC3) in the background. Configure it in providers.cloud.<id> "
-                "(adapter, key env, scale, timeout). Print3D submits the task, polls it, "
-                "downloads the result, converts it to STL, records real geometry checks "
-                "and stores a versioned asset. Pass optional size_mm=[x,y,z] or "
-                "max_dimension_mm=<longest side> to run the same mesh fit after "
-                "generation; the raw mesh is kept as source.stl. Returns a job_id: poll "
-                "job_status until succeeded, then call model_preview. WRITES files and "
-                "spends provider credits: confirm must be exactly 'CLOUD <name>'."
-            ),
-        )
-        def generate_cloud_tool(
-            provider: str,
-            name: str,
-            confirm: str,
-            prompt: str = "",
-            image: str = "",
-            timeout_s: int = 0,
-            size_mm: list[float] | None = None,
-            max_dimension_mm: float = 0.0,
-            max_triangles: int = DEFAULT_MAX_TRIANGLES,
-        ) -> dict[str, Any]:
-            return generate_cloud(
-                rt, provider, name, confirm,
-                prompt=prompt,
-                image=image,
-                timeout_s=timeout_s,
-                size_mm=size_mm,
-                max_dimension_mm=max_dimension_mm,
-                max_triangles=max_triangles,
-            )
-
-
-def _register_generate_local_tool(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="generate_local",
-            description=(
-                "Run a user-installed local 3D generator in the background. The provider "
-                "is configured in providers.local.<id> as a command + args template with "
-                "{prompt}, {image}, {outdir}, {name} placeholders; it must write "
-                '<outdir>/mesh.stl (or print {"mesh": path}). Print3D creates the asset '
-                "from the produced STL, records real geometry checks and returns a "
-                "job_id: poll job_status until succeeded, then call model_preview. "
-                "No weights are downloaded and no cloud API is called. WRITES files and "
-                "runs the provider command: confirm must be exactly 'LOCAL <name>'."
-            ),
-        )
-        def generate_local_tool(
-            provider: str,
-            name: str,
-            confirm: str,
-            prompt: str = "",
-            image: str = "",
-            timeout_s: int = 0,
-        ) -> dict[str, Any]:
-            return generate_local(
-                rt, provider, name, confirm,
-                prompt=prompt,
-                image=image,
-                timeout_s=timeout_s,
-            )
 
 
 def _register_generate(server: FastMCP, rt: Runtime) -> None:
