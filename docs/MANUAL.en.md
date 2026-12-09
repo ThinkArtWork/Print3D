@@ -443,6 +443,14 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
 
 #### Op program examples
 
+Long builds accept `background=True`: the tool returns a `job_id` immediately (poll `job_status`) and can be stopped with:
+
+```text
+blender_scene(action="cancel", job_id="j_…", confirm="CANCEL j_…")
+```
+
+Cancellation kills the Blender process tree and marks that revision `failed`; partial output is not attached to the revision. It applies only to builds started with `background=True`.
+
 The table only compiles: the bpy script generated from `ops` still goes through the same safety check, export, repair, render and revision pipeline. `blender_scene(action="ops")` returns every verb's keys, defaults and one runnable example. The four build programs below were verified on a real Blender (watertight, bounding box matches the nominal size).
 
 Scripts compiled from `ops` print `PRINT3D_OP i/N <verb>` before each step; the host reads stdout line by line, the result's `ops` lists each step's relative time (`at_s`), and a timeout error names the op it was stuck in. Blender concurrency defaults to 2 and can be changed with `PRINT3D_BLENDER_CONCURRENCY`; extra builds queue instead of competing for memory.

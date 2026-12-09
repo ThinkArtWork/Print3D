@@ -6,6 +6,7 @@ import math
 import os
 import secrets
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -668,23 +669,131 @@ def scene_dispatch(
     spec: dict[str, Any] | None = None,
     revision: str = "",
     port: int = blender_attach.DEFAULT_PORT,
+    background: bool = False,
+    job_id: str = "",
 ) -> dict[str, Any]:
     if action == "ops":
         return scene_ops()
+    if action == "cancel":
+        if not job_id:
+            raise InvalidArgument("action=cancel needs job_id")
+        confirm_or_raise(confirm, f"CANCEL {job_id}")
+        job = rt.store.load(job_id)
+        if job.kind != "blender.build":
+            raise InvalidArgument(f"job {job_id} is not a Blender build ({job.kind})")
+        runner = rt.runner or JobRunner(rt.store)
+        if not runner.cancel(job_id):
+            raise InvalidArgument(
+                f"job {job_id} is not cancellable (already finished or not owned by this server)"
+            )
+        return {
+            "ok": True,
+            "writes_performed": False,
+            "job_id": job_id,
+            "state": "cancelling",
+            "hint": "Poll job_status; the Blender process is killed and the revision marked failed.",
+        }
     script = _build_script(script, ops, action)
-    if action == "build":
-        return build(
-            script,
-            confirm,
-            name=name,
-            asset_id=asset_id,
-            image=image,
-            blender_path=blender_path,
-            timeout_s=timeout_s,
-            spec=spec,
-            render=render,
-            save_blend=save_blend,
+    if action == "build" and background:
+        runner = rt.runner or JobRunner(rt.store)
+
+        def work(worker_job_id: str) -> dict[str, Any]:
+            result = build(
+                script,
+                confirm,
+                name=name,
+                asset_id=asset_id,
+                image=image,
+                blender_path=blender_path,
+                timeout_s=timeout_s,
+                spec=spec,
+                render=render,
+                save_blend=save_blend,
+                cancel=runner.event(worker_job_id),
+            )
+            if not result.get("ok"):
+                error = result.get("error")
+                if isinstance(error, dict):
+                    message = str(error.get("message") or "Blender build failed")
+                    hint = error.get("hint")
+                else:
+                    message = str(error or "Blender build failed")
+                    hint = result.get("hint")
+                raise Print3DError(message, hint=hint)
+            return result
+
+        job = runner.submit(
+            "blender.build",
+            work,
+            params={"asset_id": asset_id, "name": name, "revision": revision},
         )
+        return {
+            "ok": True,
+            "writes_performed": False,
+            "job_id": job.id,
+            "asset_id": asset_id or None,
+            "hint": (
+                f"Poll job_status({job.id}). Cancel with "
+                f"blender_scene(action='cancel', job_id='{job.id}', confirm='CANCEL {job.id}')."
+            ),
+        }
+    if action == "build":
+        if not background:
+            return build(
+                script,
+                confirm,
+                name=name,
+                asset_id=asset_id,
+                image=image,
+                blender_path=blender_path,
+                timeout_s=timeout_s,
+                spec=spec,
+                render=render,
+                save_blend=save_blend,
+            )
+        runner = rt.runner or JobRunner(rt.store)
+        rt.runner = runner
+
+        def work(worker_job_id: str) -> dict[str, Any]:
+            result = build(
+                script,
+                confirm,
+                name=name,
+                asset_id=asset_id,
+                image=image,
+                blender_path=blender_path,
+                timeout_s=timeout_s,
+                spec=spec,
+                render=render,
+                save_blend=save_blend,
+                cancel=runner.event(worker_job_id),
+            )
+            if not result.get("ok"):
+                error = result.get("error")
+                if isinstance(error, dict):
+                    message = str(error.get("message") or "Blender build failed")
+                    hint = error.get("hint")
+                else:
+                    message = str(error or "Blender build failed")
+                    hint = result.get("hint")
+                raise Print3DError(message, hint=hint)
+            return result
+
+        job = runner.submit(
+            "blender.build",
+            work,
+            params={"asset_id": asset_id, "name": name, "revision": revision},
+        )
+        return {
+            "ok": True,
+            "writes_performed": False,
+            "job_id": job.id,
+            "asset_id": asset_id or None,
+            "hint": (
+                f"Poll job_status({job.id}). Cancel with "
+                f"blender_scene(action='cancel', job_id={job.id}, confirm='CANCEL {job.id}')."
+            ),
+        }
     if action == "attach":
         return scene_attach(rt, script, port)
     if action == "rollback":
@@ -693,7 +802,7 @@ def scene_dispatch(
         return scene_inspect(rt, asset_id, revision)
     raise InvalidArgument(
         f"unknown blender action {action!r}",
-        hint="Use action=build|attach|rollback|inspect|ops.",
+        hint="Use action=build|attach|rollback|inspect|ops|cancel.",
     )
 
 
@@ -715,6 +824,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
             spec: dict[str, Any] | None = None,
             render: str = "",
             save_blend: bool = True,
+            cancel: threading.Event | None = None,
         ) -> dict[str, Any]:
             try:
                 token = validate_asset_id(asset_id) if asset_id else validate_name(name)
@@ -773,6 +883,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                         timeout_s=float(timeout_s or render_config.timeout_s),
                         render=render_options or "views",
                         save_blend=save_blend,
+                        cancel=cancel,
                     )
                 except Print3DError as exc:
                     assets.fail_revision(
@@ -854,8 +965,10 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
         @server.tool(
             name="blender_scene",
             description=(
-                "Blender entry point: action=build|attach|rollback|inspect|ops. build is the "
-                "headless pipeline (script/confirm/spec/render/save_blend arguments). Pass "
+                "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build "
+                "is the headless pipeline (script/confirm/spec/render/save_blend arguments); "
+                "background=True submits it as a job and returns job_id, and action='cancel' "
+                "with confirm='CANCEL <job_id>' stops that job's process. Pass "
                 "script= for raw bpy, or ops=[{...}, ...] for a reviewed operation program "
                 "that compiles to the same bpy script; action='ops' lists the verbs, their "
                 "keys and examples. attach pings the optional GUI bridge on "
@@ -880,6 +993,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
             spec: dict[str, Any] | None = None,
             revision: str = "",
             port: int = blender_attach.DEFAULT_PORT,
+            background: bool = False,
+            job_id: str = "",
         ) -> dict[str, Any]:
             return scene_dispatch(
                 rt,
@@ -898,6 +1013,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 spec=spec,
                 revision=revision,
                 port=port,
+                background=background,
+                job_id=job_id,
             )
 
 

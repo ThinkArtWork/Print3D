@@ -20,6 +20,7 @@ class JobRunner:
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="print3d-job")
         self._lock = threading.Lock()
         self._leases: dict[str, int] = {}
+        self._events: dict[str, threading.Event] = {}
 
     def submit(
         self,
@@ -30,8 +31,10 @@ class JobRunner:
         provider: str | None = None,
     ) -> Job:
         job, lease = self.store.create_leased(kind, params=params, provider=provider)
+        event = threading.Event()
         with self._lock:
             self._leases[job.id] = lease
+            self._events[job.id] = event
         try:
             future = self._pool.submit(self._execute, job.id, fn)
             future.add_done_callback(
@@ -42,9 +45,28 @@ class JobRunner:
             raise
         return job
 
+    def event(self, job_id: str) -> threading.Event | None:
+        """The cancellation event a running job's worker can observe."""
+
+        with self._lock:
+            return self._events.get(job_id)
+
+    def cancel(self, job_id: str) -> bool:
+        """Ask a queued/running job to stop; the worker reports the final state."""
+
+        event = self.event(job_id)
+        if event is None:
+            return False
+        job = self.store.load(job_id)
+        if job.is_terminal:
+            return False
+        event.set()
+        return True
+
     def _release_lease(self, job_id: str) -> None:
         with self._lock:
             lease = self._leases.pop(job_id, None)
+            self._events.pop(job_id, None)
         if lease is not None:
             self.store.release_execution(lease)
 
@@ -71,7 +93,12 @@ class JobRunner:
         try:
             result = fn(job_id) or {}
         except Print3DError as exc:
-            self._fail(job_id, exc)
+            event = self.event(job_id)
+            if event is not None and event.is_set():
+                with contextlib.suppress(Exception):
+                    self.store.cancel(job_id, reason="cancelled by request")
+            else:
+                self._fail(job_id, exc)
         except BaseException as exc:  # noqa: BLE001 - a crashing job must not kill the pool
             self._fail(
                 job_id,
@@ -81,8 +108,13 @@ class JobRunner:
                 ),
             )
         else:
-            with contextlib.suppress(Exception):
-                self.store.succeed(job_id, result=dict(result))
+            event = self.event(job_id)
+            if event is not None and event.is_set():
+                with contextlib.suppress(Exception):
+                    self.store.cancel(job_id, reason="cancelled by request")
+            else:
+                with contextlib.suppress(Exception):
+                    self.store.succeed(job_id, result=dict(result))
 
     def _fail(self, job_id: str, exc: Print3DError) -> None:
         with contextlib.suppress(Exception):
