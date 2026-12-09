@@ -1,6 +1,6 @@
 # Print3D 0.5.3
 
-> Windows 回归候选版，尚未发布到 PyPI / GitHub / npm。0.5.3 集中修复测量可信度、Blender 单位与修复时序、后台作业收尾和工具确认契约；工具面仍为 28 个。
+> 0.5.3 发布版。集中修复测量可信度、Blender 单位与修复时序、后台作业收尾和工具确认契约；工具面仍为 28 个。
 
 ## 修复
 
@@ -36,7 +36,7 @@
 - `python -m compileall -q src tests`：通过。
 - `print3d tools --check`：通过，无工具面漂移。
 - 全量 pytest（冻结时）：**704 passed / 12 skipped / 0 failed**；包含真实 Blender 20 mm 往返、repair/facts 和 B-04 未知值回归。
-- Windows 回归：见 `windows环境/regression-0.5.3/`；本轮必须重跑，不能复用 0.5.2 的 wheel。
+- Windows 回归：Windows 10.0.26300 x64 / Python 3.11.18 / Blender 5.3.0，修复仅测试侧 `PosixPath` 模拟后 **702 passed / 14 skipped / 0 failed**；报告见 `windows环境/0.5.3测试报告/`。
 
 ## 资产
 
