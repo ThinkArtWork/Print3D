@@ -429,6 +429,45 @@ class Bounded:
     start_error: str | None = None
 
 
+def _stop_reason(
+    cancel: threading.Event | None, deadline: float | None
+) -> str | None:
+    """Return why the wait loop should stop, or ``None`` to keep waiting.
+
+    Cancellation wins over the wall-clock deadline when both are true; this is
+    the historical order in both the piped and the streaming loops.
+    """
+
+    if cancel is not None and cancel.is_set():
+        return "cancelled"
+    if deadline is not None and time.monotonic() >= deadline:
+        return "timeout"
+    return None
+
+
+def _bounded_outcome(
+    process: subprocess.Popen[str] | None,
+    started: float,
+    stdout: str,
+    stderr: str,
+    *,
+    timed_out: bool = False,
+    cancelled: bool = False,
+    start_error: str | None = None,
+) -> Bounded:
+    """Build one :class:`Bounded` without repeating field order at each exit."""
+
+    return Bounded(
+        stdout,
+        stderr,
+        process.returncode if process is not None else None,
+        time.monotonic() - started,
+        timed_out,
+        cancelled=cancelled,
+        start_error=start_error,
+    )
+
+
 def run_bounded(
     command: Sequence[str],
     *,
@@ -456,39 +495,23 @@ def run_bounded(
             while True:
                 try:
                     stdout, stderr = process.communicate(timeout=0.2)
-                    return Bounded(
+                    return _bounded_outcome(process, started, stdout or "", stderr or "")
+                except subprocess.TimeoutExpired:
+                    reason = _stop_reason(cancel, deadline)
+                    if reason is None:
+                        continue
+                    terminate_tree(process)
+                    stdout, stderr = process.communicate()
+                    return _bounded_outcome(
+                        process,
+                        started,
                         stdout or "",
                         stderr or "",
-                        process.returncode,
-                        time.monotonic() - started,
-                        False,
+                        timed_out=reason == "timeout",
+                        cancelled=reason == "cancelled",
                     )
-                except subprocess.TimeoutExpired:
-                    if cancel is not None and cancel.is_set():
-                        terminate_tree(process)
-                        stdout, stderr = process.communicate()
-                        return Bounded(
-                            stdout or "",
-                            stderr or "",
-                            process.returncode,
-                            time.monotonic() - started,
-                            False,
-                            cancelled=True,
-                        )
-                    if deadline is not None and time.monotonic() >= deadline:
-                        terminate_tree(process)
-                        stdout, stderr = process.communicate()
-                        return Bounded(
-                            stdout or "",
-                            stderr or "",
-                            process.returncode,
-                            time.monotonic() - started,
-                            True,
-                        )
     except OSError as exc:
-        return Bounded(
-            "", "", None, time.monotonic() - started, False, start_error=str(exc)
-        )
+        return _bounded_outcome(None, started, "", "", start_error=str(exc))
 
 
 def _stream_bounded(
@@ -521,36 +544,33 @@ def _stream_bounded(
     err_thread = threading.Thread(target=pump, args=(process.stderr, stderr, None), daemon=True)
     out_thread.start()
     err_thread.start()
-    timed_out = False
-    cancelled = False
     deadline = time.monotonic() + timeout if timeout is not None else None
+    reason: str | None = None
     while True:
         try:
             process.wait(timeout=0.2)
             break
         except subprocess.TimeoutExpired:
-            if cancel is not None and cancel.is_set():
-                cancelled = True
-                terminate_tree(process)
-                process.wait()
-                break
-            if deadline is not None and time.monotonic() >= deadline:
-                timed_out = True
-                terminate_tree(process)
-                process.wait()
-                break
+            reason = _stop_reason(cancel, deadline)
+            if reason is None:
+                continue
+            terminate_tree(process)
+            process.wait()
+            break
+    # The readers own the pipes until EOF; join before closing so a final
+    # buffered line is still captured.
     out_thread.join()
     err_thread.join()
     for stream in (process.stdout, process.stderr):
         if stream is not None:
             stream.close()
-    return Bounded(
+    return _bounded_outcome(
+        process,
+        started,
         "".join(stdout),
         "".join(stderr),
-        process.returncode,
-        time.monotonic() - started,
-        timed_out,
-        cancelled=cancelled,
+        timed_out=reason == "timeout",
+        cancelled=reason == "cancelled",
     )
 
 

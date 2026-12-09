@@ -18,6 +18,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from .numbers import finite_float, is_finite_number
+
 SUPPORTED_SUFFIXES = {".stl", ".glb", ".gltf", ".obj"}
 DEFAULT_MAX_TRIANGLES = 145_000
 PREVIEW_TRIANGLES = 150_000
@@ -32,14 +34,18 @@ def target_spec(
     """Validate the two sizing modes: exact XYZ or uniform longest side."""
 
     has_size = bool(size_mm)
-    has_uniform = float(max_dimension_mm or 0) > 0
+    if max_dimension_mm is None:
+        max_dimension_mm = 0.0
+    if not is_finite_number(max_dimension_mm):
+        raise ValueError("max_dimension_mm must be a finite number")
+    has_uniform = float(max_dimension_mm) > 0
     if has_size and has_uniform:
         raise ValueError("Pass either size_mm or max_dimension_mm, not both")
     if has_size:
         assert size_mm is not None
         if len(size_mm) != 3:
             raise ValueError("size_mm must contain exactly three values: [x, y, z]")
-        exact = tuple(float(v) for v in size_mm)
+        exact = tuple(finite_float(v, name="size_mm values") for v in size_mm)
         if min(exact) <= 0 or max(exact) > MAX_SIZE_MM:
             raise ValueError("size_mm values must be greater than 0 and no more than 10000 mm")
         return exact, 0.0

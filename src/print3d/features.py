@@ -115,6 +115,7 @@ def measure_walls(
             "note": "No ray hit the mesh twice; the model may be open or too thin to sample.",
         }
     data = np.asarray(values)
+    p5, median = (float(value) for value in np.percentile(data, [5, 50]))
     points.sort(key=lambda item: item["thickness_mm"])
     return {
         "available": True,
@@ -122,16 +123,15 @@ def measure_walls(
         "samples": len(values),
         "threshold_mm": float(threshold_mm),
         "min_wall_mm": round(float(data.min()), 2) + 0.0,
-        "p5_wall_mm": round(float(np.percentile(data, 5)), 2) + 0.0,
-        "median_wall_mm": round(float(np.median(data)), 2) + 0.0,
+        "p5_wall_mm": round(p5, 2) + 0.0,
+        "median_wall_mm": round(median, 2) + 0.0,
         "thin_wall_fraction": round(float((data < threshold_mm).mean()), 3),
         "thin_points": points[:10],
-        "confidence": _wall_confidence(
-            len(values), float(np.percentile(data, 5)), float(np.median(data))
-        ),
+        "confidence": _wall_confidence(len(values), p5, median),
         "note": (
             "Ray-cast estimate from sampled surface points; openings and internal "
-            "voids can bias it. Treat min_wall_mm as a conservative p5, not a CAD tolerance."
+            "voids can bias it. Treat p5_wall_mm as the conservative gate; "
+            "min_wall_mm is the raw minimum, not a CAD tolerance."
         ),
     }
 

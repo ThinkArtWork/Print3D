@@ -600,51 +600,10 @@ class AssetStore:
         script_path = directory / SCRIPT
         atomic_write_text(script_path, script, mode=0o644)
         digest = sha256_file(script_path)
-
         stored = self._store_files(directory, artifacts or {})
-
-        reference_record: dict[str, Any] | None = None
-        if reference is not None:
-            source_path = Path(reference)
-            if not source_path.is_file():
-                raise NotFound(
-                    f"Reference image not found: {source_path}",
-                    hint="Call image(action='generate') first, then pass the returned image_path.",
-                )
-            name = f"reference{source_path.suffix.lower() or '.png'}"
-            stored_reference = self._store_files(directory, {name: source_path})
-            reference_record = {
-                "file": name,
-                "sha256": stored_reference[name],
-                "meta": reference_meta or {},
-            }
-
-        spec_record: dict[str, Any] = {}
-        if spec is not None:
-            spec_path = directory / "spec.json"
-            atomic_write_text(
-                spec_path,
-                json.dumps(spec, indent=2, ensure_ascii=False) + "\n",
-                mode=0o644,
-            )
-            spec_record = {
-                "file": spec_path.name,
-                "sha256": sha256_file(spec_path),
-                "schema_version": spec.get("schema_version"),
-                "profile": spec.get("profile"),
-            }
-
-        mask_record: dict[str, Any] = {}
-        if mask is not None:
-            source_path = Path(mask)
-            if not source_path.is_file():
-                raise NotFound(
-                    f"Reference mask not found: {source_path}",
-                    hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
-                )
-            name = f"mask{source_path.suffix.lower() or '.png'}"
-            stored_mask = self._store_files(directory, {name: source_path})
-            mask_record = {"file": name, "sha256": stored_mask[name]}
+        reference_record = self._store_reference(directory, reference, reference_meta)
+        spec_record = self._store_spec(directory, spec)
+        mask_record = self._store_mask(directory, mask)
 
         if agent and agent.get("trace"):
             atomic_write_text(
@@ -667,7 +626,7 @@ class AssetStore:
             "build": build or {},
             "agent": {k: v for k, v in (agent or {}).items() if k != "trace"},
             "artifacts": stored,
-            "reference": reference_record or {},
+            "reference": reference_record,
             "spec": spec_record,
             "mask": mask_record,
             "status": status,
@@ -678,28 +637,81 @@ class AssetStore:
             mode=0o644,
         )
 
-        record = {
-            "revision": revision,
-            "created_at": params["created_at"],
-            "model": model,
-            "modeler": modeler,
-            "kind": kind,
-            "script": f"{revision}/{SCRIPT}",
-            "sha256": digest,
-            "prompt": prompt,
-            "usage": usage or {},
-            "checks": checks or {},
-            "build": build or {},
-            "artifacts": stored,
-            "reference": reference_record or {},
-            "spec": spec_record,
-            "mask": mask_record,
-            "status": status,
-        }
+        record = self._build_revision_record(params)
         manifest.setdefault("revisions", []).append(record)
         manifest["updated_at"] = record["created_at"]
         self._write_manifest(asset_id, manifest)
         return record
+
+    def _store_reference(
+        self,
+        directory: Path,
+        reference: Path | None,
+        meta: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        if reference is None:
+            return {}
+        source_path = Path(reference)
+        if not source_path.is_file():
+            raise NotFound(
+                f"Reference image not found: {source_path}",
+                hint="Call image(action='generate') first, then pass the returned image_path.",
+            )
+        name = f"reference{source_path.suffix.lower() or '.png'}"
+        stored = self._store_files(directory, {name: source_path})
+        return {"file": name, "sha256": stored[name], "meta": meta or {}}
+
+    def _store_spec(self, directory: Path, spec: dict[str, Any] | None) -> dict[str, Any]:
+        if spec is None:
+            return {}
+        spec_path = directory / "spec.json"
+        atomic_write_text(
+            spec_path,
+            json.dumps(spec, indent=2, ensure_ascii=False) + "\n",
+            mode=0o644,
+        )
+        return {
+            "file": spec_path.name,
+            "sha256": sha256_file(spec_path),
+            "schema_version": spec.get("schema_version"),
+            "profile": spec.get("profile"),
+        }
+
+    def _store_mask(self, directory: Path, mask: Path | None) -> dict[str, Any]:
+        if mask is None:
+            return {}
+        source_path = Path(mask)
+        if not source_path.is_file():
+            raise NotFound(
+                f"Reference mask not found: {source_path}",
+                hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
+            )
+        name = f"mask{source_path.suffix.lower() or '.png'}"
+        stored = self._store_files(directory, {name: source_path})
+        return {"file": name, "sha256": stored[name]}
+
+    @staticmethod
+    def _build_revision_record(params: dict[str, Any]) -> dict[str, Any]:
+        """Project one params payload into the manifest record shape."""
+
+        return {
+            "revision": params["revision"],
+            "created_at": params["created_at"],
+            "model": params["model"],
+            "modeler": params["modeler"],
+            "kind": params["kind"],
+            "script": f"{params['revision']}/{SCRIPT}",
+            "sha256": params["script_sha256"],
+            "prompt": params["prompt"],
+            "usage": params["usage"],
+            "checks": params["checks"],
+            "build": params["build"],
+            "artifacts": params["artifacts"],
+            "reference": params["reference"],
+            "spec": params["spec"],
+            "mask": params["mask"],
+            "status": params["status"],
+        }
 
     def list(self, *, limit: int = 50) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []

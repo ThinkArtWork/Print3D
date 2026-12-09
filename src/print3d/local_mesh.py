@@ -24,6 +24,7 @@ from typing import Any
 from . import processes
 from .cad import clean_env
 from .errors import ConfigError, InvalidArgument, NotFound
+from .numbers import is_finite_number
 
 DEFAULT_TIMEOUT_S = 600.0
 MAX_OUTPUT_CHARS = 6000
@@ -163,8 +164,8 @@ def run_local(
 ) -> LocalRunResult:
     """Execute one local generator and return the mesh it produced."""
 
-    if timeout_s <= 0:
-        raise InvalidArgument("timeout must be positive")
+    if not is_finite_number(timeout_s) or timeout_s <= 0:
+        raise InvalidArgument("timeout must be a positive finite number")
     directory = Path(outdir)
     directory.mkdir(parents=True, exist_ok=True)
 

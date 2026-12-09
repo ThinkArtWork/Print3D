@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 
 from mcp.server.fastmcp import FastMCP
@@ -45,52 +46,45 @@ REGISTRARS = (
 )
 
 
-def _install_tier_filter(server: FastMCP, tier: str) -> None:
-    """Wrap ``server.tool`` so excluded tools are never registered.
+class _ToolRegistrationPolicy:
+    """Install one decorator wrapper for legacy filtering, tiers and annotations.
 
-    Every registrar uses the explicit ``name=`` keyword, so filtering at
-    decoration time keeps the prompt/resource surface untouched and avoids
-    unregistering tools after the fact.
+    The wrapper is restored in ``__exit__``; repeated ``register_all`` calls
+    therefore never stack decorators on ``server.tool``.  Every registrar uses
+    the explicit ``name=`` keyword, so filtering at decoration time keeps the
+    prompt/resource surface untouched.
     """
 
-    original = server.tool
+    def __init__(self, server: FastMCP, tier: str) -> None:
+        self.server = server
+        self.tier = tier
+        self._original = server.tool
+        self._supports_annotations = "annotations" in inspect.signature(self._original).parameters
 
-    def filtered(*args: object, **kwargs: object) -> Callable:
+    def __enter__(self) -> _ToolRegistrationPolicy:
+        self.server.tool = self._dispatch  # type: ignore[method-assign]
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.server.tool = self._original  # type: ignore[method-assign]
+
+    def _dispatch(self, *args: object, **kwargs: object) -> Callable:
         name = kwargs.get("name")
         if name is None and args and isinstance(args[0], str):
             name = args[0]
-        if isinstance(name, str) and not allows(tier, name):
-
-            def skip(fn: Callable) -> Callable:
-                return fn
-
-            return skip
-        return original(*args, **kwargs)  # type: ignore[arg-type]
-
-    server.tool = filtered  # type: ignore[method-assign]
-
-
-def _register(server: FastMCP, rt: Runtime) -> None:
-    """Run the registrars while refusing the pre-0.4.0 tool names.
-
-    The functions stay in the code (the grouped tools call them), but they are
-    no longer MCP tools: not listed, not callable.
-    """
-
-    original = server.tool
-
-    def filtered(*args: object, **kwargs: object) -> object:
-        name = kwargs.get("name") or ""
-        if name in LEGACY:
+        if isinstance(name, str) and name in LEGACY:
             return lambda fn: fn
-        return original(*args, **kwargs)
-
-    server.tool = filtered  # type: ignore[method-assign]
-    try:
-        for register in REGISTRARS:
-            register(server, rt)
-    finally:
-        server.tool = original  # type: ignore[method-assign]
+        if isinstance(name, str) and not allows(self.tier, name):
+            return lambda fn: fn
+        if (
+            self._supports_annotations
+            and isinstance(name, str)
+            and "annotations" not in kwargs
+        ):
+            hint = tool_hints.annotations_for(name)
+            if hint is not None:
+                kwargs["annotations"] = hint
+        return self._original(*args, **kwargs)  # type: ignore[arg-type]
 
 
 def register_all(server: FastMCP, rt: Runtime, *, tier: str = "all") -> str:
@@ -98,12 +92,15 @@ def register_all(server: FastMCP, rt: Runtime, *, tier: str = "all") -> str:
 
     resolved = normalise_tier(tier)
     server._print3d_tier = resolved  # type: ignore[attr-defined]
-    tool_hints.install(server)
-    if resolved != "all":
-        _install_tier_filter(server, resolved)
-    _register(server, rt)
+    with _ToolRegistrationPolicy(server, resolved):
+        for register in REGISTRARS:
+            register(server, rt)
     manager = getattr(server, "_tool_manager", None)
     if manager is not None:
         for tool in manager._tools.values():
-            tool.fn = tool_errors(tool.fn)
+            if getattr(tool.fn, "_print3d_tool_errors", False):
+                continue
+            wrapped = tool_errors(tool.fn)
+            wrapped._print3d_tool_errors = True  # type: ignore[attr-defined]
+            tool.fn = wrapped
     return resolved

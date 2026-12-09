@@ -17,6 +17,7 @@ from typing import Any
 from . import processes
 from .cad import clean_env, read_result, tail
 from .errors import InvalidArgument, NotFound
+from .numbers import is_finite_number
 
 WORKER = Path(__file__).with_name("drawing_worker.py")
 DEFAULT_TIMEOUT_S = 120.0
@@ -61,6 +62,12 @@ class DrawingResult:
 def parse_views(views: str | None) -> list[str]:
     """Normalise a comma-separated view list, keeping the sheet order."""
 
+    if views is not None and not isinstance(views, str):
+        raise InvalidArgument(
+            "views must be a comma-separated string",
+            details={"views": views},
+            hint="Pass views as a string such as 'front,top,right'.",
+        )
     if not views or not views.strip():
         return list(DEFAULT_VIEWS)
     wanted = {item.strip().lower() for item in views.split(",") if item.strip()}
@@ -78,7 +85,7 @@ def run_drawing(
     step: str | os.PathLike[str],
     *,
     workdir: str | os.PathLike[str] | None = None,
-    views: str | list[str] | None = None,
+    views: str | None = None,
     scale: float = 1.0,
     hidden: bool = True,
     labels: bool = True,
@@ -94,13 +101,13 @@ def run_drawing(
             f"STEP file not found: {step}",
             hint="Build the revision first; drawings are rendered from model.step.",
         )
-    if not MIN_SCALE <= scale <= MAX_SCALE:
+    if not is_finite_number(scale) or not MIN_SCALE <= scale <= MAX_SCALE:
         raise InvalidArgument(
             f"scale must be between {MIN_SCALE} and {MAX_SCALE}",
             details={"scale": scale},
         )
-    if timeout_s <= 0:
-        raise InvalidArgument("timeout_s must be positive")
+    if not is_finite_number(timeout_s) or timeout_s <= 0:
+        raise InvalidArgument("timeout_s must be a positive finite number")
     view_names = parse_views(views)
 
     outdir = Path(workdir).expanduser().resolve() if workdir else step_path.parent

@@ -60,7 +60,8 @@ script, so `inspect`, `rollback` and `attach` work unchanged.
 2. `blender_scene(action="build", ...)`, then look at the rendered views.
 3. If the part is wrong, edit the script and build a new revision.
 4. `blender_scene(action="inspect", asset_id=...)` to read facts and evidence.
-5. `action="rollback", revision="v00N"` re-opens a good revision and closes
+5. `blender_scene(action="rollback", asset_id=..., revision="v00N",
+   confirm="ROLLBACK <asset_id>")` re-opens a good revision and closes
    later built ones.
 6. Slice with `slice(action="plan", ...)` then `slice(action="run", ...)`.
 
@@ -72,9 +73,12 @@ token to `~/.print3d/bridge-token` (override with
 `PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts
 loopback peers. The client also verifies the bridge identity and returns
 `available=false, reason="foreign_bridge"` when another bridge owns the port.
-With no bridge it returns `available=false`, and build stays headless. Only
-attach when the user asks to drive a session they have open; never require a
-GUI for a normal build.
+With no bridge it returns `available=false`, and build stays headless. A
+scriptless `attach` is a read-only probe and needs no confirmation. Passing
+`script=` or `ops=` executes in the live session and writes a screenshot, so it
+requires `confirm="ATTACH <port>"`; the result reports `writes_performed=true`
+once execution happened. Only attach when the user asks to drive a session they
+have open; never require a GUI for a normal build.
 
 ## Safety and honesty
 

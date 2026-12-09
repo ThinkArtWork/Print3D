@@ -35,6 +35,7 @@ from ..local_mesh import DEFAULT_TIMEOUT_S as LOCAL_GENERATION_TIMEOUT
 from ..local_mesh import run_local
 from ..mesh import stats_for_stl
 from ..mesh_fit import DEFAULT_MAX_TRIANGLES, SUPPORTED_SUFFIXES, fit_script, target_spec
+from ..numbers import is_finite_number
 from ..render import render_spec
 from ..runner import JobRunner
 from ..runtime import Runtime, tool_error
@@ -130,15 +131,16 @@ def generate_cloud(
             hint="Set TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY.",
         )
 
-    scale = float(entry.get("scale") or 1.0)
-    if scale <= 0:
+    raw_scale = entry.get("scale") or 1.0
+    if not is_finite_number(raw_scale) or float(raw_scale) <= 0:
         raise ConfigError(
-            f"providers.cloud.{provider}.scale must be positive",
+            f"providers.cloud.{provider}.scale must be a positive finite number",
             hint=(
                 "Cloud meshes often use metres: use 1000 for millimetres, "
                 "then set a smaller value if the generated model is oversized."
             ),
         )
+    scale = float(raw_scale)
     budget = float(timeout_s or entry.get("timeout_s") or 600)
     poll_interval = float(entry.get("poll_interval_s") or 3.0)
     mode = "both" if prompt.strip() and image else ("image" if image else "text")
@@ -361,8 +363,8 @@ def generate_local(
         )
 
     budget = float(timeout_s or entry.get("timeout_s") or LOCAL_GENERATION_TIMEOUT)
-    if budget <= 0:
-        raise InvalidArgument("timeout must be positive")
+    if not math.isfinite(budget) or budget <= 0:
+        raise InvalidArgument("timeout must be a positive finite number")
 
     def work(job_id: str) -> dict[str, Any]:
         outdir = rt.workspace.safe_path(f"cache/local/{job_id}", create_parents=True)
@@ -533,7 +535,9 @@ def dispatch(
     )
 
 
-def scene_attach(rt: Runtime, script: str, port: int) -> dict[str, Any]:
+def scene_attach(
+    rt: Runtime, script: str, port: int, *, confirm: str = ""
+) -> dict[str, Any]:
     issues = check_blender_script(script) if script else []
     errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
     if errors:
@@ -541,6 +545,8 @@ def scene_attach(rt: Runtime, script: str, port: int) -> dict[str, Any]:
             "The bpy script failed safety checks; nothing was executed",
             details={"issues": errors},
         )
+    if script:
+        confirm_or_raise(confirm, f"ATTACH {port}")
     info = blender_attach.probe(port=port)
     if not script:
         return {**info, "action": "attach", "writes_performed": False}
@@ -560,7 +566,7 @@ def scene_attach(rt: Runtime, script: str, port: int) -> dict[str, Any]:
     screenshot = reply.get("screenshot")
     return {
         "ok": bool(reply.get("ok")),
-        "writes_performed": bool(screenshot),
+        "writes_performed": True,
         "action": "attach",
         "version": reply.get("version"),
         "result": reply.get("result"),
@@ -575,7 +581,10 @@ def scene_attach(rt: Runtime, script: str, port: int) -> dict[str, Any]:
     }
 
 
-def scene_rollback(rt: Runtime, asset_id: str, revision: str) -> dict[str, Any]:
+def scene_rollback(
+    rt: Runtime, asset_id: str, revision: str, *, confirm: str = ""
+) -> dict[str, Any]:
+    confirm_or_raise(confirm, f"ROLLBACK {asset_id}")
     assets = AssetStore(rt.workspace)
     target = revision or assets.latest_revision(assets.load(asset_id))
     if not target:
@@ -652,6 +661,51 @@ def _build_script(script: str, ops: list[dict[str, Any]] | None, action: str) ->
     return compile_program(ops)
 
 
+def _background_build_work(
+    build: Callable[..., dict[str, Any]],
+    runner: JobRunner,
+    script: str,
+    confirm: str,
+    *,
+    name: str,
+    asset_id: str,
+    image: str,
+    blender_path: str,
+    timeout_s: int,
+    spec: dict[str, Any] | None,
+    render: str,
+    save_blend: bool,
+) -> Callable[[str], dict[str, Any]]:
+    """Wrap a Blender build so a background job can be cancelled and reported."""
+
+    def work(worker_job_id: str) -> dict[str, Any]:
+        result = build(
+            script,
+            confirm,
+            name=name,
+            asset_id=asset_id,
+            image=image,
+            blender_path=blender_path,
+            timeout_s=timeout_s,
+            spec=spec,
+            render=render,
+            save_blend=save_blend,
+            cancel=runner.event(worker_job_id),
+        )
+        if not result.get("ok"):
+            error = result.get("error")
+            if isinstance(error, dict):
+                message = str(error.get("message") or "Blender build failed")
+                hint = error.get("hint")
+            else:
+                message = str(error or "Blender build failed")
+                hint = result.get("hint")
+            raise Print3DError(message, hint=hint)
+        return result
+
+    return work
+
+
 def scene_dispatch(
     rt: Runtime,
     build: Callable[..., dict[str, Any]],
@@ -694,49 +748,6 @@ def scene_dispatch(
             "hint": "Poll job_status; the Blender process is killed and the revision marked failed.",
         }
     script = _build_script(script, ops, action)
-    if action == "build" and background:
-        runner = rt.runner or JobRunner(rt.store)
-
-        def work(worker_job_id: str) -> dict[str, Any]:
-            result = build(
-                script,
-                confirm,
-                name=name,
-                asset_id=asset_id,
-                image=image,
-                blender_path=blender_path,
-                timeout_s=timeout_s,
-                spec=spec,
-                render=render,
-                save_blend=save_blend,
-                cancel=runner.event(worker_job_id),
-            )
-            if not result.get("ok"):
-                error = result.get("error")
-                if isinstance(error, dict):
-                    message = str(error.get("message") or "Blender build failed")
-                    hint = error.get("hint")
-                else:
-                    message = str(error or "Blender build failed")
-                    hint = result.get("hint")
-                raise Print3DError(message, hint=hint)
-            return result
-
-        job = runner.submit(
-            "blender.build",
-            work,
-            params={"asset_id": asset_id, "name": name, "revision": revision},
-        )
-        return {
-            "ok": True,
-            "writes_performed": False,
-            "job_id": job.id,
-            "asset_id": asset_id or None,
-            "hint": (
-                f"Poll job_status({job.id}). Cancel with "
-                f"blender_scene(action='cancel', job_id='{job.id}', confirm='CANCEL {job.id}')."
-            ),
-        }
     if action == "build":
         if not background:
             return build(
@@ -751,11 +762,14 @@ def scene_dispatch(
                 render=render,
                 save_blend=save_blend,
             )
+
         runner = rt.runner or JobRunner(rt.store)
         rt.runner = runner
-
-        def work(worker_job_id: str) -> dict[str, Any]:
-            result = build(
+        job = runner.submit(
+            "blender.build",
+            _background_build_work(
+                build,
+                runner,
                 script,
                 confirm,
                 name=name,
@@ -766,22 +780,7 @@ def scene_dispatch(
                 spec=spec,
                 render=render,
                 save_blend=save_blend,
-                cancel=runner.event(worker_job_id),
-            )
-            if not result.get("ok"):
-                error = result.get("error")
-                if isinstance(error, dict):
-                    message = str(error.get("message") or "Blender build failed")
-                    hint = error.get("hint")
-                else:
-                    message = str(error or "Blender build failed")
-                    hint = result.get("hint")
-                raise Print3DError(message, hint=hint)
-            return result
-
-        job = runner.submit(
-            "blender.build",
-            work,
+            ),
             params={"asset_id": asset_id, "name": name, "revision": revision},
         )
         return {
@@ -791,13 +790,13 @@ def scene_dispatch(
             "asset_id": asset_id or None,
             "hint": (
                 f"Poll job_status({job.id}). Cancel with "
-                f"blender_scene(action='cancel', job_id={job.id}, confirm='CANCEL {job.id}')."
+                f"blender_scene(action='cancel', job_id='{job.id}', confirm='CANCEL {job.id}')."
             ),
         }
     if action == "attach":
-        return scene_attach(rt, script, port)
+        return scene_attach(rt, script, port, confirm=confirm)
     if action == "rollback":
-        return scene_rollback(rt, asset_id, revision)
+        return scene_rollback(rt, asset_id, revision, confirm=confirm)
     if action == "inspect":
         return scene_inspect(rt, asset_id, revision)
     raise InvalidArgument(
@@ -972,10 +971,12 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 "script= for raw bpy, or ops=[{...}, ...] for a reviewed operation program "
                 "that compiles to the same bpy script; action='ops' lists the verbs, their "
                 "keys and examples. attach pings the optional GUI bridge on "
-                "127.0.0.1:9876 (install blender_addon.py in Blender) and, when given a "
-                "script or ops, runs it in the live session. rollback re-opens an earlier "
-                "revision and closes later built ones. inspect returns a revision's "
-                "facts, checks and render evidence without doing work."
+                "127.0.0.1:9876 (install blender_addon.py in Blender); without a "
+                "script it is a read-only probe, with script/ops it runs in the live "
+                "session and needs confirm='ATTACH <port>'. rollback re-opens an "
+                "earlier revision and closes later built ones; confirm must be "
+                "'ROLLBACK <asset_id>'. inspect returns a revision's facts, checks "
+                "and render evidence without doing work."
             ),
         )
         def blender_scene(

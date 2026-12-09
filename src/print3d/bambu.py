@@ -21,6 +21,7 @@ from __future__ import annotations
 import ftplib
 import io
 import json
+import math
 import random
 import socket
 import ssl
@@ -164,17 +165,29 @@ class _BambuMqtt:
         self._client = client
 
     def request(self, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
+        if timeout_s is None or timeout_s <= 0:
+            effective_timeout = self.timeout_s
+        elif not math.isfinite(timeout_s):
+            raise InvalidArgument("timeout_s must be a positive finite number")
+        else:
+            effective_timeout = timeout_s
         if self._client is None:
             self.connect()
         else:
             self._client.subscribe(f"device/{self.serial}/report")
         self._replies.clear()
-        self._client.publish(
+        info = self._client.publish(
             f"device/{self.serial}/request",
             json.dumps(payload),
             qos=1,
         )
-        deadline = time.monotonic() + (timeout_s or self.timeout_s)
+        rc = getattr(info, "rc", 0)
+        if rc:
+            raise AdapterUnavailable(
+                f"Bambu printer {self.host} rejected the MQTT command (rc={rc})",
+                hint="Check LAN mode, the access code, and that the printer serial is correct.",
+            )
+        deadline = time.monotonic() + effective_timeout
         while time.monotonic() < deadline:
             while self._replies:
                 reply = self._replies.pop(0)
@@ -182,7 +195,7 @@ class _BambuMqtt:
                     return reply
             time.sleep(0.05)
         raise AdapterUnavailable(
-            f"Bambu printer {self.host} did not answer within {self.timeout_s:.0f}s",
+            f"Bambu printer {self.host} did not answer within {effective_timeout:g}s",
             hint="Check LAN mode, the access code, and that the printer serial is correct.",
         )
 

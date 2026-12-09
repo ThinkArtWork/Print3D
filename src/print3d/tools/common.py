@@ -9,6 +9,7 @@ import json
 import logging
 import math
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -253,6 +254,71 @@ def _apply_slot(
     return options, info
 
 
+@dataclass(frozen=True)
+class NumericOptionRule:
+    """One numeric MCP slice option and how it becomes a SliceOptions field."""
+
+    name: str
+    mode: str
+    sentinel: float | None = None
+
+
+# The order is the historical parse order, so the first invalid field still
+# raises the same error as before.  ``0`` is unset for positive modes; density,
+# pressure advance and fan values keep an explicit zero.
+NUMERIC_OPTION_RULES: tuple[NumericOptionRule, ...] = (
+    NumericOptionRule("layer_height", "positive_float"),
+    NumericOptionRule("infill_density", "nonnegative_float", -1),
+    NumericOptionRule("walls", "positive_int"),
+    NumericOptionRule("top_shells", "positive_int"),
+    NumericOptionRule("bottom_shells", "positive_int"),
+    NumericOptionRule("bed_temp", "positive_int"),
+    NumericOptionRule("nozzle_temp", "positive_int"),
+    NumericOptionRule("flow_ratio", "positive_float"),
+    NumericOptionRule("pressure_advance", "nonnegative_float", -1),
+    NumericOptionRule("line_width", "positive_float"),
+    NumericOptionRule("outer_wall_line_width", "positive_float"),
+    NumericOptionRule("inner_wall_line_width", "positive_float"),
+    NumericOptionRule("top_surface_line_width", "positive_float"),
+    NumericOptionRule("fan_speed", "nonnegative_int", -1),
+    NumericOptionRule("aux_fan_speed", "nonnegative_int", -1),
+    NumericOptionRule("fan_first_layers", "nonnegative_int", -1),
+)
+
+
+def _slice_option_value(rule: NumericOptionRule, value: object) -> float | int | None:
+    """Parse one numeric option while preserving the historical bool/zero rules."""
+
+    if value is None:
+        return None
+    # bool is an int subclass; the old parser accepted it as 1/0.  Keep that
+    # behaviour so this refactor stays output-compatible.
+    if isinstance(value, bool):
+        value = 1.0 if value else 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise InvalidArgument(
+            f"{rule.name} must be a number", details={"value": value}
+        ) from None
+    if not math.isfinite(number):
+        raise InvalidArgument(
+            f"{rule.name} must be finite", details={"value": value}
+        )
+    if rule.sentinel is not None and number == rule.sentinel:
+        return None
+    if number < 0:
+        raise InvalidArgument(
+            f"{rule.name} must be positive or left unset (got {value})",
+            hint="Omit the option or pass a positive value; 0 means unset.",
+        )
+    if number == 0 and rule.mode.startswith("positive"):
+        return None
+    if rule.mode.endswith("_int"):
+        return int(number)
+    return float(number)
+
+
 def _slice_options(
     *,
     material: str = "",
@@ -284,14 +350,7 @@ def _slice_options(
     ``infill_density``/``pressure_advance``/fan fields are the sentinel.
     """
 
-    sentinels = {
-        "infill_density": -1,
-        "pressure_advance": -1,
-        "fan_speed": -1,
-        "aux_fan_speed": -1,
-        "fan_first_layers": -1,
-    }
-    numeric = {
+    incoming: dict[str, object] = {
         "layer_height": layer_height,
         "infill_density": infill_density,
         "walls": walls,
@@ -309,79 +368,17 @@ def _slice_options(
         "aux_fan_speed": aux_fan_speed,
         "fan_first_layers": fan_first_layers,
     }
-    parsed: dict[str, float | int | None] = {}
-    for name, value in numeric.items():
-        if value is None or isinstance(value, bool):
-            parsed[name] = value
-            continue
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise InvalidArgument(f"{name} must be a number", details={"value": value}) from None
-        if not math.isfinite(number):
-            raise InvalidArgument(f"{name} must be finite", details={"value": value})
-        if number < 0 and number != sentinels.get(name):
-            raise InvalidArgument(
-                f"{name} must be positive or left unset (got {value})",
-                hint="Omit the option or pass a positive value; 0 means unset.",
-            )
-        parsed[name] = number
-
-    layer_height = parsed["layer_height"]
-    infill_density = parsed["infill_density"]
-    walls = parsed["walls"]
-    top_shells = parsed["top_shells"]
-    bottom_shells = parsed["bottom_shells"]
-    bed_temp = parsed["bed_temp"]
-    nozzle_temp = parsed["nozzle_temp"]
-    flow_ratio = parsed["flow_ratio"]
-    pressure_advance = parsed["pressure_advance"]
-    line_width = parsed["line_width"]
-    outer_wall_line_width = parsed["outer_wall_line_width"]
-    inner_wall_line_width = parsed["inner_wall_line_width"]
-    top_surface_line_width = parsed["top_surface_line_width"]
-    fan_speed = parsed["fan_speed"]
-    aux_fan_speed = parsed["aux_fan_speed"]
-    fan_first_layers = parsed["fan_first_layers"]
-
-    def positive(value: float | int | None) -> float | None:
-        return float(value) if value and value > 0 else None
-
-    def count(value: float | int | None) -> int | None:
-        return int(value) if value and value > 0 else None
-
-    density = float(infill_density) if infill_density is not None and infill_density >= 0 else None
-    flow = float(flow_ratio) if flow_ratio and flow_ratio > 0 else None
-    advance = (
-        float(pressure_advance) if pressure_advance is not None and pressure_advance >= 0 else None
-    )
-    fan = int(fan_speed) if fan_speed is not None and fan_speed >= 0 else None
-    aux_fan = int(aux_fan_speed) if aux_fan_speed is not None and aux_fan_speed >= 0 else None
-    first_layers = (
-        int(fan_first_layers) if fan_first_layers is not None and fan_first_layers >= 0 else None
-    )
+    values = {
+        rule.name: _slice_option_value(rule, incoming[rule.name])
+        for rule in NUMERIC_OPTION_RULES
+    }
     options = SliceOptions(
         material=(material or "").strip(),
         build_plate=(build_plate or "").strip(),
-        layer_height=positive(layer_height),
         infill=(infill or "").strip(),
-        infill_density=density,
-        walls=count(walls),
-        top_shells=count(top_shells),
-        bottom_shells=count(bottom_shells),
         strength=(strength or "").strip(),
-        bed_temp=count(bed_temp),
-        nozzle_temp=count(nozzle_temp),
-        flow_ratio=flow,
-        pressure_advance=advance,
-        line_width=positive(line_width),
-        outer_wall_line_width=positive(outer_wall_line_width),
-        inner_wall_line_width=positive(inner_wall_line_width),
-        top_surface_line_width=positive(top_surface_line_width),
         arc_fitting=bool(arc_fitting),
-        fan_speed=fan,
-        aux_fan_speed=aux_fan,
-        fan_first_layers=first_layers,
+        **values,
     )
     if options.resolved() == SliceOptions().resolved():
         return None

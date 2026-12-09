@@ -505,7 +505,7 @@ blender_scene(action="build", name="rounded-tray", confirm="BLENDER rounded-tray
 在已打开的 Blender GUI 里执行：
 
 ```text
-blender_scene(action="attach", port=9876, ops=[
+blender_scene(action="attach", port=9876, confirm="ATTACH 9876", ops=[
   {"op": "torus", "major_radius": 20, "minor_radius": 4, "name": "ring"},
   {"op": "paint", "target": "ring", "color": "#C0392B"},
   {"op": "smooth", "target": "ring"},
@@ -516,14 +516,14 @@ blender_scene(action="attach", port=9876, ops=[
 
 - 单位是 mm，零件默认坐在 `z = 0`；`target` 省略时作用于最后碰过的零件。
 - `cut` / `unite` / `intersect` 的 `target` 必填：最后创建的对象通常是刀具体，省略会切错。
-- `script=` 与 `ops=` 只能二选一，`build` 必须带精确的 `confirm="BLENDER <name|asset_id>"`。op 表覆盖基本体、变换、修饰符、布尔、倒角和材质；顶点级编辑、导入网格、逐面操作仍用 `script=`。
+- `script=` 与 `ops=` 只能二选一，`build` 必须带精确的 `confirm="BLENDER <name|asset_id>"`。`attach` 不带脚本时是只读探针、不需要确认；带 `script=` / `ops=` 时会真的在 GUI 里执行并写截图，必须带 `confirm="ATTACH <port>"`。`rollback` 必须带 `confirm="ROLLBACK <asset_id>"`，确认不符时不会改动任何 revision。op 表覆盖基本体、变换、修饰符、布尔、倒角和材质；顶点级编辑、导入网格、逐面操作仍用 `script=`。
 - 适合倒角、布尔、阵列、修改器和 Blender 自带建模工具；不需要 build123d。
 - 需要 Blender 4.2+（4.0/4.1 未测，3.x 没有 `wm.stl_export`）。`print3d doctor` 与 `capabilities` 会报告实际版本。
 - 只导出 `MESH` 对象。布尔切割用的辅助对象、空物体、相机、灯光记得删掉，否则会一起进 STL。
 - 图片输入：`blender_scene(action="build", image="/path/ref.png", ...)`；脚本在 `sys.argv` 的 `--` 之后拿到同一路径。
 - 追加版本用 `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`。
-- 统一入口是 `blender_scene`：`build` 生成新版本，`inspect` 查看场景事实/证据，`rollback` 回退到指定版本（之后的 built 版本标记 `rolled_back`，文件保留），`attach` 接管已经打开的 Blender GUI（可选，见下），`ops` 返回 op 词表（只读）。
-- `attach` 需要先在 Blender 里安装 `src/print3d/blender_addon.py` 并启用 Print3D Bridge 插件（默认监听 `127.0.0.1:9876`）。插件启动时生成一次性 token，默认写在 `~/.print3d/bridge-token`（可用 `PRINT3D_BLENDER_TOKEN_FILE` 指定），每次执行都校验；服务端只接受 127.0.0.1 连接，客户端也会核对 bridge 身份，9876 上如果是别的 bridge 会返回 `available=false, reason="foreign_bridge"` 并提示改用无头构建。脚本同样先过静态安全检查；没有 GUI 时 `attach` 返回 `available=false`，headless 的 `build` 完全不受影响。
+- 统一入口是 `blender_scene`：`build` 生成新版本，`inspect` 查看场景事实/证据，`rollback` 回退到指定版本（之后的 built 版本标记 `rolled_back`，文件保留；需 `confirm="ROLLBACK <asset_id>"`），`attach` 接管已经打开的 Blender GUI（可选，见下；无脚本为只读探针，有脚本需 `confirm="ATTACH <port>"`），`ops` 返回 op 词表（只读）。
+- `attach` 需要先在 Blender 里安装 `src/print3d/blender_addon.py` 并启用 Print3D Bridge 插件（默认监听 `127.0.0.1:9876`）。插件启动时生成一次性 token，默认写在 `~/.print3d/bridge-token`（可用 `PRINT3D_BLENDER_TOKEN_FILE` 指定），每次执行都校验；服务端只接受 127.0.0.1 连接，客户端也会核对 bridge 身份，9876 上如果是别的 bridge 会返回 `available=false, reason="foreign_bridge"` 并提示改用无头构建。脚本同样先过静态安全检查；没有 GUI 时 `attach` 返回 `available=false`，headless 的 `build` 完全不受影响。带脚本的 `attach` 确实执行后返回 `writes_performed=true`，不再用“是否返回截图”猜测。
 - 旧名 `blender_run` 在 0.5.0 已移除：不再注册、不可调用；改用 `blender_scene(action="build", ...)`。
 - 渲染默认为 `render="views"`：四视图 400×300、16 spp、Cycles，一次约 5 秒；`"hero"` 是 1200×900、64 spp 的单角度特写；`"turntable"` 出 8 帧环绕图和 GIF；`"none"` 关闭渲染。渲染失败不会让构建失败，只会记在 `warnings` / `render.error`。
 - `save_blend=False` 可跳过 `scene.blend`；`mesh_fit` 等内部调用已经关闭渲染，不会多花时间。

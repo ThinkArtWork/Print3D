@@ -71,10 +71,16 @@ def mesh_objects() -> list:
 
 
 def import_stl(path: str) -> list:
-    """Load an STL in millimetres into the (otherwise empty) scene."""
+    """Load an STL in millimetres into the (otherwise empty) scene.
+
+    This finishing path uses one Blender unit per millimetre: the scene scripts,
+    ``scene_facts`` and the STL/GLB export all share that convention.  Scaling
+    the import to metres here would make a 20 mm part report 0.02 mm and export
+    a 1000x-too-small mesh.
+    """
 
     before = set(bpy.data.objects)
-    bpy.ops.wm.stl_import(filepath=path, global_scale=0.001)
+    bpy.ops.wm.stl_import(filepath=path, global_scale=1.0)
     return [obj for obj in bpy.data.objects if obj not in before and obj.type == "MESH"]
 
 
@@ -108,21 +114,23 @@ def repair_meshes(objects: list) -> list[dict]:
 
         mesh = obj.data
         bm = bmesh.new()
-        bm.from_mesh(mesh)
-        before = _edge_counts(bm)
-        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-5)
-        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-        filled = False
-        boundary = [edge for edge in bm.edges if edge.is_boundary]
-        if boundary:
-            try:
-                bmesh.ops.holes_fill(bm, edges=boundary, sides=0)
-                filled = True
-            except Exception:  # non-planar holes stay open rather than being forced
-                filled = False
-        after = _edge_counts(bm)
-        bm.to_mesh(mesh)
-        bm.free()
+        try:
+            bm.from_mesh(mesh)
+            before = _edge_counts(bm)
+            bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-5)
+            bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+            filled = False
+            boundary = [edge for edge in bm.edges if edge.is_boundary]
+            if boundary:
+                try:
+                    bmesh.ops.holes_fill(bm, edges=boundary, sides=0)
+                    filled = True
+                except Exception:  # non-planar holes stay open rather than being forced
+                    filled = False
+            after = _edge_counts(bm)
+            bm.to_mesh(mesh)
+        finally:
+            bm.free()
         mesh.update()
         summary.append(
             {
@@ -552,26 +560,38 @@ def main() -> None:
     if not objects:
         raise RuntimeError("The scene has no MESH objects to export")
 
+    repair_summary = None
+    repair_error = None
+    if not imported and options.get("repair", True):
+        try:
+            repair_summary = repair_meshes(objects)
+            result["repair"] = repair_summary
+        except Exception as exc:
+            repair_error = f"{type(exc).__name__}: {exc}"
+
+    apply_clay(objects)
     low, high = bounds(objects)
     center = (low + high) / 2.0
     radius = max((high - low).length / 2.0, 1e-3)
     corners = corners_of(low, high)
     facts = scene_facts(objects, low, high)
+    if repair_summary is not None:
+        facts["repair"] = repair_summary
+        facts["geometry_state"] = "repaired"
+    elif repair_error is not None:
+        facts["geometry_state"] = "repair_failed"
+    elif imported:
+        facts["geometry_state"] = "imported"
+    else:
+        facts["geometry_state"] = "original"
     warnings = scene_warnings(objects, facts)
+    if repair_summary is not None:
+        if any(item["boundary_after"] or item["nonmanifold_after"] for item in repair_summary):
+            warnings.append("repair_incomplete")
+    elif repair_error is not None:
+        warnings.append(f"repair_failed: {repair_error}")
     result["facts"] = facts
 
-    if not imported and options.get("repair", True):
-        try:
-            result["repair"] = repair_meshes(objects)
-            facts["repair"] = result["repair"]
-            for item in result["repair"]:
-                if item["boundary_after"] or item["nonmanifold_after"]:
-                    warnings.append("repair_incomplete")
-                    break
-        except Exception as exc:
-            warnings.append(f"repair_failed: {exc}")
-
-    apply_clay(objects)
     if options.get("export", True):
         result["export"] = export_meshes(objects, directory)
     if options.get("save_blend", True):

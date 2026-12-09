@@ -24,6 +24,7 @@ from typing import Any
 
 from .errors import InvalidArgument, JobNotFound, JobStateError
 from .filelock import acquire, release
+from .numbers import is_finite_number
 from .workspace import Workspace, atomic_write_text
 
 JOB_ID_RE = re.compile(r"^j_[A-Za-z0-9_]{4,64}$")
@@ -174,6 +175,8 @@ def _check_progress(progress: float | None) -> float | None:
         return None
     if not isinstance(progress, (int, float)) or isinstance(progress, bool):
         raise InvalidArgument(f"progress must be a number in [0, 1], got {progress!r}")
+    if not is_finite_number(progress):
+        raise InvalidArgument(f"progress must be a finite number in [0, 1], got {progress!r}")
     if progress < 0 or progress > 1:
         raise InvalidArgument(f"progress must be in [0, 1], got {progress!r}")
     return float(progress)
