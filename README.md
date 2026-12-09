@@ -210,7 +210,7 @@ uv sync --extra dev --extra cad
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
 - **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证；目前完成真机验证的硬件是 Snapmaker U1。
-- **正式发行版**：项目仍是 Alpha；最新发布为 `0.5.2`，可用上面的 `uvx` 固定版本安装。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
+- **正式发行版**：项目仍是 Alpha；GitHub Release 最新为 `0.5.3`，PyPI 稳定安装仍为 `0.5.2`（0.5.3 上传后更新）。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
 
 ## 历史版本
 
@@ -218,6 +218,7 @@ uv sync --extra dev --extra cad
 
 | 版本 | 发布 | 安装 | 说明 |
 | --- | --- | --- | --- |
+| 0.5.3 | 2026-12-09 | —（PyPI 待发布） | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.3) |
 | 0.5.2 | 2026-12-08 | `print3d[cad]==0.5.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.2) |
 | 0.5.0 | 2026-12-06 | `print3d[cad]==0.5.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.0) |
 | 0.4.2 | 2026-12-06 | `print3d[cad]==0.4.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2) |
@@ -225,7 +226,7 @@ uv sync --extra dev --extra cad
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
+0.5.3 的 GitHub Release 已发布；PyPI 上传后补上 `print3d[cad]==0.5.3` 安装命令。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
 
 ## 致谢
 
