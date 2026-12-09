@@ -350,7 +350,7 @@ class ReferenceStore:
         if not path.is_file():
             raise NotFound(
                 f"Unknown reference image: {reference_id}",
-                hint="Call image_generate first, or pass a path under references/.",
+                hint="Call image(action='generate') first, or pass a path under references/.",
             )
         return json.loads(path.read_text(encoding="utf-8"))
 
@@ -360,7 +360,7 @@ class ReferenceStore:
         if not path.is_file():
             raise NotFound(
                 f"Reference {reference_id} has no image file",
-                hint="Regenerate it with image_generate.",
+                hint="Regenerate it with image(action='generate').",
             )
         return path
 

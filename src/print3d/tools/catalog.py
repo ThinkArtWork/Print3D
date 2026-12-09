@@ -34,10 +34,18 @@ def asset_export(
     confirm_or_raise(confirm, expected)
     assets = AssetStore(rt.workspace)
     manifest = assets.load(asset_id)
-    target = revision or assets.latest_revision(manifest)
+    # Scripts are diagnostics: a pending revision still has one.  Built files
+    # are geometry and go through the stricter predicate.
+    target = revision or (
+        assets.latest_written(manifest) if artifact == "script" else assets.latest_revision(manifest)
+    )
     if not target:
         raise InvalidArgument(f"Asset {asset_id} has no revisions")
-    record = assets.require_readable(manifest, target)
+    record = (
+        assets.require_readable(manifest, target)
+        if artifact == "script"
+        else assets.require_geometry(manifest, target, not_found=True)
+    )
     directory = assets.revision_dir(asset_id, target)
     name = str(manifest.get("name") or asset_id)
 

@@ -137,17 +137,9 @@ def resolve_preview(
             f"Asset {asset_id} has no revisions",
             hint="Call model_write first.",
         )
-    assets.require_readable(manifest, target)
+    assets.require_geometry(manifest, target)
     directory = assets.revision_dir(asset_id, target)
     stl = directory / "model.stl"
-    if not stl.is_file():
-        raise InvalidArgument(
-            f"Revision {target} has no built model yet",
-            hint=(
-                f"Call model_build with asset_id {asset_id!r} and "
-                f"confirm 'BUILD {asset_id}' first."
-            ),
-        )
     requested_width = _preview_dimension(width, "width", 320, 1600)
     requested_height = _preview_dimension(height, "height", 240, 1200)
     spec = render_spec("views", views, width=requested_width, height=requested_height)
@@ -431,7 +423,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 "a build_part() returning one solid, PARAMS in mm, base on z=0) and passes "
                 "the static safety checks; nothing is executed here. Use asset_id to "
                 "append to an existing asset, or name to create one. Optional `reference` "
-                "attaches a concept image (the image_path returned by image_generate) to "
+                "attaches a concept image (the image_path returned by image(action='generate')) to "
                 "this revision so the model has a visual record of the request. Optional "
                 "`spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
                 "named dimensions with the revision; `mask` stores a reference silhouette. "
@@ -511,13 +503,13 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 if reference_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
                     raise InvalidArgument(
                         "reference must be a PNG, JPEG or WebP image",
-                        hint="Use the image_path returned by image_generate.",
+                        hint="Use the image_path returned by image(action='generate').",
                         details={"path": reference},
                     )
                 if sniff_image_file(reference_path) is None:
                     raise InvalidArgument(
                         "reference is not a valid image file",
-                        hint="Use the image_path returned by image_generate.",
+                        hint="Use the image_path returned by image(action='generate').",
                         details={"path": reference},
                     )
                 reference_meta = _reference_meta(rt, reference_path)
@@ -593,7 +585,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             if manifest.get("kind", "build123d") != "build123d":
                 raise InvalidArgument(
                     f"Asset {asset_id} was produced by {manifest.get('kind')} and has no build123d script",
-                    hint="Use model_preview or asset_export for this asset, then blender_run/generate_local to add a revision.",
+                    hint="Use model_preview, then blender_scene(action=\"build\") or generate(action=\"local\") to add a revision.",
                 )
             target = revision or assets.latest_written(manifest)
             if not target:
@@ -622,13 +614,26 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 f"cache/builds/{asset_id}_{target}_{secrets.token_hex(4)}",
                 create_parents=True,
             )
-            result = run_script(
-                script_path,
-                workdir=workdir,
-                input_step=input_step,
-                timeout_s=cad.timeout_s,
-                python=cad.python,
-            )
+            try:
+                result = run_script(
+                    script_path,
+                    workdir=workdir,
+                    input_step=input_step,
+                    timeout_s=cad.timeout_s,
+                    python=cad.python,
+                )
+            except Exception as exc:
+                # A revision that never produced geometry must not stay
+                # "pending"; a retry over an existing built revision keeps its
+                # last good geometry.
+                if assets.revision_record(manifest, target).get("status") != "built":
+                    assets.fail_revision(
+                        asset_id,
+                        target,
+                        error=str(exc) or exc.__class__.__name__,
+                        hint=getattr(exc, "hint", None),
+                    )
+                raise
 
             stored: dict[str, Path] = {}
             if result.ok:
@@ -764,7 +769,7 @@ def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
                 "written as drawing.svg and drawing.dxf inside the revision. Use it "
                 "after model_build when a printed sheet is wanted, or to hand the part "
                 "to someone without a slicer. Returns the sheet size and per-view edge "
-                "counts; export the files with asset_export(artifact='svg' or 'dxf'). "
+                "counts; export the files with asset(action='export', artifact='svg' or 'dxf'). "
                 "WRITES files: confirm must be exactly 'DRAWING <asset_id>'."
             ),
         )
@@ -855,7 +860,7 @@ def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
                 "warnings": result.warnings,
                 "hint": (
                     "Open drawing.svg in a browser or drawing.dxf in a CAD tool; "
-                    "copy them out with asset_export(artifact='svg') or ('dxf')."
+                    "copy them out with asset(action='export', artifact='svg') or ('dxf')."
                 ),
             }
 

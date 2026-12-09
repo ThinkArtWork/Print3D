@@ -47,7 +47,7 @@ from ..slicers import (
     normalise_build_plate,
     validate_slice_id,
 )
-from ..tiers import allows
+from ..tiers import normalise_tier
 from .common import (
     _printer_capabilities,
     _printer_entry,
@@ -90,7 +90,7 @@ def printer_list(rt: Runtime) -> dict[str, Any]:
         "count": len(entries),
         "config_path": str(rt.loaded.path or rt.workspace.config_path),
         "hint": (
-            "Call printer_status(id) to test a connection, or printer_save to "
+            "Call printer(action=\"status\", printer_id=id) to test a connection, or printer(action=\"save\") to "
             "add or update one."
         ),
     }
@@ -125,7 +125,7 @@ def printer_probe_slots(rt: Runtime, printer_id: str) -> dict[str, Any]:
         "warnings": list(report.get("warnings") or []),
         "suggested_arguments": arguments,
         "hint": (
-            "Call printer_save with suggested_arguments to store this table."
+            "Call printer(action='save') with suggested_arguments to store this table."
             if differences
             else "config.json already matches the printer; nothing to update."
         ),
@@ -237,7 +237,7 @@ def printer_save(
     except (TypeError, ValueError) as exc:
         raise InvalidArgument(
             "invalid printer config: toolheads must be an integer",
-            hint="See printer_save fields.",
+            hint="See printer(action='save') fields.",
         ) from exc
     if not 1 <= heads <= 9:
         raise InvalidArgument(
@@ -345,7 +345,7 @@ def printer_save(
         "mode": style,
         "printer": printer_payload,
         "config_path": str(path),
-        "hint": f"Call printer_status({printer_id!r}) to test the connection.",
+        "hint": f"Call printer(action=\"status\", printer_id={printer_id!r}) to test the connection.",
     }
 
 
@@ -360,7 +360,7 @@ def printer_remove(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]
         "writes_performed": True,
         "printer_id": printer_id,
         "config_path": str(path),
-        "hint": "printer_list shows the remaining printers.",
+        "hint": "printer(action='list') shows the remaining printers.",
     }
 
 
@@ -376,7 +376,7 @@ def printer_cancel(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]
         "writes_performed": True,
         "printer_id": printer_id,
         "cancelled": True,
-        "hint": f"Call printer_status({printer_id!r}) to confirm it is idle.",
+        "hint": f"Call printer(action=\"status\", printer_id={printer_id!r}) to confirm it is idle.",
     }
 
 
@@ -410,7 +410,7 @@ def dispatch(
             f"unknown printer action {action!r}",
             hint=f"Use action={_PRINTER_ACTIONS}.",
         )
-    if not allows(tier, "printer_save"):
+    if normalise_tier(tier) == "core":
         raise InvalidArgument(
             f"printer action {action!r} writes; it is not available in the core tier",
             hint="Run the server with --tier standard or --tier all.",
@@ -436,7 +436,7 @@ def dispatch(
     except TypeError as exc:
         raise InvalidArgument(
             f"invalid printer config: {exc}",
-            hint="See printer_save fields.",
+            hint="See printer(action='save') fields.",
         ) from exc
     return printer_save(rt, **fields)
 
@@ -486,13 +486,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 raise InvalidArgument(
                     f"Slice {slice_id} did not succeed; nothing to send",
                     details={"error": record.get("error")},
-                    hint="Fix the model or target and call slice_run again.",
+                    hint="Fix the model or target and call slice(action=\"run\") again.",
                 )
             gcode_name = (record.get("gcode") or {}).get("file")
             if not gcode_name:
                 raise NotFound(
                     f"Slice {slice_id} has no G-code recorded",
-                    hint="Slice again with slice_run.",
+                    hint="Slice again with slice(action=\"run\").",
                 )
             gcode = store.directory(slice_id) / gcode_name
             if not gcode.is_file():
@@ -521,7 +521,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         f"G-code uses tool T{max(used)} but printer {printer_id} has "
                         f"{len(slots)} configured filament slot(s)",
                         details={"toolheads_used": used, "slots": len(slots)},
-                        hint="Add the slot with printer_save(slots=[...]).",
+                        hint="Add the slot with printer(action='save', slots=[...]).",
                     )
                 for tool in used:
                     meta = slots[tool]
@@ -557,8 +557,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                         f"{entry.toolheads} toolhead(s)",
                         details={"toolheads_used": used, "configured": entry.toolheads},
                         hint=(
-                            "Set the toolhead count with printer_save(toolheads=...), or "
-                            "declare material slots with printer_save(slots=[...])."
+                            "Set the toolhead count with printer(action='save', toolheads=...), or "
+                            "declare material slots with printer(action='save', slots=[...])."
                         ),
                     )
                 material_warnings.append(
@@ -608,14 +608,14 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 if state.busy:
                     raise InvalidArgument(
                         f"Printer {printer_id} is busy ({state.state})",
-                        hint="Wait for it to finish, or call printer_cancel first.",
+                        hint="Wait for it to finish, or call printer(action='cancel') first.",
                     )
                 if not state.ready:
                     raise InvalidArgument(
                         f"Printer {printer_id} is not ready ({state.state})",
                         hint=(
                             "Only online printers in idle/ready/standby/finished accept "
-                            "a new job; check printer_status."
+                            "a new job; check printer(action=\"status\")."
                         ),
                     )
                 if flow_calibrate:
@@ -628,7 +628,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                             hint=(
                                 "Set printers[].flow_calibration.enable_gcode to your firmware "
                                 "macro (for Snapmaker U1: "
-                                "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer_save."
+                                "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer(action='save')."
                             ),
                         )
                 marker = read_marker(rt.workspace, key)
@@ -684,7 +684,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                             raise InvalidArgument(
                                 f"Printer {printer_id} is not ready ({current.state}) "
                                 "before the upload started",
-                                hint="Check printer_status, then send again.",
+                                hint="Check printer(action=\"status\"), then send again.",
                             )
                         if sha256_file(gcode) != gcode_sha256:
                             raise InvalidArgument(

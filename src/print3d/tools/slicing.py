@@ -223,7 +223,7 @@ def slice_plan(
     if bed is None:
         warnings.append(
             "bed size is not in the machine preset (it may be inherited); "
-            "slice_run reads it from the produced G-code instead"
+            "slice(action=\"run\") reads it from the produced G-code instead"
         )
     if bed and checks.get("bbox_mm"):
         width, depth = bed
@@ -280,7 +280,7 @@ def slice_plan(
         "problems": problems,
         "warnings": warnings,
         "confirm": f"SLICE {request.asset_id} {request.target_name}",
-        "hint": "Run slice_run with the confirm string above; the job is async.",
+        "hint": "Run slice(action='run') with the confirm string above; the job is async.",
     }
 
 
@@ -389,7 +389,7 @@ def slice_run(
         "timeout_s": budget,
         "hint": (
             f"Poll job_status({job.id}); on success call "
-            f"slice_inspect({slice_id}) for the G-code metadata."
+            f"slice(action=\"inspect\", slice_id={slice_id}) for the G-code metadata."
         ),
     }
 

@@ -67,7 +67,7 @@ def resolve_revision(
             no_revisions_message or f"Asset {asset_id} has no revisions",
             hint=no_revisions_hint,
         )
-    assets.require_readable(manifest, target)
+    assets.require_geometry(manifest, target, not_found=not_found)
     return manifest, target, assets.revision_dir(asset_id, target)
 
 
@@ -154,7 +154,7 @@ def _printer_entry(rt: Runtime, printer_id: str):
     known = ", ".join(entry.id for entry in rt.loaded.config.printers) or "(none)"
     raise NotFound(
         f"Unknown printer: {printer_id}",
-        hint=f"Configured printers: {known}. Add one with printer_save.",
+        hint=f"Configured printers: {known}. Add one with printer(action='save').",
     )
 
 
@@ -203,7 +203,7 @@ def _apply_slot(
         raise InvalidArgument(
             f"printer {printer_id} does not list build plate {plate!r}",
             details={"supported": list(entry.build_plates)},
-            hint="Pick one of the supported plates or update printer_save(build_plates=[...]).",
+            hint="Pick one of the supported plates or update printer(action='save', build_plates=[...]).",
         )
     if slot < 0 and not plate:
         return options, None
@@ -220,7 +220,7 @@ def _apply_slot(
         if table and slot >= len(table):
             raise InvalidArgument(
                 f"printer {printer_id} has {len(table)} configured slot(s), not {slot + 1}",
-                hint="Update the slot table with printer_save(slots=[...]).",
+                hint="Update the slot table with printer(action='save', slots=[...]).",
             )
         meta = table[slot] if slot < len(table) else {}
         material = str(meta.get("material") or "").upper()
@@ -237,7 +237,7 @@ def _apply_slot(
         raise InvalidArgument(
             f"slot {slot} on {printer_id} holds {material}, but material={requested} was requested",
             details={"slot_material": material, "requested": requested},
-            hint="Pick the slot with the requested material, or update printer_save(slots=[...]).",
+            hint="Pick the slot with the requested material, or update printer(action='save', slots=[...]).",
         )
     chosen = material or requested
     if options is None:

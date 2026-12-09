@@ -132,7 +132,7 @@ def _printers_check(caps: dict[str, Any]) -> list[dict[str, Any]]:
                 "printers",
                 WARN,
                 "no printer configured; slicing works, sending does not",
-                fix="Call printer_save (MCP) or add printers[] to config.json.",
+                fix="Call printer(action='save') or add printers[] to config.json.",
             )
         ]
     checks = []

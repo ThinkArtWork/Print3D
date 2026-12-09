@@ -32,8 +32,11 @@ Modelling, all stored as versioned assets:
    `validation` report. Read the checks, fix the script, write a new revision.
 2. Blender: `blender_scene(action="build", script=..., confirm="BLENDER <name>")`
    runs bpy in a background process, exports STL/GLB, repairs open geometry,
-   renders four Cycles views and records scene facts. Pass `spec=` to get an
-   `evidence` block (geometry, dimensions, printability). `action="inspect"`,
+   renders four Cycles views and records scene facts. Instead of `script=` you
+   may pass `ops=[{"op": ...}, ...]` for a reviewed operation program;
+   `blender_scene(action="ops")` lists every verb, its keys and an example.
+   Pass `spec=` to get an `evidence` block (geometry, dimensions,
+   printability). `action="inspect"`,
    `"rollback"` and optional `"attach"` (an already-open GUI with the Print3D
    Bridge addon) reuse the same asset.
 3. Image/generated meshes: `image(action="generate"|"import")` stores a concept
@@ -41,7 +44,10 @@ Modelling, all stored as versioned assets:
    generator as a job, then poll `job_status`. `mesh_fit` repairs, scales and
    seats an STL/GLB/OBJ to an exact size and returns an `accuracy` block.
 4. `recipe` returns reviewed starting scripts (bracket, spacer, enclosure,
-   adapter bushing, calibration block); `design_rules` returns sourced
+   adapter bushing, calibration block — build123d; knob, cable clip, rounded
+   tray — Blender); the result names its `engine`, which decides whether the
+   script goes to `model_write` or `blender_scene(action="build")`.
+   `design_rules` returns sourced
    minimum-wall/overhang/hole values (only rules with a source by default).
 
 Before claiming a part is correct:

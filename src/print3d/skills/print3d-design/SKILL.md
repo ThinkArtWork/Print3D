@@ -22,13 +22,16 @@ and report the fix rather than writing a script that cannot run.
 
 ## 2. Pick the modelling path
 
-- Common functional shape: `recipe_list`, then `recipe_render` with dimensions.
-  Review the returned script and spec; do not treat defaults as requirements.
+- Common functional shape: `recipe(action="list")`, then
+  `recipe(action="render")` with dimensions. Review the returned script and
+  spec; do not treat defaults as requirements. A rendered recipe names its
+  `engine`: `cad` scripts go to `model_write`, `blender` scripts go to
+  `blender_scene(action="build")`.
 - New geometry: write build123d yourself. Contract: `PARAMS` in millimetres,
   base on z=0, one watertight solid, `build_part()` returns it.
 - Input STEP: pass `input` to `model_build`; edit with build123d only after
   `model_show` documents the original.
-- Mesh/image: `reference_import` / `image_generate`, then `mesh_fit` or a
+- Mesh/image: `image(action="import"|"generate")`, then `mesh_fit` or a
   Blender scene; keep the source mesh as provenance.
 
 ## 3. State what "correct" means before building
@@ -62,17 +65,18 @@ preview with the requirement, not with the script. Then `model_measure` and
 
 ## 5. Check printability and slice
 
-`printability_check` with the target -> `slice_plan`. A slice plan is a dry run:
-it reports the resolved profiles, warnings and bed fit. Only call `slice_run`
-after `ready=true` and after the user agrees to spend the time.
+`printability_check` with the target -> `slice(action="plan")`. A slice plan is
+a dry run: it reports the resolved profiles, warnings and bed fit. Only call
+`slice(action="run")` after `ready=true` and after the user agrees to spend the
+time.
 
 ## 6. Print safely
 
 `send` requires the exact confirm string `PRINT <printer> <slice>`. It locks the
 printer, deduplicates the same G-code, rechecks that the printer is idle and
 refuses a model mismatch. A physical print is the user's decision: ask before
-starting, and never claim a print succeeded without `printer_status` or a
-photo.
+starting, and never claim a print succeeded without `printer(action="status")`
+or a photo.
 
 ## Failure rules
 

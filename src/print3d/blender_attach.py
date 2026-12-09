@@ -52,7 +52,7 @@ def _request(payload: dict[str, Any], *, port: int, timeout: float) -> dict[str,
             f"Blender bridge is not reachable on 127.0.0.1:{port} ({exc})",
             hint=(
                 "Install and enable the Print3D addon in Blender (Install.. "
-                f"from {addon_path()}), or keep using headless blender_run."
+                f"from {addon_path()}), or keep using headless blender_scene(action='build')."
             ),
         ) from exc
     try:
@@ -92,8 +92,8 @@ def probe(*, port: int = DEFAULT_PORT, timeout: float = 1.5) -> dict[str, Any]:
             ),
             "hint": (
                 "Close that Blender bridge, or set PRINT3D_BLENDER_PORT / "
-                "blender_scene(port=...) to a free port. Headless blender_run is "
-                "unaffected."
+                "blender_scene(port=...) to a free port. Headless "
+                "blender_scene(action='build') is unaffected."
             ),
         }
     return {

@@ -158,7 +158,12 @@ class AssetStore:
     def require_readable(
         self, manifest: dict[str, Any], revision: str
     ) -> dict[str, Any]:
-        """Reject failed revisions for read/slice paths, including explicit ones."""
+        """Reject failed revisions for script/diagnostic reads.
+
+        This deliberately does **not** require geometry: a pending revision
+        still has a script worth inspecting.  Use :meth:`require_geometry` for
+        preview, measurement, export of built files and slicing.
+        """
 
         item = self.revision_record(manifest, revision)
         if item.get("status") == "failed":
@@ -169,32 +174,90 @@ class AssetStore:
             )
         return item
 
-    @staticmethod
-    def _is_usable_record(item: dict[str, Any]) -> bool:
-        return item.get("status") not in {"failed", "rolled_back"}
-
-    def is_usable(self, manifest: dict[str, Any], revision: str) -> bool:
-        """Whether ``revision`` may be selected implicitly for reading/slicing."""
+    def has_geometry(self, manifest: dict[str, Any], revision: str) -> bool:
+        """Whether a revision currently has a non-empty ``model.stl`` on disk."""
 
         try:
             item = self.revision_record(manifest, revision)
         except NotFound:
             return False
-        return self._is_usable_record(item)
+        if item.get("status") not in {None, "built"}:
+            return False
+        artifacts = item.get("artifacts") or {}
+        if artifacts and "model.stl" not in artifacts:
+            return False
+        path = self.revision_dir(str(manifest.get("asset_id") or ""), revision) / "model.stl"
+        return path.is_file() and path.stat().st_size > 84
+
+    def require_geometry(
+        self,
+        manifest: dict[str, Any],
+        revision: str,
+        *,
+        not_found: bool = False,
+    ) -> dict[str, Any]:
+        """Require a built revision with a verified ``model.stl``.
+
+        Unlike :meth:`require_readable` this is the gate for every path that
+        consumes geometry.  A pending/rolled-back revision, a missing or empty
+        STL, or a manifest checksum mismatch is refused up front instead of
+        failing later inside a renderer or slicer.
+        """
+
+        item = self.revision_record(manifest, revision)
+        status = item.get("status")
+        missing_error = NotFound if not_found else InvalidArgument
+        if status in {"failed", "rolled_back"}:
+            raise InvalidArgument(
+                f"Revision {revision} has no usable geometry ({status})",
+                hint="Pick a built revision from model_show, or rebuild it.",
+                details={"status": status, "error": item.get("error")},
+            )
+        if status not in {None, "built"}:
+            raise missing_error(
+                f"Revision {revision} has no built model yet",
+                hint="Call model_build first.",
+                details={"status": status, "error": item.get("error")},
+            )
+        path = self.revision_dir(str(manifest.get("asset_id") or ""), revision) / "model.stl"
+        if not path.is_file():
+            raise missing_error(
+                f"Revision {revision} has no built model yet",
+                hint="Call model_build first.",
+                details={"status": status},
+            )
+        if path.stat().st_size <= 84:
+            raise InvalidArgument(
+                f"Revision {revision} has an empty model.stl",
+                hint="Rebuild the revision; the STL contains no triangles.",
+                details={"status": status, "bytes": path.stat().st_size},
+            )
+        expected = (item.get("artifacts") or {}).get("model.stl")
+        if isinstance(expected, str) and expected and sha256_file(path) != expected:
+            raise InvalidArgument(
+                f"Revision {revision} model.stl does not match the manifest checksum",
+                hint="Rebuild it; the file may have been replaced outside Print3D.",
+                details={"status": status},
+            )
+        return item
+
+    def is_usable(self, manifest: dict[str, Any], revision: str) -> bool:
+        """Whether ``revision`` may be selected implicitly for geometry reads."""
+
+        return self.has_geometry(manifest, revision)
 
     def latest_usable(self, manifest: dict[str, Any]) -> str | None:
-        """Newest revision a read tool can open; failed revisions are skipped.
+        """Newest revision with usable geometry; pending/failed are skipped.
 
-        Failed attempts stay in the manifest for diagnosis, but a tool that
-        defaults to the latest revision must not land on an unbuilt directory.
-        When every revision failed, the last one is still returned so the
-        caller can report its error instead of "no revisions".
+        When nothing is usable, the last revision is still returned so callers
+        report its concrete error instead of "no revisions".
         """
 
         revisions = manifest.get("revisions") or []
         for item in reversed(revisions):
-            if self._is_usable_record(item):
-                return item.get("revision")
+            revision = str(item.get("revision") or "")
+            if revision and self.has_geometry(manifest, revision):
+                return revision
         return revisions[-1].get("revision") if revisions else None
 
     def latest_revision(self, manifest: dict[str, Any]) -> str | None:
@@ -317,16 +380,7 @@ class AssetStore:
                 f"Unknown revision: {revision}",
                 hint="Revisions are listed in the asset manifest.",
             )
-        stored: dict[str, str] = {}
-        for stored_name, source in (artifacts or {}).items():
-            source_path = Path(source)
-            if not source_path.is_file():
-                continue
-            target = directory / Path(stored_name).name
-            if source_path.resolve() != target.resolve():
-                shutil.copyfile(source_path, target)
-            target.chmod(0o644)
-            stored[Path(stored_name).name] = sha256_file(target)
+        stored = self._store_files(directory, artifacts or {})
         payload: dict[str, Any] = {}
         facts = build.get("facts")
         if isinstance(facts, dict) and facts:
@@ -555,7 +609,7 @@ class AssetStore:
             if not source_path.is_file():
                 raise NotFound(
                     f"Reference image not found: {source_path}",
-                    hint="Call image_generate first, then pass the returned image_path.",
+                    hint="Call image(action='generate') first, then pass the returned image_path.",
                 )
             name = f"reference{source_path.suffix.lower() or '.png'}"
             stored_reference = self._store_files(directory, {name: source_path})

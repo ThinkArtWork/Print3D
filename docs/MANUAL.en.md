@@ -151,7 +151,7 @@ The workspace then contains:
   assets/         # one directory per asset; revisions live in v001/, v002/…
   cache/          # rebuildable cache such as preview images
   config.json     # non-sensitive configuration
-  exports/        # default destination for asset_export (created on first export)
+  exports/        # default destination for asset(action="export") (created on first export)
   jobs/           # background job records, job.json
   logs/
   profiles/       # slicing profiles (e.g. your U1 preset)
@@ -251,8 +251,8 @@ The host will usually follow this chain:
 capabilities() → model_write(script, confirm="WRITE <name>")
 → model_build(asset_id, confirm="BUILD <asset_id>")
 → model_preview(asset_id) → printability_check(asset_id, target="u1")
-→ slice_plan(asset_id, "u1") → slice_run(..., confirm="SLICE <asset_id> u1")
-→ printer_status("u1") → send(..., confirm="PRINT u1 <slice_id>")
+→ slice(action="plan", asset_id, "u1") → slice(action="run", ..., confirm="SLICE <asset_id> u1")
+→ printer(action="status", "u1") → send(..., confirm="PRINT u1 <slice_id>")
 ```
 
 You do not need to remember every step, but you do need to know what each one does, especially `confirm`:
@@ -260,7 +260,7 @@ You do not need to remember every step, but you do need to know what each one do
 - `model_write` only saves the script (and the reference image); it does not execute geometry;
 - `model_build` executes in a subprocess and returns real geometry checks;
 - `model_preview` only writes the preview cache; it does not change the asset;
-- `slice_plan` is a dry run and writes no files;
+- `slice(action="plan")` is a dry run and writes no files;
 - `send` is the only tool that actually makes the printer move; by default it uploads and starts immediately.
 
 ### 3.1 A minimal script
@@ -318,7 +318,7 @@ To check a script quickly, you can bypass the asset store and run it directly:
 print3d cad run model.py --workdir /tmp/print3d-build
 ```
 
-It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the same `checks`. Good for tuning geometry; it creates no asset and does not show up in `asset_list`.
+It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the same `checks`. Good for tuning geometry; it creates no asset and does not show up in `asset(action="list")`.
 
 ---
 
@@ -331,9 +331,9 @@ It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the sa
 | `asset_id` | `a_…` | `model_write` / `blender_scene` / `generate_*` / `mesh_fit` | One model asset |
 | `revision` | `v001`, `v002`… | Appended by each `model_write` | A snapshot of an asset |
 | `job_id` | `j_…` | Cloud generation, local generation, slicing, sending | Background job |
-| `slice_id` | `s_…` | `slice_run` | The output of one slicing run |
+| `slice_id` | `s_…` | `slice(action="run")` | The output of one slicing run |
 
-`asset_list()` lists assets and their latest revision; `model_show(asset_id, revision=...)` reads the script of a given revision and lists each revision's prompt, reference image, geometry checks, drawing and viewer under `revisions`.
+`asset(action="list")` lists assets and their latest revision; `model_show(asset_id, revision=...)` reads the script of a given revision and lists each revision's prompt, reference image, geometry checks, drawing and viewer under `revisions`.
 
 ### 4.2 How revisions are created
 
@@ -349,7 +349,7 @@ Do not mix modelling backends within one asset: `model_build` creates `build123d
 Cloud generation, local generation, slicing and sending are all background jobs:
 
 ```text
-generate_cloud(...) / generate_local(...) / slice_run(...) / send(...)
+generate(action="cloud", ...) / generate(action="local", ...) / slice(action="run", ...) / send(...)
   → returns a job_id immediately
   → poll job_status(job_id), or CLI: print3d job show <job_id>
   → on success, take result (asset_id / slice_id / upload result)
@@ -364,15 +364,15 @@ generate_cloud(...) / generate_local(...) / slice_run(...) / send(...)
 | Your input | Recommended path | Entry point | Output |
 | --- | --- | --- | --- |
 | Text description with explicit dimensions | build123d parametric script | `model_write` → `model_build` | STL + STEP + viewer |
-| Text description, concept image first | Concept image + build123d | `image_generate` → `model_write(reference=…)` | Same, with the concept image as reference |
-| Sketch / photo / existing concept image | Reference image + build123d | `reference_import` → `model_write(reference=…)` | Same, with a reference |
+| Text description, concept image first | Concept image + build123d | `image(action="generate")` → `model_write(reference=…)` | Same, with the concept image as reference |
+| Sketch / photo / existing concept image | Reference image + build123d | `image(action="import")` → `model_write(reference=…)` | Same, with a reference |
 | Organic shapes, complex chamfers, arrays | Blender bpy script | `blender_scene` | STL + GLB + Cycles four-view renders + `.blend` + viewer |
 | Existing mesh (STL/GLB/OBJ) that needs real dimensions | Mesh calibration | `mesh_fit` | Calibrated STL + GLB |
 | Existing STEP, one feature to change | STEP input + build123d | `model_write` → `model_build(input=…)` | New revision of STL + STEP |
-| A generation model already on this machine | Local command adapter | `generate_local` | STL asset |
-| Willing to call a cloud API | Tripo AI / Tencent Hunyuan 3D | `generate_cloud` | STL asset (can be sized automatically) |
+| A generation model already on this machine | Local command adapter | `generate(action="local")` | STL asset |
+| Willing to call a cloud API | Tripo AI / Tencent Hunyuan 3D | `generate(action="cloud")` | STL asset (can be sized automatically) |
 
-**A text request has two complete paths: by default it goes straight into build123d, with no image generated first; alternatively you can run `image_generate` for a concept image and then model from that image as the `reference`.** The first suits parts whose dimensions and structure are clear; the second suits settling the shape direction first. When you already have a sketch or a photo, use `reference_import`. An image is not a prerequisite, but it is a legitimate optional input.
+**A text request has two complete paths: by default it goes straight into build123d, with no image generated first; alternatively you can run `image(action="generate")` for a concept image and then model from that image as the `reference`.** The first suits parts whose dimensions and structure are clear; the second suits settling the shape direction first. When you already have a sketch or a photo, use `image(action="import")`. An image is not a prerequisite, but it is a legitimate optional input.
 
 How to choose: **dimensions first → build123d; shape first → Blender or a generation model; a generated model must land in millimetres via `mesh_fit` or `size_mm`.**
 
@@ -417,20 +417,20 @@ def build_part():
 ### 5.2 Image → reference → model
 
 ```text
-reference_import(path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp-base")
+image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp-base")
 # returns image_path (a workspace-relative path such as references/ref_.../image.png)
-# or: image_generate(prompt="…", name="lamp-base", confirm="IMAGE lamp-base")
+# or: image(action="generate", prompt="…", name="lamp-base", confirm="IMAGE lamp-base")
   → model_write(script, reference="<image_path>", confirm="WRITE lamp-base")
   → model_build → model_preview        # preview returns the concept image and the render side by side
 ```
 
 When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.png"` to the same `model_write`; `model_build` then returns `validation`. See [6.2 Dimension evidence and silhouette likeness](#62-dimension-evidence-and-silhouette-likeness). A spec bbox only checks the overall envelope: holes, slot widths, wall thickness and assembly clearances still need calipers, a slicer or a physical fit.
 
-- `reference_import` reads only from the path you give and stores a copy in the workspace `references/`; `image_generate` needs an OpenAI-compatible images API key. The `reference` of `model_write` must be a path **inside the workspace** (`image_path` is), and passing an external absolute path directly is rejected with `path_outside_workspace`.
+- `image(action="import")` reads only from the path you give and stores a copy in the workspace `references/`; `image(action="generate")` needs an OpenAI-compatible images API key. The `reference` of `model_write` must be a path **inside the workspace** (`image_path` is), and passing an external absolute path directly is rejected with `path_outside_workspace`.
 - Print3D **does not ship a vision model**. It is the host model that looks at the image; it reads proportions, hole positions and structure from the image, while Print3D stores the image on the revision and returns it side by side in the preview for comparison.
 - What the image cannot show — the back, internal structure, exact dimensions — has to be added in the prompt, or you should switch to a drawing/STEP.
 
-### 5.3 Blender: organic shapes and bpy scripts
+### 5.3 Blender: organic shapes, op programs and bpy scripts
 
 ```text
 blender_scene(action="build", script, name="organic-shell", confirm="BLENDER organic-shell")
@@ -441,12 +441,80 @@ blender_scene(action="build", script, name="organic-shell", confirm="BLENDER org
   → same geometry checks, spec/printability evidence and viewer
 ```
 
+#### Op program examples
+
+The table only compiles: the bpy script generated from `ops` still goes through the same safety check, export, repair, render and revision pipeline. `blender_scene(action="ops")` returns every verb's keys, defaults and one runnable example. The four build programs below were verified on a real Blender (watertight, bounding box matches the nominal size).
+
+Scripts compiled from `ops` print `PRINT3D_OP i/N <verb>` before each step; the host reads stdout line by line, the result's `ops` lists each step's relative time (`at_s`), and a timeout error names the op it was stuck in. Blender concurrency defaults to 2 and can be changed with `PRINT3D_BLENDER_CONCURRENCY`; extra builds queue instead of competing for memory.
+
+New open-top enclosure (90 × 60 × 35):
+
+```text
+blender_scene(action="build", name="enclosure-90", confirm="BLENDER enclosure-90", ops=[
+  {"op": "box", "x": 90, "y": 60, "z": 35, "name": "shell"},
+  {"op": "box", "x": 85.2, "y": 55.2, "z": 34, "at": [0, 0, 19], "name": "cavity"},
+  {"op": "cut", "target": "shell", "tool": "cavity"},
+])
+```
+
+Append a knob revision (Ø38 × 22, 1.2 chamfer, Ø6 shaft):
+
+```text
+blender_scene(action="build", asset_id="a_abc123", confirm="BLENDER a_abc123", ops=[
+  {"op": "cylinder", "radius": 19, "height": 22, "name": "knob"},
+  {"op": "bevel", "target": "knob", "width": 1.2, "segments": 4},
+  {"op": "cylinder", "radius": 3, "height": 24, "name": "shaft"},
+  {"op": "cut", "target": "knob", "tool": "shaft"},
+])
+```
+
+L bracket (60 × 40 × 40, two Ø6.6 holes):
+
+```text
+blender_scene(action="build", name="l-bracket", confirm="BLENDER l-bracket", ops=[
+  {"op": "box", "x": 60, "y": 40, "z": 5, "name": "base"},
+  {"op": "cylinder", "radius": 3.3, "height": 13, "at": [-20, -10, 2.5], "name": "hole_a"},
+  {"op": "cut", "target": "base", "tool": "hole_a"},
+  {"op": "cylinder", "radius": 3.3, "height": 13, "at": [20, -10, 2.5], "name": "hole_b"},
+  {"op": "cut", "target": "base", "tool": "hole_b"},
+  {"op": "box", "x": 60, "y": 5, "z": 40, "at": [0, -17.5, 20], "name": "wall"},
+  {"op": "unite", "target": "base", "tool": "wall"},
+])
+```
+
+Rounded tray (80 × 60 × 18, upright edges only):
+
+```text
+blender_scene(action="build", name="rounded-tray", confirm="BLENDER rounded-tray", ops=[
+  {"op": "box", "x": 80, "y": 60, "z": 18, "name": "shell"},
+  {"op": "box", "x": 75.2, "y": 55.2, "z": 16.6, "at": [0, 0, 10.7], "name": "cavity"},
+  {"op": "bevel_upright", "target": "shell", "width": 6},
+  {"op": "bevel_upright", "target": "cavity", "width": 3.6},
+  {"op": "cut", "target": "shell", "tool": "cavity"},
+])
+```
+
+Run in an open Blender GUI:
+
+```text
+blender_scene(action="attach", port=9876, ops=[
+  {"op": "torus", "major_radius": 20, "minor_radius": 4, "name": "ring"},
+  {"op": "paint", "target": "ring", "color": "#C0392B"},
+  {"op": "smooth", "target": "ring"},
+])
+```
+
+Call rules:
+
+- Units are millimetres; parts sit on `z = 0` unless `at` says otherwise. An omitted `target` acts on the part touched last.
+- `cut` / `unite` / `intersect` require `target`: the most recent object is usually the cutter, so omitting it cuts the wrong way.
+- Pass exactly one of `script=` and `ops=`; `build` needs the exact `confirm="BLENDER <name|asset_id>"`. The op table covers primitives, transforms, modifiers, booleans, bevels and materials; vertex-level edits, imported meshes and per-face work still need `script=`.
 - Suits chamfers, booleans, arrays, modifiers and Blender's own modelling tools; build123d is not involved.
 - Requires Blender 4.2+ (4.0/4.1 are untested, 3.x lacks `wm.stl_export`). `print3d doctor` and `capabilities` report the version found.
 - Only `MESH` objects are exported. Remember to delete helper objects used for boolean cuts, empties, cameras and lights, or they end up in the STL as well.
 - Image input: `blender_scene(action="build", image="/path/ref.png", ...)`; the script receives the same path after `--` in `sys.argv`.
 - Append a revision with `blender_scene(action="build", asset_id=<id>, confirm="BLENDER <asset_id>")`.
-- One entry point: `build` creates a revision, `inspect` shows scene facts/evidence, `rollback` restores an older revision (later built revisions become `rolled_back`; files stay on disk), and `attach` drives an open Blender GUI (optional).
+- One entry point: `build` creates a revision, `inspect` shows scene facts/evidence, `rollback` restores an older revision (later built revisions become `rolled_back`; files stay on disk), `attach` drives an open Blender GUI (optional), and `ops` returns the read-only verb table.
 - `attach` needs `src/print3d/blender_addon.py` installed in Blender and the Print3D Bridge addon enabled (listens on `127.0.0.1:9876`). The addon writes a one-time token to `~/.print3d/bridge-token` (override with `PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts loopback peers. The client also verifies the bridge identity and returns `available=false, reason="foreign_bridge"` when another bridge owns port 9876, pointing back to headless builds. Scripts pass the static safety check first; without a GUI `attach` returns `available=false` and headless `build` is unaffected.
 - The old `blender_run` name is removed in 0.5.0: not registered, not callable; use `blender_scene(action="build", ...)`.
 - Rendering defaults to `render="views"`: four 400×300, 16 spp Cycles views in about 5 seconds. `"hero"` is one 1200×900, 64 spp close-up; `"turntable"` renders eight orbit frames plus a GIF; `"none"` disables rendering. A failed render never fails the build; it shows up in `warnings` / `render.error`.
@@ -489,7 +557,7 @@ Details:
 A cloud provider is an async job: submit → poll → download → convert to STL → create asset → preview. Nothing has to run on your machine.
 
 ```text
-generate_cloud(provider="tripo", prompt="…", name="lamp-shade",
+generate(action="cloud", provider="tripo", prompt="…", name="lamp-shade",
                confirm="CLOUD lamp-shade")
   → returns a job_id immediately
   → job_status(job_id)
@@ -527,7 +595,7 @@ You can run TripoSR, Hunyuan3D, ComfyUI or similar models/services locally; Prin
 ```
 
 ```text
-generate_local(provider="triposr", image="/path/ref.png", name="scan-fix",
+generate(action="local", provider="triposr", image="/path/ref.png", name="scan-fix",
                confirm="LOCAL scan-fix")
   → background job; command runs in a clean env with cwd=<outdir>
   → must write <outdir>/mesh.stl (or print {"mesh": "/path/model.stl"} to stdout)
@@ -652,11 +720,11 @@ model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 
 `model_assembly` measures every pair of 2–6 built parts with the same STEP distance: `min_distance_mm <= gap_mm` is `contact`, shared volume is `interference`, otherwise `clear`; a missing STEP yields `needs_evidence`. It does not do kinematics or tolerance analysis.
 
-Recommended order: `model_write(spec, mask) → model_build → model_validate → model_measure` (when detail is needed) `→ model_fit` (mating parts) `→ model_assembly` (multi-part) `→ model_report` (when a record is needed) `→ model_preview → model_likeness → human review → printability_check → slice_plan`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
+Recommended order: `model_write(spec, mask) → model_build → model_validate → model_measure` (when detail is needed) `→ model_fit` (mating parts) `→ model_assembly` (multi-part) `→ model_report` (when a record is needed) `→ model_preview → model_likeness → human review → printability_check → slice(action="plan")`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
 
 ### 6.3 Interactive viewer
 
-On a successful build (`model_build`, `blender_scene`, `mesh_fit`, `generate_local` / `generate_cloud`) a viewer is generated automatically:
+On a successful build (`model_build`, `blender_scene`, `mesh_fit`, `generate(action="local")` / `generate(action="cloud")`) a viewer is generated automatically:
 
 ```text
 assets/<asset_id>/viewer.html
@@ -683,15 +751,15 @@ Third-angle four views (front/top/right/iso); the orthographic views carry dashe
 ### 6.5 Export
 
 ```text
-asset_export(asset_id, artifact="stl", confirm="EXPORT <asset_id>")
-asset_export(asset_id, artifact="step", confirm="EXPORT <asset_id>")
-asset_export(asset_id, artifact="script", confirm="EXPORT <asset_id>")
-asset_export(asset_id, artifact="svg" | "dxf", confirm="EXPORT <asset_id>")
+asset(action="export", asset_id, artifact="stl", confirm="EXPORT <asset_id>")
+asset(action="export", asset_id, artifact="step", confirm="EXPORT <asset_id>")
+asset(action="export", asset_id, artifact="script", confirm="EXPORT <asset_id>")
+asset(action="export", asset_id, artifact="svg" | "dxf", confirm="EXPORT <asset_id>")
 ```
 
 `artifact` only accepts `stl`, `step`, `script`, `svg`, `dxf`; the default destination is the workspace `exports/`. `out_path` must also resolve inside the workspace — export cannot be used to overwrite files outside it.
 
-G-code does not go through `asset_export`: slicing output lives at `slices/<slice_id>/plate_1.gcode` and statistics at `slices/<slice_id>/statistics.json` (whether statistics are written depends on the slicer).
+G-code does not go through `asset(action="export")`: slicing output lives at `slices/<slice_id>/plate_1.gcode` and statistics at `slices/<slice_id>/statistics.json` (whether statistics are written depends on the slicer).
 
 ---
 
@@ -724,7 +792,7 @@ Recommended order:
 
 ```text
 model_build → printability_check → (if problems) orientation_plan → edit script/reorient
-→ printability_check → slice_plan
+→ printability_check → slice(action="plan")
 ```
 
 ---
@@ -764,32 +832,32 @@ Key fields:
 | `overrides` | Fixed process overrides, such as layer height |
 | `timeout_s` | Timeout for the external slicing process |
 
-Paths must be absolute, and the files must exist and be readable. `slice_capabilities()` tells you whether each target is `ready`, along with the slicer version and bed size.
+Paths must be absolute, and the files must exist and be readable. `slice(action="capabilities")` tells you whether each target is `ready`, along with the slicer version and bed size.
 
 ### 8.2 Dry run first
 
 ```text
-slice_capabilities()
-slice_plan(asset_id="a_…", target="u1",
+slice(action="capabilities")
+slice(action="plan", asset_id="a_…", target="u1",
            options={"material": "PETG", "layer_height": 0.24})
 ```
 
-`slice_plan` writes no files and returns: the resolved presets, the command that would run, geometry checks, a parameter summary, and the **exact confirmation string** `slice_run` needs (of the form `SLICE <asset_id> u1`).
+`slice(action="plan")` writes no files and returns: the resolved presets, the command that would run, geometry checks, a parameter summary, and the **exact confirmation string** `slice(action="run")` needs (of the form `SLICE <asset_id> u1`).
 
-Both `slice_plan` and `slice_run` are watertight-gated: an STL with boundary or non-manifold edges (or no triangles) returns `not_printable` instead of being sliced. Pass `allow_open=True` only for a deliberately open surface; `model_build` / `blender_scene` report `print_gate` or a geometry verdict earlier in the loop.
+Both `slice(action="plan")` and `slice(action="run")` are watertight-gated: an STL with boundary or non-manifold edges (or no triangles) returns `not_printable` instead of being sliced. Pass `allow_open=True` only for a deliberately open surface; `model_build` / `blender_scene` report `print_gate` or a geometry verdict earlier in the loop.
 
 ### 8.3 Running and inspecting
 
 ```text
-slice_run(asset_id="a_…", target="u1",
+slice(action="run", asset_id="a_…", target="u1",
           confirm="SLICE a_… u1",
           options={"material": "PETG", "layer_height": 0.24,
                    "infill": "gyroid", "infill_density": 30, "strength": "strong"})
   → job_id
-slice_inspect(slice_id="s_…")
+slice(action="inspect", slice_id="s_…")
 ```
 
-`slice_inspect` returns the layer count, estimated time, filament, `printer_model`, the G-code path and warnings. When slicing fails, look at the job's stderr and the `slice_inspect` warnings first, then at the preset paths / slicer version.
+`slice(action="inspect")` returns the layer count, estimated time, filament, `printer_model`, the G-code path and warnings. When slicing fails, look at the job's stderr and the `slice(action="inspect")` warnings first, then at the preset paths / slicer version.
 
 In a slice record, `options` is the **request as submitted**, `effective_options` is the normalised value with slot/material inference applied, and the `effective` block carries the provable profiles, G-code statistics and warnings (`complete=false` means no full preset resolution); older records may not have `effective_options`. Failed revisions are also unreadable for `printability_check`, `orientation_plan`, `model_measure` and `model_fit`.
 
@@ -818,10 +886,10 @@ Material temperatures are mapped automatically from `material`; for fine-tuning,
 
 ### 8.5 Common slicing problems
 
-- **`slice_capabilities` shows a target that is not ready**: nine times out of ten a `machine` / `process` / `filament` path is wrong, or the slicer path is. Confirm each file's existence with absolute paths first.
+- **`slice(action="capabilities")` shows a target that is not ready**: nine times out of ten a `machine` / `process` / `filament` path is wrong, or the slicer path is. Confirm each file's existence with absolute paths first.
 - **Slicer segfault / preset load failure**: a vendor-customised Orca build may not be compatible with the headless CLI; switch to upstream OrcaSlicer, or flatten the profile (remove `inherits`, expand vendor placeholders).
-- **Sliced output exceeds the bed**: `slice_plan` checks the bed; look at the bbox with `printability_check` first, then consider scaling or a different orientation.
-- **G-code is empty / no statistics**: check `warnings` in `slice_inspect` and the job stderr; some slicers do not write `statistics.json`, in which case the layer count and filament are parsed from the G-code header.
+- **Sliced output exceeds the bed**: `slice(action="plan")` checks the bed; look at the bbox with `printability_check` first, then consider scaling or a different orientation.
+- **G-code is empty / no statistics**: check `warnings` in `slice(action="inspect")` and the job stderr; some slicers do not write `statistics.json`, in which case the layer count and filament are parsed from the G-code header.
 
 ---
 
@@ -858,12 +926,12 @@ Material temperatures are mapped automatically from `material`; for fine-tuning,
 You can also write it with a tool instead of editing by hand:
 
 ```text
-printer_save(printer_id="u1", adapter="moonraker", base_url="http://192.168.1.50:7125",
+printer(action="save", printer_id="u1", adapter="moonraker", base_url="http://192.168.1.50:7125",
              model="Snapmaker U1", toolheads=4, build_plate="textured_pei",
              confirm="SAVE PRINTER u1")
 ```
 
-`printer_save` upserts by `printer_id` and merges by default (`mode="merge"`): only the fields you pass change; omitted `slots`, `api_key_env`, `http`, `model`, `enabled` and friends keep their values. Pass `mode="replace"` to reset the printer to exactly this call. `printer_remove(printer_id="u1", confirm="REMOVE PRINTER u1")` deletes.
+`printer(action="save")` upserts by `printer_id` and merges by default (`mode="merge"`): only the fields you pass change; omitted `slots`, `api_key_env`, `http`, `model`, `enabled` and friends keep their values. Pass `mode="replace"` to reset the printer to exactly this call. `printer(action="remove", printer_id="u1", confirm="REMOVE PRINTER u1")` deletes.
 
 ### 9.2 Adapters
 
@@ -887,10 +955,10 @@ Bambu LAN needs `serial` and `access_code_env`; PrusaLink's `username` defaults 
 ### 9.4 Sending a print
 
 ```text
-printer_status("u1")                       # confirm idle / model first
+printer(action="status", "u1")                       # confirm idle / model first
 send(slice_id="s_…", printer_id="u1", confirm="PRINT u1 s_…")
 send(..., start=false)                     # upload only, do not start
-printer_cancel("u1", confirm="CANCEL PRINT u1")
+printer(action="cancel", "u1", confirm="CANCEL PRINT u1")
 ```
 
 `send`'s preconditions: slicing succeeded, the G-code exists, the printer is online in **idle / ready / standby / operational / finished** (an `unknown`, `offline`, `error` or `preparing` state is refused; unknown no longer counts as idle), the slicing target's `printer_model` matches the printer's `model`, and the filament slots match. If any one fails it refuses outright and does not retry automatically. Printer HTTP clients do not follow 3xx redirects, so an API key or custom header is never forwarded to another origin.
@@ -1001,9 +1069,9 @@ Use different `--workspace` / `PRINT3D_WORKSPACE` values to isolate assets, jobs
 
 ## 11. Security boundaries
 
-1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset_list`, `model_show`, `printability_check`, `design_rules`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
-2. **Writes require exact confirmation**: confirmation strings are compared character by character; a mismatch returns `confirmation_mismatch` and writes no files. Do not assemble `confirm` from memory — copy it from `slice_plan` or a tool result.
-3. **Path sandbox**: except for `reference_import` reading an image you specify, every user-supplied path is resolved (symlinks included) and validated; an escape returns `path_outside_workspace`. `asset_export`'s `out_path` cannot write outside the workspace either.
+1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset(action="list")`, `model_show`, `printability_check`, `design_rules`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
+2. **Writes require exact confirmation**: confirmation strings are compared character by character; a mismatch returns `confirmation_mismatch` and writes no files. Do not assemble `confirm` from memory — copy it from `slice(action="plan")` or a tool result.
+3. **Path sandbox**: except for `image(action="import")` reading an image you specify, every user-supplied path is resolved (symlinks included) and validated; an escape returns `path_outside_workspace`. `asset(action="export")`'s `out_path` cannot write outside the workspace either.
 4. **Script policy + subprocess isolation**: build123d scripts pass an AST allowlist first, then run in a separate process group with CPU/file/handle limits, a timeout SIGKILL and a clean environment. bpy scripts are reviewed and then run the same way. Static review is defence in depth, not a multi-tenant sandbox. On Windows the child runs in a Job Object and a timeout kills the whole tree, but there are no CPU/file-size/handle limits — `capabilities.sandbox` is the authoritative answer.
 5. **Bounded downloads**: cloud model downloads accept only http(s), limit the number of redirects and count bytes as they stream; concept image URLs have size limits too. HTTP mode compares Bearer tokens in constant time.
 6. **No arbitrary G-code**: `send` accepts only slicer output, checks before uploading, and does not retry automatically.
@@ -1032,10 +1100,10 @@ Every failed tool returns one envelope:
 | `config_invalid` | Configuration JSON / field is invalid | `print3d config` to see the parse result, then fix the field per the hint |
 | `secrets_insecure` | `secrets.json` permissions are too broad | macOS / Linux: `chmod 600 <workspace>/secrets.json`; Windows: `icacls <workspace>\secrets.json /inheritance:r /grant:r "%USERNAME%:(F)"` |
 | `path_invalid` | Path has the wrong form | Use an absolute path or a path relative to the workspace |
-| `path_outside_workspace` | Path escapes the workspace | Put the file inside the workspace, or use `reference_import` |
-| `not_found` | Asset / revision / file does not exist | `asset_list` / `model_show` first, to confirm the id and revision |
+| `path_outside_workspace` | Path escapes the workspace | Put the file inside the workspace, or use `image(action="import")` |
+| `not_found` | Asset / revision / file does not exist | `asset(action="list")` / `model_show` first, to confirm the id and revision |
 | `invalid_argument` | Argument missing or conflicting | Check `details`; a common case is `size_mm` and `max_dimension_mm` given together |
-| `confirmation_mismatch` | Confirmation string does not match | Copy the exact string from `slice_plan` or a result; mind spaces and case |
+| `confirmation_mismatch` | Confirmation string does not match | Copy the exact string from `slice(action="plan")` or a result; mind spaces and case |
 | `adapter_unknown` / `adapter_unavailable` | Adapter not registered / environment unavailable | `capabilities` to see what is available; check the Blender and Orca paths |
 | `job_not_found` | Job id does not exist | `print3d job list` to see recent ids |
 | `job_invalid_state` | Job state does not allow the operation | Wait for the job to finish, or submit it again |
@@ -1056,10 +1124,10 @@ Every failed tool returns one envelope:
 | Cloud provider not ready | Whether the key is in an environment variable / `secrets.json`; the source reported by `capabilities.providers.cloud` |
 | Cloud generation comes out the wrong size | Check `scale`; use `size_mm` or `max_dimension_mm` for an automatic fit |
 | Local generation job fails | Whether the command is executable, whether the placeholders are right, whether `<outdir>/mesh.stl` was written; check the job's stderr |
-| Slicing target not ready | Whether the preset paths exist, whether the slicer CLI is executable; the details from `slice_capabilities` |
+| Slicing target not ready | Whether the preset paths exist, whether the slicer CLI is executable; the details from `slice(action="capabilities")` |
 | Slicing times out | Raise `targets.<id>.timeout_s`; for complex models try a test slice with a coarser layer height / less support first |
 | The slicer crashes | Switch to upstream OrcaSlicer; vendor-customised builds may not support the headless CLI; flatten the profile |
-| The printer is unreachable | `printer_status` to see the error; whether `base_url` is right, whether the machine is on the same subnet, firewall |
+| The printer is unreachable | `printer(action="status")` to see the error; whether `base_url` is right, whether the machine is on the same subnet, firewall |
 | `send` refuses: not idle | The printer is printing / paused / in error; clear the state on the screen first |
 | `send` refuses: model mismatch | The printer's `model` and the target's `printer_model` must match |
 | `send` refuses: material mismatch | Check the `slots` materials; pass `printer` + `slot` when slicing, or fix the slot configuration |
@@ -1116,7 +1184,7 @@ print3d preview a_20261114T000000Z_abcdef12 --revision v001 --workspace /tmp/ws
 asset_id = model_write(script_with_INPUT_STEP, name="bracket-v2", confirm="WRITE bracket-v2")
 → model_build(asset_id, input="/path/bracket.step", confirm="BUILD <asset_id>")
 → model_preview(asset_id)
-→ asset_export(asset_id, artifact="step", confirm="EXPORT <asset_id>")
+→ asset(action="export", asset_id, artifact="step", confirm="EXPORT <asset_id>")
 ```
 
 In the script, read the source file with `import_step(INPUT_STEP)` and export only the new revision; the original STEP is untouched.
@@ -1124,7 +1192,7 @@ In the script, read the source file with `import_step(INPUT_STEP)` and export on
 ### 14.2 Image-to-3D where dimensions must be exact
 
 ```text
-generate_cloud(provider="tripo", image="/path/ref.png", name="shell",
+generate(action="cloud", provider="tripo", image="/path/ref.png", name="shell",
                size_mm=[116, 101, 44], confirm="CLOUD shell")
 → job_status(job_id)
 → printability_check(asset_id, target="u1")
@@ -1135,7 +1203,7 @@ generate_cloud(provider="tripo", image="/path/ref.png", name="shell",
 ### 14.3 Reference modelling from an image
 
 ```text
-reference_import(path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp-base")
+image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp-base")
 → returns image_path (a workspace-relative path)
 → model_write(script, reference="<image_path>", confirm="WRITE lamp-base")
 → model_build → model_preview
@@ -1148,10 +1216,10 @@ The host model looks at the image; you supply the dimensions and the back-side s
 ```text
 printability_check(asset_id, target="u1")
 → orientation_plan(asset_id, target="u1")
-→ slice_plan(asset_id, "u1", options={"material": "PLA"})
-→ slice_run(..., confirm="SLICE <asset_id> u1")
-→ slice_inspect(slice_id)
-→ printer_status("u1")
+→ slice(action="plan", asset_id, "u1", options={"material": "PLA"})
+→ slice(action="run", ..., confirm="SLICE <asset_id> u1")
+→ slice(action="inspect", slice_id)
+→ printer(action="status", "u1")
 → send(slice_id, printer_id="u1", confirm="PRINT u1 <slice_id>", start=false)   # upload only
 → send(slice_id, printer_id="u1", confirm="PRINT u1 <slice_id>", start=true)    # start after confirmation
 ```
@@ -1159,8 +1227,8 @@ printability_check(asset_id, target="u1")
 ### 14.5 Slice only, no printing
 
 ```text
-slice_run(...)
-→ slice_inspect(slice_id)       # get slices/<slice_id>/plate_1.gcode
+slice(action="run", ...)
+→ slice(action="inspect", slice_id)       # get slices/<slice_id>/plate_1.gcode
 ```
 
 The G-code stays in the workspace; you can copy it out yourself or have the slicer review it. Print3D does not offer arbitrary G-code upload — it sends only output it sliced itself.
@@ -1256,10 +1324,10 @@ Resources never contain API keys. Ids are validated; an unknown id returns an MC
 
 Four prompts encode the workflow for the host:
 
-- `design_part(description, dimensions, material, printer)`: requirement → `model_write → model_build → model_measure → model_validate → slice_plan`.
+- `design_part(description, dimensions, material, printer)`: requirement → `model_write → model_build → model_measure → model_validate → slice(action="plan")`.
 - `review_print(asset_id, revision, target)`: inspect spec and measurements before slicing.
 - `repair_print(asset_id, issue)`: turn a failure into one measurable change.
-- `choose_recipe(requirement)`: choose among bracket / spacer / enclosure / adapter_bushing / calibration.
+- `choose_recipe(requirement)`: choose among bracket / spacer / enclosure / adapter_bushing / calibration (build123d) and knob / cable_clip / rounded_tray (Blender).
 
 Prompts are text; they do not call tools for the agent. The hard limits remain in tool arguments and confirm strings.
 
@@ -1318,7 +1386,7 @@ print3d skill install print3d-design --dest ~/.dsh/skills
 print3d skill install print3d-blender --dest ~/.dsh/skills
 ```
 
-`recipe render` returns a script, a spec v2 and static checks; it does not write an asset. Pass the script to `model_write` to create a revision. Unknown, negative or geometrically impossible parameters are rejected. The skill is instructions for the agent, not executable code.
+`recipe render` returns a script, a spec v2 and static checks; it does not write an asset. The result names its `engine`: a `cad` script goes to `model_write`, a `blender` script goes to `blender_scene(action="build")`, and only then does a revision exist. Unknown, negative or geometrically impossible parameters are rejected. The skill is instructions for the agent, not executable code.
 
 ### 17.7 PrusaSlicer and Bambu Studio
 
@@ -1347,7 +1415,7 @@ Set the target's `slicer` field:
 }
 ```
 
-- `prusaslicer`: `--load` for each `.ini`, then `--export-gcode --output`. JSON process/material overrides do not apply and are reported as a warning. Use a complete PrusaSlicer-exported `.ini`; the CLI `--printer-profile` flag is unreliable, so the bed comes from the `.ini` `bed_shape` and `slice_plan` reports it as `bed_mm`.
+- `prusaslicer`: `--load` for each `.ini`, then `--export-gcode --output`. JSON process/material overrides do not apply and are reported as a warning. Use a complete PrusaSlicer-exported `.ini`; the CLI `--printer-profile` flag is unreliable, so the bed comes from the `.ini` `bed_shape` and `slice(action="plan")` reports it as `bed_mm`.
 - `bambustudio`: Orca-compatible `--load-settings/--load-filaments/--slice`; profiles stay JSON.
 - `orca`: unchanged.
-- `slice_capabilities` resolves the binary per target, probes `--help` and checks profiles. A missing binary makes `ready: false`; it never silently falls back to Orca.
+- `slice(action="capabilities")` resolves the binary per target, probes `--help` and checks profiles. A missing binary makes `ready: false`; it never silently falls back to Orca.

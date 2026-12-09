@@ -90,7 +90,7 @@ Released 2026-12-07. The focus is an agent-ready surface that can be served in t
 
 - **Tool tiers**: `core` (12), `standard` (26) and `all` (28, default); `printer`, `slice`, `asset`, `recipe`, `image`, `generate` and `blender_scene` dispatch on `action=`; legacy names stay callable but unlisted.
 - **Agent integration**: read-only `print3d://printers|assets|jobs|capabilities` resources plus `design_part`, `review_print`, `repair_print` and `choose_recipe`; `print3d install-mcp` writes Claude Desktop / Cursor / Gemini CLI / Windsurf / Claude Code / Codex config (dry-run by default); `print3d bundle` writes a `.mcpb`; a Dockerfile is included.
-- **Recipes and skills**: five recipes plus spec v2; the `print3d-design` and `print3d-blender` skills are installable.
+- **Recipes and skills**: built-in starting points for both the build123d and the Blender path, all returning spec v2; the `print3d-design` and `print3d-blender` skills are installable.
 - **Slicers**: new PrusaSlicer and Bambu Studio adapters; Bambu JSON presets merge `inherits`, Prusa reads `bed_shape` from the `.ini`, A1/MK4 beds are regression-tested.
 - **New tools**: `design_rules` (sourced rules), `model_assembly` (STEP contact graph) and `model_report` notes/before-after; `blender_scene` adds renders, `.blend`, facts, rollback and optional GUI attach.
 - **Verification and boundaries**: full tests and ruff pass; real PrusaSlicer 2.9.7 and Bambu Studio 02.09.02.62 binaries sliced successfully; Windows x64 passed 488 / 0 failed including GUI attach. Prusa/Bambu have not printed on hardware yet; see the [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2).

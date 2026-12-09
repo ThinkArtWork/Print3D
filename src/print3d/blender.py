@@ -24,6 +24,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,24 @@ from .workspace import atomic_write_text
 
 DEFAULT_TIMEOUT_S = 300.0
 MAX_OUTPUT_CHARS = 6000
+#: Blender is memory hungry (~400 MB); concurrent builds queue rather than swap.
+_DEFAULT_CONCURRENCY = 2
+_OP_MARKER = re.compile(r"^PRINT3D_OP (\d+)/(\d+) (\S+)$")
+
+
+@functools.lru_cache(maxsize=8)
+def _semaphore(limit: int) -> threading.BoundedSemaphore:
+    return threading.BoundedSemaphore(limit)
+
+
+def blender_slots() -> threading.BoundedSemaphore:
+    """The process-wide cap on concurrent Blender runs (env override)."""
+
+    try:
+        limit = int(os.environ.get("PRINT3D_BLENDER_CONCURRENCY", "") or _DEFAULT_CONCURRENCY)
+    except ValueError:
+        limit = _DEFAULT_CONCURRENCY
+    return _semaphore(max(1, limit))
 
 #: POSIX install locations, in priority order.  Config always wins.
 BLENDER_CANDIDATES = (
@@ -124,7 +144,7 @@ def find_blender(explicit: str | None = None) -> Path | None:
             return Path(found)
         raise InvalidArgument(
             f"Blender not found at {path}",
-            hint="Set render.blender_path or pass blender_path= to blender_run.",
+            hint="Set render.blender_path or pass blender_path= to blender_scene(action='build').",
         )
     for candidate in blender_candidates():
         if _is_executable(candidate):
@@ -189,6 +209,8 @@ class BlenderResult:
     facts: dict[str, Any] | None = None
     render: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
+    #: ``{"index", "total", "verb", "at_s"}`` per ``PRINT3D_OP`` marker.
+    ops: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -212,6 +234,8 @@ class BlenderResult:
             payload["render"] = self.render
         if self.warnings:
             payload["warnings"] = self.warnings
+        if self.ops:
+            payload["ops"] = self.ops
         return payload
 
 
@@ -333,7 +357,29 @@ def run_blender(
     if extra:
         command.extend(["--", *extra])
 
-    bounded = processes.run_bounded(command, cwd=directory, env=env, timeout=timeout_s)
+    ops: list[dict[str, Any]] = []
+    with blender_slots():
+        started = time.monotonic()
+
+        def observe(line: str) -> None:
+            match = _OP_MARKER.match(line)
+            if match:
+                ops.append(
+                    {
+                        "index": int(match.group(1)),
+                        "total": int(match.group(2)),
+                        "verb": match.group(3),
+                        "at_s": round(time.monotonic() - started, 3),
+                    }
+                )
+
+        bounded = processes.run_bounded(
+            command,
+            cwd=directory,
+            env=env,
+            timeout=timeout_s,
+            on_stdout_line=observe,
+        )
     if bounded.start_error is not None:
         return BlenderResult(ok=False, error=f"Could not start Blender: {bounded.start_error}")
     if bounded.timed_out:
@@ -344,11 +390,13 @@ def run_blender(
             stdout=bounded.stdout[-max_output_chars:],
             stderr=bounded.stderr[-max_output_chars:],
             timed_out=True,
+            ops=ops,
             error=f"Blender exceeded the {timeout_s:g}s budget",
             hint=(
-                "Reduce subdivision/modifier counts or the render size, "
-                "or raise render.timeout_s."
-            ),
+                f"Stopped during op {ops[-1]['index']}/{ops[-1]['total']} "
+                f"({ops[-1]['verb']}). " if ops else ""
+            )
+            + "Reduce subdivision/modifier counts or the render size, or raise render.timeout_s.",
         )
     elapsed = bounded.duration_s
     exit_code = bounded.exit_code
@@ -435,6 +483,7 @@ def run_blender(
         facts=payload.get("facts"),
         render=payload.get("render"),
         warnings=warnings,
+        ops=ops,
         hint=(
             "Open viewer_file for an interactive look, or model_preview; "
             "render images are listed in artifacts when render was enabled."

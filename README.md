@@ -90,7 +90,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 
 - **工具分层**：`core`（12）/ `standard`（26）/ `all`（28，默认）；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不列出。
 - **Agent 集成**：`print3d://printers|assets|jobs|capabilities` 只读资源，加 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词；`print3d install-mcp` 一键写 Claude Desktop/Cursor/Gemini CLI/Windsurf/Claude Code/Codex（默认 dry-run）；`print3d bundle` 生成 `.mcpb`，附 Dockerfile。
-- **配方与技能**：5 个内置配方 + spec v2；`print3d-design`、`print3d-blender` skill 可安装。
+- **配方与技能**：内置配方覆盖 build123d 与 Blender 两条路径，统一返回 spec v2；`print3d-design`、`print3d-blender` skill 可安装。
 - **切片器**：新增 PrusaSlicer / Bambu Studio 适配；Bambu JSON 预设继承合并、Prusa 读 `.ini` 的 `bed_shape`，A1/MK4 床尺寸已回归。
 - **新工具**：`design_rules`（带出处规则）、`model_assembly`（STEP 装配接触图）、`model_report` 批注/before-after；`blender_scene` 支持渲染、`.blend`、facts、回退和可选 GUI attach。
 - **验证与边界**：全量测试与 ruff 通过；PrusaSlicer 2.9.7、Bambu Studio 02.09.02.62 真实二进制跑通切片；Windows x64 回归 488 passed / 0 failed（含 GUI attach）。Prusa/Bambu 尚未实机打印，详见 [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
