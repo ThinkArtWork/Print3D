@@ -248,7 +248,7 @@ uv sync --extra dev --extra cad
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.6.0 已同时发布到 GitHub Release 与 PyPI。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
+0.6.0 已同时发布到 GitHub Release、PyPI 与 npm。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
 
 ## 致谢
 

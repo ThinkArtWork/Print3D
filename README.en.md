@@ -245,7 +245,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.6.0 is published to both GitHub Releases and PyPI. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
+0.6.0 is published to GitHub Releases, PyPI and npm. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
 
 ## Acknowledgements
 
