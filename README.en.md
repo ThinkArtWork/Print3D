@@ -56,7 +56,7 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
-## Fixed in 0.6.1 (Windows regression candidate)
+## Fixed in 0.6.1 (released)
 
 - Fixed `route` hitting the organic branch before `dimensions` / `both` when `decomposable=False`; dimensional acceptance now prioritises the parametric route.
 - Generic HTTP printers now actually send `auth.type=header`, with one validated header-template rule across status/start/cancel/upload.
@@ -237,7 +237,7 @@ uv sync --extra dev --extra cad
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests but have not been fully verified on that hardware; the Snapmaker U1 is the only hardware-verified target.
-- **A stable release**: the project is Alpha. The latest GitHub Release and PyPI release are both `0.6.0`; `0.6.1` is a Windows regression candidate. Alpha versions may include breaking changes — read the release notes before upgrading.
+- **A stable release**: the project is Alpha. The latest GitHub Release and PyPI release are both `0.6.1`. Alpha versions may include breaking changes — read the release notes before upgrading.
 
 ## Version history
 
@@ -245,7 +245,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 
 | Version | Released | Install | Notes |
 | --- | --- | --- | --- |
-| 0.6.1 | 2026-12-10 | `print3d[cad]==0.6.1` | Windows regression candidate, not released |
+| 0.6.1 | 2026-12-10 | `print3d[cad]==0.6.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.1) |
 | 0.6.0 | 2026-12-10 | `print3d[cad]==0.6.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.0) |
 | 0.5.3 | 2026-12-09 | `print3d[cad]==0.5.3` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.3) |
 | 0.5.2 | 2026-12-08 | `print3d[cad]==0.5.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.2) |
@@ -255,7 +255,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.6.0 is published to GitHub Releases, PyPI and npm; 0.6.1 is a Windows regression candidate, not released yet. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
+0.6.1 is published to GitHub Releases, PyPI and npm; 0.6.0 is published to all three as well. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
 
 ## Acknowledgements
 
