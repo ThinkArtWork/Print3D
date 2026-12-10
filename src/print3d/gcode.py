@@ -24,6 +24,11 @@ _FILAMENT_CM3_RE = re.compile(r"^;\s*filament used \[cm3\]\s*=\s*([\d.]+)", re.M
 _MAX_Z_RE = re.compile(r"^;\s*max_z_height:\s*([\d.]+)", re.MULTILINE)
 _FLAVOR_RE = re.compile(r"^;[ \t]*gcode_flavor[ \t]*=[ \t]*(\S.*)$", re.MULTILINE)
 _TOOL_RE = re.compile(rb"^T(\d+)(?:\s|$)")
+#: Bambu firmware reserves high extruder numbers for virtual purposes: its A1
+#: start G-code runs ``T255`` to unload filament to the AMS and ``T1000`` for the
+#: extrusion calibration.  They are not toolheads, so a single-extruder A1 must
+#: not be reported as using T255/T1000 by the upload gate.
+_VIRTUAL_EXTRUDER_MIN = 250
 _TOOL_MACRO_RE = re.compile(
     r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+.*?\bEXTRUDER\s*=\s*(\d+)\b", re.IGNORECASE
 )
@@ -96,7 +101,9 @@ def parse_gcode(path: Path) -> dict[str, Any]:
         for line_number, line in enumerate(handle):
             stripped = line.strip()
             if match := _TOOL_RE.match(stripped):
-                tools.add(int(match.group(1)))
+                index = int(match.group(1))
+                if index < _VIRTUAL_EXTRUDER_MIN:
+                    tools.add(index)
             if line.startswith(_LAYER_CHANGE_PREFIX):
                 layer_changes += 1
             # Equivalent to the old whole-file substring checks, except a G28
