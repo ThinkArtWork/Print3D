@@ -38,7 +38,9 @@
 - `python -m compileall -q src tests`：通过。
 - `print3d tools --check`：通过，30 个工具无漂移；MANUAL 已验证。
 - macOS 全量 pytest：**777 passed / 12 skipped / 0 failed**（168.75s）；`tests/test_assets.py` 25 passed。
-- Windows 回归：待执行（0.6.0 回归包生成后补）。
+- Windows 回归：**775 passed / 14 skipped / 0 failed**（普通 335.79s，Blender 闸门 307.81s；Windows 10.0.26300 x64、Python 3.11.18、Blender 5.3.0）。
+- Windows 重点用例：`routing+split` 37 passed、`cloud_multiview` 17 passed、`assets` 25 passed；benchmark 20/20 构建成功，16 pass / 4 warn / 0 fail。
+- Windows 回归结论：无阻塞问题，建议发版；打印机/AMS、Bambu LAN MQTT、云端付费生成与代码签名未在本轮覆盖。
 
 ## 资产
 

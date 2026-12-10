@@ -56,6 +56,16 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
+## New in 0.6.0 (released)
+
+- **Route selection**: the read-only `route` tool returns viable modelling routes, the recommended toolchain, why a route is unavailable, and the next step, based on the request, images, STEP/mesh input, Blender and local provider state.
+- **Planar splitting and assembly**: `model_split` supports 1–3 planar cuts, kerf, dowel holes and an assembly contact graph. It currently accepts build123d assets only, creates a new asset, and requires explicit confirmation.
+- **Multi-view generation**: `generate(images=[...])` accepts 2–4 concept images (front is required, duplicate views are rejected) for both Tripo and Hunyuan, with dimension/hash/duplicate preflight before submission.
+- **Multi-reference traceability**: `model_write` and `blender_scene` can record several references, and `model_likeness` can load masks from `references.json`.
+- **Generated-asset recovery**: cloud/local generations now commit as `built`; startup recovers legacy `pending` records, and a broken `model.stl` is never silently marked built. `asset_list.built` counts only built revisions and gains `orphaned_revisions`.
+- **Tool surface**: `core` 12 / `standard` 28 / `all` 30. Existing tool names and schemas are unchanged; the only semantic change is that `asset_list.built` no longer counts pending revisions.
+- **Verification**: macOS 777 passed / 12 skipped; Windows 775 passed / 14 skipped / 0 failed (normal and Blender-gated); focused `routing+split` 37, `cloud_multiview` 17 and `assets` 25 all passed.
+
 ## Fixes in 0.5.3 (released)
 
 - Blender STL import now uses **1 Blender unit = 1 mm**; a 20 mm cube no longer becomes 0.02 mm, with a real Blender import→export round-trip test.
@@ -121,7 +131,7 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the OS and dependencies. If uv is missing, install it the official way. If Python is too old, tell me; do not change the system Python.
-2. Run: uvx --python 3.11 --from "print3d[cad]==0.5.3" print3d init.
+2. Run: uvx --python 3.11 --from "print3d[cad]==0.6.0" print3d init.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the CAD, render, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed. If missing, only report it; do not download large installers automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing it.
@@ -131,25 +141,25 @@ Requirements: Python 3.11+, uv; git only for a source install.
 ### Recommended: uvx
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.5.3" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.5.3" print3d capabilities
-uvx --python 3.11 --from "print3d[cad]==0.5.3" print3d doctor
+uvx --python 3.11 --from "print3d[cad]==0.6.0" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.6.0" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.6.0" print3d doctor
 ```
 
 For slicing and printing only, replace `print3d[cad]` with `print3d` and skip the ~250 MB CAD dependency.
 
-`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install "print3d[cad]==0.5.3"` and then set `command` to `print3d`.
+`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install "print3d[cad]==0.6.0"` and then set `command` to `print3d`.
 
 ### Alternative: npx
 
-With Node 18+, the npm launcher delegates to the same `print3d==0.5.3`:
+With Node 18+, the npm launcher delegates to the same `print3d==0.6.0`:
 
 ```bash
 npx -y print3d-mcp init
 npx -y print3d-mcp doctor
 ```
 
-Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package does not include CAD dependencies; set `PRINT3D_SPEC="print3d[cad]==0.5.3"` when you need modelling.
+Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package does not include CAD dependencies; set `PRINT3D_SPEC="print3d[cad]==0.6.0"` when you need modelling.
 
 Starting with 0.3.0 the PyPI package is split into core and a CAD extra: `print3d` installs only the MCP server, slicing and printer control; `print3d[cad]` adds build123d/OCP (about 250 MB) for parametric modelling. For a source checkout use `uv sync --extra dev --extra cad`; omit `cad` if you only slice and print — `model_build` then returns `cad_extra_missing` with the install command. Run `print3d doctor` after installing.
 
@@ -160,7 +170,7 @@ Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, e
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.5.3", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.6.0", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -218,7 +228,7 @@ uv sync --extra dev --extra cad
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: adapters have simulated tests but have not been fully verified on that hardware; the Snapmaker U1 is the only hardware-verified target.
-- **A stable release**: the project is Alpha. The latest GitHub Release and PyPI release are both `0.5.3`. Alpha versions may include breaking changes — read the release notes before upgrading.
+- **A stable release**: the project is Alpha. The latest GitHub Release and PyPI release are both `0.6.0`. Alpha versions may include breaking changes — read the release notes before upgrading.
 
 ## Version history
 
@@ -226,6 +236,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 
 | Version | Released | Install | Notes |
 | --- | --- | --- | --- |
+| 0.6.0 | 2026-12-10 | `print3d[cad]==0.6.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.0) |
 | 0.5.3 | 2026-12-09 | `print3d[cad]==0.5.3` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.3) |
 | 0.5.2 | 2026-12-08 | `print3d[cad]==0.5.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.2) |
 | 0.5.0 | 2026-12-06 | `print3d[cad]==0.5.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.0) |
@@ -234,7 +245,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
+0.6.0 is published to both GitHub Releases and PyPI. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub.
 
 ## Acknowledgements
 
