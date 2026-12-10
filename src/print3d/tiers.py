@@ -54,9 +54,11 @@ STANDARD: frozenset[str] = CORE | {
     "model_drawing",
     "model_likeness",
     "model_report",
+    "model_split",
     "model_view",
     "orientation_plan",
     "recipe",
+    "route",
 }
 
 ALL: frozenset[str] = STANDARD | {

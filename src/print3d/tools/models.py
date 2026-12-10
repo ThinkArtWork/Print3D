@@ -31,8 +31,10 @@ from ..evaluation import (
 from ..features import measure_features
 from ..images import sniff_image_file, sniff_image_mime
 from ..jobs import sha256_file
+from ..multiview import normalise_views
 from ..preview import render_views
 from ..render import RenderSpec, render_spec
+from ..routing import normalise_route, route_check
 from ..runtime import Runtime
 from ..script_policy import check_script, summarise
 from ..viewer import (
@@ -424,9 +426,14 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 "the static safety checks; nothing is executed here. Use asset_id to "
                 "append to an existing asset, or name to create one. Optional `reference` "
                 "attaches a concept image (the image_path returned by image(action='generate')) to "
-                "this revision so the model has a visual record of the request. Optional "
-                "`spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
+                "this revision so the model has a visual record of the request. "
+                "Optional `images` attaches 2-4 reference views instead (same view names as "
+                "generate: front, left, back, right; front required) and stores each one on "
+                "the revision, so model_likeness can compare every view without extra masks. "
+                "Optional `spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
                 "named dimensions with the revision; `mask` stores a reference silhouette. "
+                "Optional `route` stores the decision from the route tool (its record field) "
+                "so every later build can report whether the geometry still matches it. "
                 "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
                 "'WRITE <asset_id>' to append. Then call model_build."
             ),
@@ -441,6 +448,8 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             spec: dict[str, Any] | None = None,
             spec_path: str = "",
             mask: str = "",
+            route: dict[str, Any] | None = None,
+            images: list[Any] | None = None,
         ) -> dict[str, Any]:
             target = asset_id or name
             expected = f"WRITE {target}"
@@ -450,6 +459,16 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                     "script must not be empty",
                     hint="Send the complete Python source of model.py.",
                 )
+            try:
+                route_record = normalise_route(route)
+            except ValueError as exc:
+                raise InvalidArgument(
+                    str(exc),
+                    hint=(
+                        "Pass the record field returned by route as route=; it already "
+                        "carries chosen/recommended/confidence/signals."
+                    ),
+                ) from exc
 
             assets = AssetStore(rt.workspace)
             if asset_id:
@@ -496,8 +515,60 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                         details={"path": mask},
                     )
 
+            if images and reference:
+                raise InvalidArgument(
+                    "Pass either reference (one image) or images (2-4 views), not both",
+                    hint="images uses front/left/back/right view names; reference is a single picture.",
+                )
+            view_entries: list[tuple[str, Path]] = []
+            if images:
+                try:
+                    wanted = normalise_views(images, minimum=1, front_required=True)
+                except ValueError as exc:
+                    raise InvalidArgument(
+                        str(exc),
+                        hint=(
+                            "Use the same view names as generate(images=...): front, left, "
+                            "back, right (front required; a single picture counts as front)."
+                        ),
+                    ) from exc
+                for view, raw in wanted:
+                    view_path = rt.workspace.safe_path(raw, must_exist=True)
+                    if view_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+                        raise InvalidArgument(
+                            f"reference view {view!r} must be a PNG, JPEG or WebP image",
+                            hint="Use image(action='import') to register a file first.",
+                            details={"path": raw},
+                        )
+                    if sniff_image_file(view_path) is None:
+                        raise InvalidArgument(
+                            f"reference view {view!r} is not a valid image file",
+                            hint="Check the file is a real image, then retry.",
+                            details={"path": raw},
+                        )
+                    view_entries.append((view, view_path))
+
             reference_path: Path | None = None
             reference_meta: dict[str, Any] = {}
+            view_artifacts: dict[str, Path] = {}
+            if view_entries:
+                reference_path = view_entries[0][1]
+                reference_meta = {
+                    "source_path": rt.workspace.rel(reference_path),
+                    "mode": "multiview",
+                    "views": [
+                        {
+                            "view": view,
+                            "file": f"reference-{view}{path.suffix.lower()}",
+                            "source_path": rt.workspace.rel(path),
+                        }
+                        for view, path in view_entries
+                    ],
+                }
+                view_artifacts = {
+                    f"reference-{view}{path.suffix.lower()}": path
+                    for view, path in view_entries
+                }
             if reference:
                 reference_path = rt.workspace.safe_path(reference, must_exist=True)
                 if reference_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -530,6 +601,8 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 reference_meta=reference_meta,
                 spec=stored_spec,
                 mask=mask_path,
+                route=route_record,
+                artifacts=view_artifacts or None,
             )
             return {
                 "ok": True,
@@ -545,6 +618,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 "reference": record["reference"],
                 "spec": record.get("spec") or {},
                 "mask": record.get("mask") or {},
+                "route": record.get("route") or {},
                 "hint": (
                     f"Call model_build with asset_id {manifest['asset_id']!r} and "
                     f"confirm 'BUILD {manifest['asset_id']}'."
@@ -734,6 +808,12 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                     "build alone as accepted."
                 )
             stored_input = assets.stored_input(asset_id, target)
+            routing = route_check(assets.revision_record(assets.load(asset_id), target))
+            if result.ok and routing and routing["status"] == "warn":
+                hint += (
+                    " Route check: the geometry does not match the recorded decision; "
+                    "read route_check."
+                )
             return {
                 "ok": result.ok,
                 "writes_performed": True,
@@ -748,6 +828,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 "status": "built" if result.ok else "failed",
                 "artifacts": sorted(stored),
                 **({"input": stored_input} if stored_input else {}),
+                **({"route_check": routing} if routing else {}),
                 "error": result.error,
                 "error_code": result.code,
                 "stdout_tail": result.stdout[-2000:],

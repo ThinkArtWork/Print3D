@@ -233,7 +233,7 @@ system_status()     # 版本、工作区、任务计数；writes_performed: fals
 `capabilities` 里重点看：
 
 - `cad.available: true`：build123d 可用；
-- `providers.cloud[].ready`：云端生成是否配置了 key；
+- `providers.cloud[].ready`：云端生成是否配置了 key；`views` 是该 provider 支持的多视图视角（空表示不支持多视图）；
 - `targets`：切片目标是否解析到预设；
 - `printers`：打印机是否配置。
 
@@ -363,6 +363,7 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 
 | 你的输入 | 推荐路径 | 入口 | 产物 |
 | --- | --- | --- | --- |
+| 图片 / 提示词，还不知道该走哪条 | 先判断路线 | `route` | 推荐路径 + 理由 + 可回传的 `record` |
 | 文字描述 + 明确尺寸 | build123d 参数化脚本 | `model_write` → `model_build` | STL + STEP + viewer |
 | 文字描述，先要概念图 | 概念图 + build123d | `image(action="generate")` → `model_write(reference=…)` | 同上，带概念图 reference |
 | 草图 / 照片 / 已有概念图 | 参考图 + build123d | `image(action="import")` → `model_write(reference=…)` | 同上，带 reference |
@@ -372,9 +373,13 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 | 本机已有生成模型 | 本地命令适配器 | `generate(action="local")` | STL 资产 |
 | 愿意调用云端 API | Tripo AI / 腾讯混元 3D | `generate(action="cloud")` | STL 资产（可自动定尺寸） |
 
-**文字需求有两条完整路径：默认直接进入 build123d，不必先生成图片；也可以先 `image(action="generate")` 出概念图，再把图片作为 `reference` 建模。** 前者适合尺寸、结构明确的零件；后者适合先定造型方向。手头已有草图/照片时用 `image(action="import")`。图片不是前置条件，但确实是可选的一类输入。
+`route` 是这一节的入口：写任何几何之前先调用它，它返回推荐路径、理由、本机不可用的备选与缺口、是否该先问用户，以及下一步调哪个工具。判据不是“复杂程度”，而是两条：**形状能否拆成“基体 + 命名特征”**，以及**验收是量尺寸还是看像不像**。把返回的 `record` 作为 `route=` 传给 `model_write` / `blender_scene`，revision 就带上这个决定；之后 `model_build` 会给出 `route_check`——几何与决定不一致时提醒（只提醒，不拦截）。如果请求要的是“像”，而本机没有任何可跑的有机路线，`route` 会返回 `fallback: true`：它列出 `unblock` 里缺的东西（装 Blender、配 Tripo/混元 key、放宽 tier），只在用户接受近似时才走参数化。这类 revision 每次构建都会报 `fallback_taken`，不会把近似当成已满足的决定。
 
-选择原则：**尺寸优先用 build123d，形状优先用 Blender/生成模型，生成模型必须 `mesh_fit` 或 `size_mm` 落到毫米。**
+**文字加图片时，图片只承担“像不像”，文字承担验收条件。** 同一请求里既有描述又有参考图时，`route(acceptance=..., reference="image")` 会把两者分开：文字说清装什么、多大、受什么力，图片说明外观；`acceptance="both"` 时推荐 hybrid——功能体用参数化保证尺寸，有机外形用 Blender/生成模型，接缝用 `model_assembly` 检查。只给图片、没有说验收时，`route` 会先问“要外形像，还是要能装/能配”：前者走 mesh/Blender，后者必须量出关键尺寸再走参数化。照片默认就是 likeness 证据，不能拿它当尺寸来源；要尺寸就补测量或在 `route` 里明确说。
+
+**文字需求有两条完整路径，走哪条由 `route` 判断，而不是默认进入 build123d**：一条是尺寸、结构明确时直接 `model_write` 参数化；另一条是先 `image(action="generate")` 出概念图，再把图片作为 `reference` 建模，适合先定造型方向。手头已有草图/照片时用 `image(action="import")`。图片不是前置条件，但确实是可选的一类输入。
+
+经验原则：**尺寸优先用 build123d，形状优先用 Blender/生成模型，生成模型必须 `mesh_fit` 或 `size_mm` 落到毫米。** 拿不准就先 `route`，不要靠“看起来复杂”猜。同一条路线连续两个 revision 卡在同一个检查上，或 spec 里根本没有可验的尺寸时，应该重新 `route` 换路线，而不是继续改脚本。
 
 ### 5.1 build123d：文字 → 参数化模型
 
@@ -558,11 +563,22 @@ mesh_fit(source="/path/model.stl", max_dimension_mm=120, name="display-piece",
 - `size_mm` 和 `max_dimension_mm` 二选一，都不给会报参数错误；
 - 内部会合并重复点、补边界洞、重算法线，缩放后 XY 居中、底面落到 `z=0`，再减面；
 - `max_triangles` 默认 145,000，是为了让四视图预览完整渲染；超过 150,000 的预览会抽样成线框，不是几何上限；
-- 尺寸来自厂商规格或你的测量，不要拿生成网格的 bbox 当设计尺寸。
+- 尺寸来自厂商规格或你的测量，不要拿生成网格的 bbox 当设计尺寸；
+- 同时传 `image=` 时，`mesh_fit` 会做**比例校准**：从参考图推导剪影，比较它的宽高比与模型最大两个包围盒尺寸之比，偏差超过 10% 写入 `aspect`（`verdict: "warn"`，附 `reference_ratio` / `model_ratio`）。这只是正交前视的比例检查，不是形状检查；偏差大时用 `size_mm=[x,y,z]` 重新校准，或只把它当剪影证据。
+
+#### 图生模的检查循环
+
+生成/Blender 出图后，不要直接切片：先 `model_preview(quality="render")` 拿到四视图，用宿主的多模态能力（`read_image` 打开渲染图与参考图并排）对照，**列出至少 3 条具体差异**（比例、特征位置、对称性、朝向、局部缺失），再决定改 `ops`/脚本还是改尺寸。最多迭代 3 轮：同一差异两轮都改不掉，就换路线（`route` 重判）或请用户确认取舍。相似度用 `model_likeness` 量化；只有渲染和图都看过、IoU 也报过，才算看过“像不像”。
 
 ### 5.5 云端生成：Tripo AI / 腾讯混元 3D
 
 云端 provider 是异步任务：提交 → 轮询 → 下载 → 转 STL → 建资产 → 预览。不需要本机能跑模型。
+
+多视图：`generate` 的 `images=[...]` 一次接收 2–4 个视角，顺序为 `front`（必填）、`left`、`back`、`right`；也可以写成 `[{"view": "front", "path": "..."}, {"view": "left", "path": "..."}]`。Tripo 与混元（`hunyuan` / `hunyuan_openai`）都支持；`capabilities` 里每个 provider 的 `views` 字段给出可用视角。`images` 与 `prompt`/`image` 互斥。
+
+提交前会先做**同物判定**：`check_views` 对每个非正面视角与正面比较轮廓 IoU 和颜色直方图相关度，明显不是同一物体的组合会被直接拒绝（`[invalid_argument] The images do not look like the same object...`），并报出每个 pair 的 `iou`/`colour`/`score`。低置信度会放行但返回 `views_check.status="uncertain"` 提示核对。图片本来就不相关时，如实告知用户图片不符合多视图要求（同一物体、同一光照、纯色背景、正面视角），不要绕过检查硬提交。确实要跳过可传 `options={"verify_views": false}`，但 provider 仍会计费。
+
+本地路线（参数化 / Blender）也接受多张参考图，但语义不同：`model_write(images=[...])` 和 `blender_scene(action="build", images=[...])` 使用同一套视角名（`front` 必填，2–4 张），每个视角图存进 revision（`reference-<view>.<ext>`）并记录在 `reference_meta.views`。**图片不参与几何生成**：参数化仍只按脚本建模，多图的价值是验收与追溯——`model_likeness(asset_id=...)` 不传 `masks` 时会自动对每个已存视角推导 mask 并逐个比对，Blender 构建还会把这些图作为视图参考空物体放进场景（不参与布尔与导出）。单张图片继续用 `reference=` / `image=`。
 
 ```text
 generate(action="cloud", provider="tripo", prompt="…", name="lamp-shade",
@@ -636,6 +652,7 @@ model_measure(asset_id)                           # 壁厚、孔（STEP/STL 回�
 model_diff(asset_id, from_revision, to_revision)  # 版本间几何差异
 model_fit(asset_a, asset_b, checks=[...])        # 间隙/干涉/孔轴配合
 model_assembly(parts=[...], gap_mm=0.2)          # 多件接触图
+model_split(asset_id, cuts=[...], connector={...})  # 平面切件 + 销孔 + 装配图
 model_likeness(asset_id)                          # 单视图 IoU + overlay
 ```
 
@@ -707,8 +724,10 @@ model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
 - `iou` 是声明视图的原始值；`shape_iou` 只做诊断；`better_pose` 只是旋转/镜像提示，不会替换 IoU；
 - `severity` 是启发式分级，`advisory=true`、`blocking=false`，不会自动阻断切片；
 - 返回参考图与 overlay PNG。overlay 只写 `cache/likeness/`，不改资产；
-- 多视图用 `masks={"front": "front.png", "top": "top.png"}` 一次传每个视图各自的 mask：返回 `views[]`、`mean_iou` 与最差视图 `worst_view`；每个视图独立 overlay；
-- Print3D **不自动分割照片**。mask 必须由你或宿主提供；没有比例尺/已知尺寸平面时，不要给绝对 `mm_per_px`。
+- 多视图用 `masks={"front": "front.png", "top": "top.png"}` 一次传每个视图各自的 mask：返回 `views[]`、`mean_iou` 与最差视图 `worst_view`；每个视图独立 overlay；revision 里已存多视角参考（`model_write(images=...)` / `blender_scene(images=...)`）时，不传 `masks` 也会按视角自动推导并逐个比对；
+- 没有显式 mask、但 revision 带参考图、或调用时传了 `image=` 时，`model_likeness` 会**自动从参考图推导 mask**（alpha 优先；否则用边框估计背景 + Otsu + 最大连通域），返回 `mask_source: "derived:<method>"` 与 `mask_derived`。推导失败（背景与物体颜色太近、物体几乎占满画面）会报 `not_found` 并提示改用 `mask=`；自动掩膜只适合背景干净的产品图/渲染图；
+- 走有机路线（`concept` / `organic_reference` / `photo_replica_planar`）且 `route_check` 为 `ok` 时，**切片前必须报出 `mean_iou`（或声明视图的 `iou`）**；`model_report` 会把这个数字写进报告。IoU 低时先改几何或重跑生成，不要直接切片；
+- 没有比例尺/已知尺寸平面时，不要给绝对 `mm_per_px`。
 
 #### 特征测量与版本对比
 
@@ -725,6 +744,12 @@ model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 - `model_fit` 比较两个 revision（`asset_a` / `asset_b`）在同一 STEP 坐标架下的最小距离、干涉体积与平行孔/轴配对。`checks` 支持 `clearance`（最近距离）、`interference`（公共体积）和 `hole_shaft`（孔径−轴径的间隙、轴偏移）；没有 STEP、没有配对或未声明检查时为 `needs_evidence`，不会把未知当通过。
 - `model_report` 把 spec 判定、实测尺寸/特征、壁厚置信度、可打印性和最新切片记录写成一个自包含 `report.html`，浏览器打开后可打印成 PDF；它整理证据，不是合规证书。
 - `model_validate` 在 spec 含 `features` 时会自动调用同一套 STEP/STL 测量；STEP 和 STL 都无法给出孔证据时才是 `needs_evidence`，不会误判失败。
+
+### 6.2.1 分件装配（model_split）
+
+`model_split(asset_id, cuts=[{point, normal}], gap_mm=0.2, connector={type:"dowel", diameter, depth, clearance})` 把已建的参数化 revision 按 1–3 个平面切成装配件。每件成为**独立资产**（各自 `model.stl` / `model.step` / viewer），切面按 `gap_mm/2` 各让一半，所以装回去正好留出间隙；给了 `connector` 时在每个配合面上钻**共轴**的销孔（孔径 = 销径 + clearance，两侧钻在同一个基准点，不会因为间隙错位）。
+
+语义是物理切分：两个平行平面切出 3 件；某个平面没切到某件时该件保持完整，工具会报告实际件数与预期件数。返回 `parts[]`（每件的资产、孔数、体积、viewer）与 `assembly`（自动复用 `model_assembly` 的接触图）。**只支持 build123d 件**：网格件没有可复现的切割历史，`model_split` 会拒绝并提示改走 Blender 脚本；接缝位置、销径、公差由调用方决定，工具不替你判断“该在哪切”。
 
 `model_assembly` 对 2–6 个已建 part 做两两 STEP 距离：`min_distance_mm <= gap_mm` 记为 `contact`，公共体积 > 0 记为 `interference`，否则 `clear`；缺 STEP 时返回 `needs_evidence`。它复用 `model_fit` 的 B-rep 距离，不做运动学或公差分析。
 
@@ -1066,7 +1091,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 
 ## 11. 安全边界
 
-1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset(action="list")`、`model_show`、`printability_check`、`design_rules`、`orientation_plan` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
+1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset(action="list")`、`model_show`、`printability_check`、`design_rules`、`orientation_plan`、`route` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
 2. **写操作要精确确认**：确认串逐字符比较，错了返回 `confirmation_mismatch`，不写任何文件。不要凭印象拼 `confirm`，从 `slice(action="plan")` / 工具返回里复制。
 3. **路径沙箱**：除 `image(action="import")` 读取你指定的图片外，用户给的路径都会解析符号链接后校验；逃出工作区返回 `path_outside_workspace`。`asset(action="export")` 的 `out_path` 也不能写到工作区外。
 4. **脚本策略 + 子进程隔离**：build123d 脚本先过 AST 白名单，再在独立进程组里执行，带 CPU/文件/句柄限额、超时 SIGKILL 和干净环境变量。bpy 脚本同样先审后跑。静态审查是纵深防御，不是多租户沙箱。Windows 上子进程进 Job Object、超时整棵树终止，但没有 CPU/文件大小/句柄限额——能力以 `capabilities.sandbox` 为准。
@@ -1336,8 +1361,8 @@ print3d serve --stdio --tier core
 ```
 
 - `core`（12 个）：建模、测量、可打印性、切片 dry-run/run、打印机状态与 `send`，适合“只做零件”的宿主。
-- `standard`（26 个）：在 core 上加资产、预览、工程图、diff、likeness、配方、切片检查、打印机配置、`blender_scene`、`model_assembly`。
-- `all`（28 个）：完整工具面（默认），额外包含 `generate` 与 `mesh_fit`。
+- `standard`（28 个）：在 core 上加资产、预览、工程图、diff、likeness、配方、路线判断（`route`）、切片检查、打印机配置、`blender_scene`、`model_assembly`、`model_split`。
+- `all`（30 个）：完整工具面（默认），额外包含 `generate` 与 `mesh_fit`。
 
 工具面按动词分组：`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 用 `action=` 分派，参数 schema 更小。旧名（如 `printer_save`、`slice_run`、`blender_run`）在 0.5.0 已移除：不注册、不列出、调用即 unknown tool；请使用分组工具。
 

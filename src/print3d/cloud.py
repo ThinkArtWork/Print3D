@@ -39,6 +39,22 @@ FAILED = "failed"
 CANCELLED = "cancelled"
 TERMINAL = {SUCCESS, FAILED, CANCELLED}
 
+#: Views a provider can take in one submission, in the order the user should
+#: supply them.  ``front`` is mandatory on every adapter that supports it.
+MULTIVIEW_SLOTS = ("front", "left", "back", "right")
+ADAPTER_MULTIVIEW: dict[str, tuple[str, ...]] = {
+    "tripo": MULTIVIEW_SLOTS,
+    "hunyuan": MULTIVIEW_SLOTS,
+    "hunyuan_openai": MULTIVIEW_SLOTS,
+}
+
+
+def multiview_slots(adapter: str) -> tuple[str, ...]:
+    """Views the given adapter accepts; empty when it has no multi-view API."""
+
+    return ADAPTER_MULTIVIEW.get(adapter.strip().lower().replace("-", "_"), ())
+
+
 
 @dataclass(slots=True)
 class CloudTask:
@@ -160,6 +176,29 @@ class TripoCloud:
         else:
             raise InvalidArgument("Tripo needs a prompt or an image")
         data = self._post(path, json=payload)
+        task_id = data.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise AdapterUnavailable("Tripo did not return a task_id")
+        return task_id
+
+    def submit_multiview(self, *, views: list[tuple[str, bytes, str]]) -> str:
+        """Tripo multi-view: upload every view, then one ``inputs`` object per view.
+
+        ``views`` is ``[(view, bytes, mime)]``; the front view is mandatory and
+        at least two views are required.  Only ``front/left/back/right`` are
+        accepted by the provider, matching :data:`MULTIVIEW_SLOTS`.
+        """
+
+        inputs: list[dict[str, str]] = []
+        for view, data, mime in views:
+            if view not in MULTIVIEW_SLOTS:
+                raise InvalidArgument(
+                    f"Tripo has no {view!r} view",
+                    details={"views": list(MULTIVIEW_SLOTS)},
+                )
+            inputs.append({view: self.upload(data, mime)})
+        payload: dict[str, Any] = {"model": self.model, "inputs": inputs}
+        data = self._post("/generation/multiview-to-model", json=payload)
         task_id = data.get("task_id")
         if not isinstance(task_id, str) or not task_id:
             raise AdapterUnavailable("Tripo did not return a task_id")
@@ -321,6 +360,35 @@ class HunyuanCloud:
             raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
         return job_id
 
+    def submit_multiview(self, *, views: list[tuple[str, bytes, str]]) -> str:
+        """Hunyuan 3D Pro: ``MultiViewImages`` with one ``ViewImage`` per view.
+
+        The provider requires the front view plus at least one other view, and
+        rejects a request that also carries ``Prompt``/``ImageBase64``.
+        """
+
+        images = []
+        for view, data, _mime in views:
+            if view not in MULTIVIEW_SLOTS:
+                raise InvalidArgument(
+                    f"Hunyuan 3D has no {view!r} view",
+                    details={"views": list(MULTIVIEW_SLOTS)},
+                )
+            images.append(
+                {"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")}
+            )
+        payload: dict[str, Any] = {
+            "Model": self.model,
+            "ResultFormat": "STL",
+            "GenerateType": "Normal",
+            "MultiViewImages": images,
+        }
+        data = self._call("SubmitHunyuanTo3DProJob", payload)
+        job_id = data.get("JobId")
+        if not isinstance(job_id, str) or not job_id:
+            raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
+        return job_id
+
     def poll(self, task_id: str) -> CloudTask:
         data = self._call("QueryHunyuanTo3DProJob", {"JobId": task_id})
         status_raw = str(data.get("Status") or "WAIT").upper()
@@ -441,6 +509,33 @@ class HunyuanOpenAICloud:
             payload["Prompt"] = prompt
         else:
             raise InvalidArgument("Hunyuan 3D needs a prompt or an image")
+        if self.face_count is not None:
+            payload["FaceCount"] = self.face_count
+        data = self._post("/v1/ai3d/submit", payload)
+        job_id = data.get("JobId") or data.get("job_id")
+        if not isinstance(job_id, str) or not job_id:
+            raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
+        return job_id
+
+    def submit_multiview(self, *, views: list[tuple[str, bytes, str]]) -> str:
+        """Hunyuan: the TC3 ``MultiViewImages`` schema on the compatible endpoint."""
+
+        images = []
+        for view, data, _mime in views:
+            if view not in MULTIVIEW_SLOTS:
+                raise InvalidArgument(
+                    f"Hunyuan 3D has no {view!r} view",
+                    details={"views": list(MULTIVIEW_SLOTS)},
+                )
+            images.append(
+                {"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")}
+            )
+        payload: dict[str, Any] = {
+            "Model": self.model,
+            "ResultFormat": "STL",
+            "GenerateType": "Normal",
+            "MultiViewImages": images,
+        }
         if self.face_count is not None:
             payload["FaceCount"] = self.face_count
         data = self._post("/v1/ai3d/submit", payload)

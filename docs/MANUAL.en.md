@@ -233,7 +233,7 @@ system_status()     # version, workspace, job counts; writes_performed: false
 In `capabilities`, look mainly at:
 
 - `cad.available: true`: build123d is available;
-- `providers.cloud[].ready`: whether cloud generation has a key configured;
+- `providers.cloud[].ready`: whether cloud generation has a key configured; `views` lists the multi-view angles that provider accepts (empty means no multi-view);
 - `targets`: whether slicing targets resolve to presets;
 - `printers`: whether printers are configured.
 
@@ -363,6 +363,7 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 
 | Your input | Recommended path | Entry point | Output |
 | --- | --- | --- | --- |
+| An image or prompt and no decision yet | Decide the route first | `route` | Recommended path + reasons + a `record` to pass on |
 | Text description with explicit dimensions | build123d parametric script | `model_write` → `model_build` | STL + STEP + viewer |
 | Text description, concept image first | Concept image + build123d | `image(action="generate")` → `model_write(reference=…)` | Same, with the concept image as reference |
 | Sketch / photo / existing concept image | Reference image + build123d | `image(action="import")` → `model_write(reference=…)` | Same, with a reference |
@@ -372,9 +373,13 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 | A generation model already on this machine | Local command adapter | `generate(action="local")` | STL asset |
 | Willing to call a cloud API | Tripo AI / Tencent Hunyuan 3D | `generate(action="cloud")` | STL asset (can be sized automatically) |
 
-**A text request has two complete paths: by default it goes straight into build123d, with no image generated first; alternatively you can run `image(action="generate")` for a concept image and then model from that image as the `reference`.** The first suits parts whose dimensions and structure are clear; the second suits settling the shape direction first. When you already have a sketch or a photo, use `image(action="import")`. An image is not a prerequisite, but it is a legitimate optional input.
+`route` is the entry point for this chapter: call it before writing any geometry. It returns the recommended path, the reasons, the alternatives this machine cannot run and what they are missing, whether to ask the user first, and which tool to call next. The test is not "how complex is this"; it is two questions — **can the shape be stated as a base solid plus named features**, and **is the acceptance a measurement or a resemblance**. Pass its `record` as `route=` to `model_write` / `blender_scene` so the revision carries the decision; `model_build` then reports a `route_check` when the geometry stops matching it (advisory, never blocking). If the request asks for a resemblance and no organic route is runnable, `route` returns `fallback: true`: it lists what `unblock` needs (a Blender install, a Tripo/Hunyuan key, a wider tier) and only builds the parametric approximation when the user accepts one. Such a revision keeps reporting `fallback_taken` on every build instead of passing the approximation off as a satisfied decision.
 
-How to choose: **dimensions first → build123d; shape first → Blender or a generation model; a generated model must land in millimetres via `mesh_fit` or `size_mm`.**
+**Text plus a picture is still one request, but the text carries the acceptance and the picture carries the look.** With both, `route(acceptance=..., reference="image")` keeps them apart: the text says what it mounts on, how big it is and what load it takes; the picture says what it should look like. `acceptance="both"` recommends a hybrid — a parametric body for the dimensions, Blender or a generated mesh for the organic shape, and `model_assembly` across the seam. A picture with no stated acceptance makes `route` ask first: "should it look like it, or fit and work like it?" — the first goes to mesh/Blender, the second must measure the key features and stay parametric. A photo is likeness evidence by default, never a dimension source.
+
+**A text request has two complete paths, and `route` decides which one — it does not default to build123d**: one is straight parametric modelling with `model_write` when the dimensions and structure are clear; the other is `image(action="generate")` for a concept image and then modelling from that image as the `reference`, which suits settling the shape direction first. When you already have a sketch or a photo, use `image(action="import")`. An image is not a prerequisite, but it is a legitimate optional input.
+
+Rule of thumb: **dimensions first → build123d; shape first → Blender or a generation model; a generated model must land in millimetres via `mesh_fit` or `size_mm`.** If you are unsure, call `route` instead of guessing from "this looks complex". If two consecutive revisions of one asset fail the same check, or the spec has no dimension that can be validated, re-run `route` and change the route instead of patching the script again.
 
 ### 5.1 build123d: text → parametric model
 
@@ -558,11 +563,22 @@ Details:
 - `size_mm` and `max_dimension_mm` are mutually exclusive; passing neither raises an argument error;
 - Internally it merges duplicate vertices, fills boundary holes and recomputes normals; after scaling it centres in XY, drops the bottom face to `z=0`, then decimates;
 - `max_triangles` defaults to 145,000 so that the four-view preview renders in full; previews above 150,000 are sampled down to a wireframe — that is not a geometry limit;
+- pass `image=` as well and `mesh_fit` also runs a **proportion check**: it derives the silhouette of the reference and compares its aspect with the model's two largest bounding-box dimensions; a deviation above 10% is recorded as `aspect` (`verdict: "warn"`, with `reference_ratio` / `model_ratio`). It is an orthographic front-view proportion check, not a shape check; refit with `size_mm=[x,y,z]` when it drifts.
 - Dimensions come from vendor specs or your own measurement; never use the bbox of a generated mesh as the design dimension.
+
+#### The look-and-fix loop after generation
+
+After a generation or Blender build, do not slice straight away: run `model_preview(quality="render")`, open the four views and the reference with the host's vision (`read_image`), and **list at least three concrete differences** (proportions, feature placement, symmetry, orientation, missing parts) before deciding whether to edit `ops`/the script or the dimensions. At most three rounds: a difference that survives two rounds means re-run `route` or ask the user. Quantify with `model_likeness`; "it looks like it" only counts once the render and the IoU have both been looked at.
 
 ### 5.5 Cloud generation: Tripo AI / Tencent Hunyuan 3D
 
 A cloud provider is an async job: submit → poll → download → convert to STL → create asset → preview. Nothing has to run on your machine.
+
+Multi-view: `images=[...]` takes 2–4 views in `front` (required), `left`, `back`, `right` order, or as `[{"view": "front", "path": "..."}, ...]`. Tripo and Hunyuan (`hunyuan` / `hunyuan_openai`) support it; `capabilities` lists each provider's `views`. `images` cannot be combined with `prompt`/`image`.
+
+The local routes (parametric / Blender) take several reference pictures too, with a different meaning: `model_write(images=[...])` and `blender_scene(action="build", images=[...])` use the same view names (`front` required, 2–4 pictures) and store each one on the revision (`reference-<view>.<ext>`, recorded in `reference_meta.views`). **Pictures never drive the geometry**: parametric modelling still builds only from the script, and the value of several views is evidence — `model_likeness(asset_id=...)` derives a mask per stored view and compares each one when no `masks=` is passed, and a Blender build also adds the pictures to the scene as viewport-only image empties (never boolean operands or exports). Use `reference=` / `image=` for a single picture.
+
+Before submission a same-object check compares every other view with the front one (silhouette IoU plus colour-histogram correlation). Clearly unrelated pictures are refused with `[invalid_argument] The images do not look like the same object...` and per-pair `iou`/`colour`/`score`; a weak but plausible set is accepted with `views_check.status="uncertain"` so the agent can double-check. When the pictures are unrelated, tell the user they do not meet the multi-view requirements (one object, same lighting, plain background, front view) instead of forcing the submission. `options={"verify_views": false}` skips the check, but the provider still charges credits.
 
 ```text
 generate(action="cloud", provider="tripo", prompt="…", name="lamp-shade",
@@ -708,7 +724,10 @@ model_likeness(asset_id="a_…", view="front", mm_per_px=0.25)
 - `severity` is heuristic; `advisory=true`, `blocking=false`, so it never blocks slicing automatically;
 - the result includes the reference and an overlay PNG. The overlay is cached under `cache/likeness/`; the asset is not changed;
 - multi-view: pass one mask per view with `masks={"front": "front.png", "top": "top.png"}`. The result has `views[]`, `mean_iou` and the weakest `worst_view`, with one overlay per view;
-- Print3D **does not segment photos**. You or the host must provide the mask; without a scale or a known-size plane, do not supply an absolute `mm_per_px`.
+- when a revision carries several reference views (`model_write(images=...)` / `blender_scene(images=...)`), `model_likeness` derives one mask per view and compares all of them without `masks=`;
+- when no mask is given but the revision carries a reference image (or `image=` is passed), `model_likeness` **derives a mask from the picture** (alpha first; otherwise border-estimated background + Otsu + largest component) and reports `mask_source: "derived:<method>"` plus `mask_derived`. If the silhouette cannot be separated it fails with `not_found` and tells you to pass `mask=`; auto-masking suits clean product shots and renders;
+- on an organic route (`concept` / `organic_reference` / `photo_replica_planar`) whose `route_check` is `ok`, **report `mean_iou` (or the declared view's `iou`) before slicing**; `model_report` records it. Fix the geometry or regenerate before slicing a low IoU;
+- without a scale or a known-size plane, do not supply an absolute `mm_per_px`.
 
 #### Feature measurement and revision diff
 
@@ -725,6 +744,12 @@ model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 - `model_fit` compares two revisions (`asset_a` / `asset_b`) in one STEP coordinate frame: minimum distance, interference volume, and parallel hole/shaft pairing. `checks` accepts `clearance` (closest approach), `interference` (common volume) and `hole_shaft` (hole minus shaft diameter, plus axis offset). Missing STEP, no pair, or no declared check yields `needs_evidence`; unknown is never treated as a pass.
 - `model_report` writes a self-contained `report.html` with the spec verdict, measured dimensions/features, wall confidence, printability and latest slice; open it in a browser and print to PDF. It organizes evidence, not a compliance certificate.
 - When a spec has `features`, `model_validate` runs the same STEP/STL measurement; the feature status is `needs_evidence` only when neither STEP nor STL can supply hole evidence, never a false failure.
+
+### 6.2.1 Splitting for assembly (`model_split`)
+
+`model_split(asset_id, cuts=[{point, normal}], gap_mm=0.2, connector={type:"dowel", diameter, depth, clearance})` cuts a built parametric revision along 1–3 planes. Every piece becomes **its own asset** (own `model.stl` / `model.step` / viewer), each cut face is pulled back by `gap_mm/2` per side so the pieces assemble with clearance, and with `connector` one **coaxial** dowel hole is drilled per mating face (hole = pin + clearance on both sides, drilled from the same base point so the gap cannot misalign them).
+
+The semantics are physical: two parallel planes make three pieces; a plane that misses a piece leaves it whole and the tool reports actual vs expected piece counts. The result carries `parts[]` (asset, hole count, volume, viewer per piece) and `assembly` (the contact graph, reusing `model_assembly`). **Only build123d revisions can be split**: a mesh has no reproducible cut history and is refused with a hint to use a Blender script. Seam position, pin diameter and tolerance remain the caller's decision; the tool never guesses where to cut.
 
 `model_assembly` measures every pair of 2–6 built parts with the same STEP distance: `min_distance_mm <= gap_mm` is `contact`, shared volume is `interference`, otherwise `clear`; a missing STEP yields `needs_evidence`. It does not do kinematics or tolerance analysis.
 
@@ -1347,7 +1372,7 @@ print3d serve --stdio --tier core
 ```
 
 - `core`: model, measure, printability, slice dry-run/run, printer status and `send` — the short "make one part" loop.
-- `standard`: core plus assets, previews, drawings, assembly, diff, likeness, recipes, slice inspection and printer setup.
+- `standard`: core plus assets, previews, drawings, assembly, splitting, diff, likeness, recipes, route decisions (`route`), slice inspection and printer setup.
 - `all`: the full surface (default), including `generate` and `mesh_fit`.
 
 Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools. Pre-0.4.0 names are not registered at all since 0.5.0.

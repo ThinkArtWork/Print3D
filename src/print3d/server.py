@@ -41,6 +41,9 @@ def build_server(
     host = rt.loaded.config.server.host
     port = rt.loaded.config.server.port
     resolved_tier = normalise_tier(tier or rt.loaded.config.server.tool_tier)
+    # ``route`` reports an alternative as runnable only if its registrar actually
+    # ran at this tier, so the runtime has to know which tier is live.
+    rt.tier = resolved_tier
 
     server = FastMCP(
         name=name,

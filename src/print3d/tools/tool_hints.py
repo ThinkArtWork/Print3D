@@ -40,6 +40,7 @@ READ_ONLY = frozenset(
         "orientation_plan",
         "printability_check",
         "recipe",
+        "route",
         "system_status",
     }
 )
@@ -83,6 +84,7 @@ _WRITE_TOOLS = frozenset(
         "model_build",
         "model_drawing",
         "model_report",
+        "model_split",
         "model_view",
         "model_write",
         "slice",

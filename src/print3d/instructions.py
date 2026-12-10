@@ -24,12 +24,18 @@ slicers and printers actually available on this host. Read-only resources
 `serve --tier core|standard|all` to narrow the surface (core = review the
 model, slice, print).
 
-Modelling, all stored as versioned assets:
+Modelling, all stored as versioned assets. Before writing geometry call `route`:
+it chooses between a parametric script, a Blender scene, a generative mesh and a
+hybrid from two signals — can the shape be stated as a base solid plus named
+features, and is the acceptance a measurement or a resemblance — plus what this
+host can run. A shape that cannot be decomposed, or whose acceptance is "looks
+like this photo", is not a build123d job.
 
-1. build123d: `model_write` stores a script (confirm "WRITE <name>");
+1. Parametric: `model_write` stores a build123d script (confirm "WRITE <name>");
    `model_build` executes it in a sandbox (confirm "BUILD <asset_id>") and
-   returns geometry checks, a `print_gate` and, when a spec exists, a
-   `validation` report. Read the checks, fix the script, write a new revision.
+   returns geometry checks, a `print_gate`, and, when a spec exists, a
+   `validation` report plus a `route_check` when the recorded route disagrees
+   with the geometry. Read the checks, fix the script, write a new revision.
 2. Blender: `blender_scene(action="build", script=..., confirm="BLENDER <name>")`
    runs bpy in a background process, exports STL/GLB, repairs open geometry,
    renders four Cycles views and records scene facts. Instead of `script=` you
@@ -41,8 +47,12 @@ Modelling, all stored as versioned assets:
    Bridge addon) reuse the same asset.
 3. Image/generated meshes: `image(action="generate"|"import")` stores a concept
    image; `generate(action="cloud"|"local")` runs Tripo/Hunyuan or a local
-   generator as a job, then poll `job_status`. `mesh_fit` repairs, scales and
-   seats an STL/GLB/OBJ to an exact size and returns an `accuracy` block.
+   generator as a job, then poll `job_status`. Multi-view: `images=[front,
+   left, back, right]` (front first, 2-4 views) for Tripo/Hunyuan; a pre-flight
+   check refuses pictures that are not the same object, so tell the user the
+   images do not meet the requirement instead of forcing `verify_views=false`.
+   `mesh_fit` repairs, scales and seats an STL/GLB/OBJ to an exact size and
+   returns an `accuracy` block.
 4. `recipe` returns reviewed starting scripts (bracket, spacer, enclosure,
    adapter bushing, calibration block — build123d; knob, cable clip, rounded
    tray — Blender); the result names its `engine`, which decides whether the
@@ -53,10 +63,17 @@ Modelling, all stored as versioned assets:
 Before claiming a part is correct:
 - `model_write(spec=...)` records named dimensions and features; `model_validate`
   re-measures the STL and reports pass/fail/needs_evidence per dimension.
+- For an image-to-model request, look before you change: open the render and
+  the reference, name three concrete differences, then edit. At most three
+  rounds, then re-run `route` or ask. A low IoU is a geometry problem, not a
+  slicing problem.
 - `model_likeness` compares a declared view with a reference mask (IoU +
-  overlay). Pass one mask per view with `masks={"front": ..., "top": ...}` to
-  get `views[]`, `mean_iou` and `worst_view`. It is advisory and never blocks
-  slicing.
+  overlay). Without a mask it derives one from the revision's reference image;
+  a revision that carries several views (model_write/blender_scene images=) is
+  compared view by view automatically.
+  Pass one mask per view with `masks={"front": ..., "top": ...}` to get
+  `views[]`, `mean_iou` and `worst_view`. On an organic route, report
+  `mean_iou` before slicing; it is advisory and never blocks by itself.
 - `printability_check` reports watertightness, thin walls, overhangs and a
   score; `orientation_plan` ranks build orientations.
 - `model_measure` reports wall thickness (with confidence) and STEP hole
@@ -65,6 +82,8 @@ Before claiming a part is correct:
   and use a coupon or a physical check.
 - `model_fit` compares two revisions (clearance/interference/hole-shaft);
   `model_assembly` checks 2-6 parts pairwise (contact/interference/clear);
+  `model_split` cuts a parametric revision into assembly pieces (own asset
+  each, matched dowel holes, assembly graph) — meshes cannot be split;
   `model_report` writes a self-contained HTML record.
 
 Every successful build also writes `viewer.html` next to `model.stl` and

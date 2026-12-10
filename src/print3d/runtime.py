@@ -33,6 +33,9 @@ class Runtime:
     registry: Registry
     runner: JobRunner | None = None
     startup_recovery: dict[str, Any] | None = None
+    #: Resolved by ``build_server``; ``route`` reports a tool as runnable only if
+    #: its registrar was actually installed at this tier.
+    tier: str = "all"
 
     @classmethod
     def create(

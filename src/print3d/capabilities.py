@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, processes
+from .cloud import multiview_slots
 from .config import LoadedConfig, Secrets
 from .jobs import JobStore
 from .registry import Registry
@@ -64,6 +65,7 @@ def probe_providers(cfg: LoadedConfig, secrets: Secrets) -> dict[str, Any]:
                 "has_key": has_key,
                 "key_source": key_source,
                 "ready": bool(enabled and has_key),
+                "views": list(multiview_slots(adapter)),
                 "configured": True,
             }
         )
