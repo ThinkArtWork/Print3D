@@ -59,6 +59,7 @@ class DrawingResult:
             "hint": self.hint,
         }
 
+
 def parse_views(views: str | None) -> list[str]:
     """Normalise a comma-separated view list, keeping the sheet order."""
 
@@ -135,15 +136,12 @@ def run_drawing(
     if not labels:
         command.append("--no-labels")
 
-    bounded = processes.run_bounded(
-        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
-    )
+    bounded = processes.run_bounded(command, cwd=str(outdir), env=clean_env(), timeout=timeout_s)
     if bounded.start_error is not None:
         return DrawingResult(
             ok=False,
             error=(
-                f"could not start the drawing interpreter {interpreter!r}: "
-                f"{bounded.start_error}"
+                f"could not start the drawing interpreter {interpreter!r}: {bounded.start_error}"
             ),
             hint="Set config.cad.python to a Python with build123d installed.",
             duration_s=bounded.duration_s,

@@ -6,7 +6,10 @@ the parser can be tested without a slicer install.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -26,13 +29,12 @@ _TOOL_MACRO_RE = re.compile(
 )
 _TOTAL_TIME_RE = re.compile(r"total estimated time:\s*([^;\n]+)", re.IGNORECASE)
 #: OrcaSlicer 2.5 and newer write ``; estimated printing time (normal mode) = 8m 44s``.
-_ESTIMATED_TIME_RE = re.compile(
-    r"^;\s*estimated printing time \([^)]*\)\s*=\s*(.+)$", re.MULTILINE
-)
+_ESTIMATED_TIME_RE = re.compile(r"^;\s*estimated printing time \([^)]*\)\s*=\s*(.+)$", re.MULTILINE)
 _MODEL_TIME_RE = re.compile(r"model printing time:\s*([^;\n]+)", re.IGNORECASE)
 _PRINTABLE_RE = re.compile(r"^;\s*printable_area\s*=\s*(.+)$", re.MULTILINE)
-_VERSION_RE = re.compile(r"(OrcaSlicer|Snapmaker[_ ]Orca|BambuStudio|PrusaSlicer)[-_ ]?v?(\d+(?:\.\d+)+)")
-
+_VERSION_RE = re.compile(
+    r"(OrcaSlicer|Snapmaker[_ ]Orca|BambuStudio|PrusaSlicer)[-_ ]?v?(\d+(?:\.\d+)+)"
+)
 
 
 def _duration_seconds(text: str) -> int | None:
@@ -193,25 +195,50 @@ def trim_unused_tool_macros(
         physical.setdefault(head, tool)
     keep = set(physical.values())
 
-    data = path.read_bytes()
-    kept: list[bytes] = []
-    removed: list[str] = []
-    for line in data.splitlines(keepends=True):
+    # Rewrite through a sibling temporary file so a crash cannot leave a
+    # half-written G-code file.  The first pass is read-only: when there is
+    # nothing to remove, the file is not touched at all.
+    source = path.resolve()
+    removed_count = 0
+    removed_preview: list[str] = []
+
+    def removable_macro(line: bytes) -> str | None:
         match = _TOOL_MACRO_RE.match(line.decode("utf-8", errors="ignore"))
         if match and match.group(1).upper() in macros and int(match.group(2)) not in keep:
-            removed.append(match.group(0).strip())
-            continue
-        kept.append(line)
-    if removed:
-        path.write_bytes(b"".join(kept))
+            return match.group(0).strip()
+        return None
+
+    with source.open("rb") as handle:
+        for line in handle:
+            macro = removable_macro(line)
+            if macro is None:
+                continue
+            removed_count += 1
+            if len(removed_preview) < 12:
+                removed_preview.append(macro)
+    if removed_count:
+        fd, temporary = tempfile.mkstemp(
+            dir=source.parent, prefix=f".{source.name}.", suffix=".tmp"
+        )
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(fd, "wb") as handle, source.open("rb") as reader:
+                for line in reader:
+                    if removable_macro(line) is None:
+                        handle.write(line)
+            # Keep the original mode; os.replace() would otherwise expose the
+            # mkstemp default (0600) as the G-code's final permissions.
+            shutil.copymode(source, temporary_path)
+            os.replace(temporary_path, source)
+        except BaseException:
+            temporary_path.unlink(missing_ok=True)
+            raise
     return {
         "enabled": True,
         "macros": sorted(macros),
         "used_tools": sorted(used),
         "physical_toolheads": sorted(physical),
         "kept_tools": sorted(keep),
-        "removed_lines": len(removed),
-        "removed": removed[:12],
+        "removed_lines": removed_count,
+        "removed": removed_preview,
     }
-
-

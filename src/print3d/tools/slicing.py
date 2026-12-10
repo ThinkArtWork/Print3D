@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from ..assets import AssetStore, validate_asset_id
 from ..config import TargetSettings
 from ..errors import AdapterUnavailable, InvalidArgument, NotFound, Print3DError
+from ..jobs import sha256_file
 from ..mesh import stats_for_stl
 from ..runner import JobRunner
 from ..runtime import Runtime
@@ -51,6 +53,7 @@ class SliceRequest:
     stl: Path
     options: SliceOptions | None
     slot: dict[str, Any] | None
+    source: dict[str, Any]
     requested_options: dict[str, Any] | None = None
 
     @property
@@ -90,7 +93,13 @@ def prepare_slice(
             f"Revision {rev} has no built model yet",
             hint=f"Call model_build first, then {action}.",
         )
-    _require_printable(stl, allow_open=allow_open, action=action)
+    gate = _require_printable(stl, allow_open=allow_open, action=action)
+    source = {
+        "stl_sha256": sha256_file(stl),
+        "allow_open": allow_open,
+        "watertight": bool(gate["watertight"]),
+        "checked_at": datetime.now(UTC).isoformat(),
+    }
 
     chosen = _slice_options_from(options)
     chosen, slot_info = _apply_slot(
@@ -108,6 +117,7 @@ def prepare_slice(
         stl=stl,
         options=chosen,
         slot=slot_info,
+        source=source,
         requested_options=(
             dict(requested_options)
             if requested_options is not None
@@ -223,7 +233,7 @@ def slice_plan(
     if bed is None:
         warnings.append(
             "bed size is not in the machine preset (it may be inherited); "
-            "slice(action=\"run\") reads it from the produced G-code instead"
+            'slice(action="run") reads it from the produced G-code instead'
         )
     if bed and checks.get("bbox_mm"):
         width, depth = bed
@@ -338,6 +348,7 @@ def slice_run(
             target=configured,
             result=result,
             slicer=info,
+            source=request.source,
             options=request.requested_options,
             effective_options=options_summary,
         )
@@ -389,7 +400,7 @@ def slice_run(
         "timeout_s": budget,
         "hint": (
             f"Poll job_status({job.id}); on success call "
-            f"slice(action=\"inspect\", slice_id={slice_id}) for the G-code metadata."
+            f'slice(action="inspect", slice_id={slice_id}) for the G-code metadata.'
         ),
     }
 
@@ -435,9 +446,7 @@ def _control_timeout(value: Any) -> float:
     except (TypeError, ValueError, OverflowError):
         raise InvalidArgument("invalid slice options: timeout_s must be a number") from None
     if not math.isfinite(timeout) or timeout < 0:
-        raise InvalidArgument(
-            "invalid slice options: timeout_s must be finite and non-negative"
-        )
+        raise InvalidArgument("invalid slice options: timeout_s must be finite and non-negative")
     return timeout
 
 

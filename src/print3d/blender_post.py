@@ -30,6 +30,7 @@ import math
 import os
 import sys
 import time
+from typing import Any
 
 import bpy
 from mathutils import Vector
@@ -87,13 +88,13 @@ def import_stl(path: str) -> list:
 # --- mesh repair ------------------------------------------------------------
 
 
-def _edge_counts(bm) -> tuple[int, int]:
+def _edge_counts(bm: Any) -> tuple[int, int]:
     boundary = sum(1 for edge in bm.edges if edge.is_boundary)
     nonmanifold = sum(1 for edge in bm.edges if not edge.is_manifold)
     return boundary, nonmanifold
 
 
-def repair_meshes(objects: list) -> list[dict]:
+def repair_meshes(objects: list[Any]) -> list[dict]:
     """Merge doubles, fix normals and fill holes on the exported geometry.
 
     Modifiers are applied first, so the repair acts on the same triangles the
@@ -165,7 +166,7 @@ def bounds(objects: list) -> tuple[Vector, Vector]:
     return low, high
 
 
-def scene_facts(objects: list, low: Vector, high: Vector) -> dict:
+def scene_facts(objects: list[Any], low: Vector, high: Vector) -> dict:
     """What the agent needs to reason about units, scale and object count.
 
     Counts are taken from the evaluated mesh, i.e. after modifiers, because that
@@ -213,7 +214,7 @@ def scene_facts(objects: list, low: Vector, high: Vector) -> dict:
     }
 
 
-def scene_warnings(objects: list, facts: dict) -> list[str]:
+def scene_warnings(objects: list[Any], facts: dict) -> list[str]:
     """Problems worth saying out loud before anyone opens the preview."""
 
     warnings: list[str] = []
@@ -321,7 +322,9 @@ def apply_clay(objects: list) -> None:
         obj.data.materials.append(material)
 
 
-def add_light(scene, name: str, position: Vector, target: Vector, gain: float, color: tuple, size: float) -> None:
+def add_light(
+    scene: Any, name: str, position: Vector, target: Vector, gain: float, color: tuple, size: float
+) -> None:
     """Area light aimed at ``target``, with power tied to its distance.
 
     An object modelled at 20 mm and the same object at 20 m should not need
@@ -341,7 +344,7 @@ def add_light(scene, name: str, position: Vector, target: Vector, gain: float, c
     scene.collection.objects.link(light)
 
 
-def studio(scene, center: Vector, radius: float, ground_z: float) -> str:
+def studio(scene: Any, center: Vector, radius: float, ground_z: float) -> str:
     """World, three lights and a shadow catcher.  Returns the render engine."""
 
     world = bpy.data.worlds.new("Print3D World")
@@ -374,7 +377,7 @@ def studio(scene, center: Vector, radius: float, ground_z: float) -> str:
     return engine
 
 
-def set_engine(scene, requested: str = "CYCLES") -> str:
+def set_engine(scene: Any, requested: str = "CYCLES") -> str:
     """Select Cycles (the default) or EEVEE.
 
     Addon engines such as Cycles do not appear in the static enum of
@@ -394,7 +397,7 @@ def set_engine(scene, requested: str = "CYCLES") -> str:
     return str(scene.render.engine)
 
 
-def configure_render(scene, options: dict, engine: str) -> None:
+def configure_render(scene: Any, options: dict, engine: str) -> None:
     scene.render.resolution_x = int(options.get("width") or 400)
     scene.render.resolution_y = int(options.get("height") or 300)
     scene.render.resolution_percentage = 100
@@ -415,7 +418,7 @@ def configure_render(scene, options: dict, engine: str) -> None:
         scene.view_settings.exposure = -0.2
 
 
-def add_camera(scene):
+def add_camera(scene: Any) -> Any:
     data = bpy.data.cameras.new("Print3D Camera")
     camera = bpy.data.objects.new("Print3D Camera", data)
     scene.collection.objects.link(camera)
@@ -425,7 +428,7 @@ def add_camera(scene):
 
 
 def place_camera(
-    camera,
+    camera: Any,
     direction: Vector,
     center: Vector,
     radius: float,
@@ -467,7 +470,10 @@ def place_camera(
     data.type = "PERSP"
     half_angle = math.atan(
         math.tan(data.angle / 2.0)
-        / max(bpy.context.scene.render.resolution_x / max(bpy.context.scene.render.resolution_y, 1), 1e-6)
+        / max(
+            bpy.context.scene.render.resolution_x / max(bpy.context.scene.render.resolution_y, 1),
+            1e-6,
+        )
     )
     distance = max(radius / max(math.sin(half_angle), 1e-6) * 1.2, radius * 2.0)
     camera.location = center + direction * distance
@@ -477,7 +483,9 @@ def place_camera(
 # --- render -----------------------------------------------------------------
 
 
-def render_views(options: dict, directory: str, center: Vector, radius: float, corners: list) -> dict:
+def render_views(
+    options: dict, directory: str, center: Vector, radius: float, corners: list
+) -> dict:
     scene = bpy.context.scene
     engine = studio(scene, center, radius, corners_min_z(corners))
     configure_render(scene, options, engine)
@@ -521,7 +529,7 @@ def corners_min_z(corners: list) -> float:
     return min(corner.z for corner in corners) if corners else 0.0
 
 
-def _shoot(scene, directory: str, name: str) -> dict:
+def _shoot(scene: Any, directory: str, name: str) -> dict:
     path = os.path.join(directory, name)
     scene.render.filepath = path
     started = time.monotonic()
@@ -542,10 +550,7 @@ def _round(value: float) -> float:
 
 def corners_of(low: Vector, high: Vector) -> list[Vector]:
     return [
-        Vector((x, y, z))
-        for x in (low.x, high.x)
-        for y in (low.y, high.y)
-        for z in (low.z, high.z)
+        Vector((x, y, z)) for x in (low.x, high.x) for y in (low.y, high.y) for z in (low.z, high.z)
     ]
 
 

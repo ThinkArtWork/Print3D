@@ -16,14 +16,14 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .errors import InvalidArgument, JobNotFound, JobStateError
-from .filelock import acquire, release
+from .filelock import acquire, exclusive, release
 from .numbers import is_finite_number
 from .workspace import Workspace, atomic_write_text
 
@@ -224,6 +224,16 @@ class JobStore:
         )
         return job
 
+    def _mutate(self, job_id: str, mutate: Callable[[Job], None]) -> Job:
+        """Apply one read-modify-write transaction under the per-job JSON lock."""
+        # Fail before taking the lock: exclusive() creates the lock's parent dir,
+        # which would otherwise leave a stray directory for an unknown job.
+        self.load(job_id)
+        with exclusive(self.job_path(job_id)):
+            job = self.load(job_id)
+            mutate(job)
+            return self.save(job)
+
     def load(self, job_id: str) -> Job:
         path = self.job_path(job_id)
         if not path.is_file():
@@ -319,35 +329,37 @@ class JobStore:
     ) -> Job:
         if state not in STATES:
             raise InvalidArgument(f"Unknown job state: {state}")
-        job = self.load(job_id)
-        allowed = ALLOWED_TRANSITIONS[job.state]
-        if state not in allowed:
-            raise JobStateError(
-                f"Cannot move job {job_id} from {job.state} to {state}",
-                hint=(
-                    f"Allowed from {job.state}: {', '.join(sorted(allowed))}"
-                    if allowed
-                    else f"{job.state} is terminal; create a new job instead."
-                ),
-                details={"job_id": job_id, "from": job.state, "to": state},
-            )
-        now = utcnow()
-        job.state = state
-        if state == "running" and job.started_at is None:
-            job.started_at = now
-        if state in TERMINAL_STATES:
-            job.finished_at = now
-        if state == "succeeded" and job.progress is None:
-            job.progress = 1.0
-        if message is not None:
-            job.message = message
-        if error is not None:
-            job.error = error
-        if progress is not None:
-            job.progress = _check_progress(progress)
-        if result is not None:
-            job.result.update(result)
-        return self.save(job)
+
+        def mutate(job: Job) -> None:
+            allowed = ALLOWED_TRANSITIONS[job.state]
+            if state not in allowed:
+                raise JobStateError(
+                    f"Cannot move job {job_id} from {job.state} to {state}",
+                    hint=(
+                        f"Allowed from {job.state}: {', '.join(sorted(allowed))}"
+                        if allowed
+                        else f"{job.state} is terminal; create a new job instead."
+                    ),
+                    details={"job_id": job_id, "from": job.state, "to": state},
+                )
+            now = utcnow()
+            job.state = state
+            if state == "running" and job.started_at is None:
+                job.started_at = now
+            if state in TERMINAL_STATES:
+                job.finished_at = now
+            if state == "succeeded" and job.progress is None:
+                job.progress = 1.0
+            if message is not None:
+                job.message = message
+            if error is not None:
+                job.error = error
+            if progress is not None:
+                job.progress = _check_progress(progress)
+            if result is not None:
+                job.result.update(result)
+
+        return self._mutate(job_id, mutate)
 
     def succeed(
         self, job_id: str, *, message: str | None = None, result: dict[str, Any] | None = None
@@ -361,16 +373,17 @@ class JobStore:
         return self.transition(job_id, "cancelled", message=reason or "cancelled by request")
 
     def set_progress(self, job_id: str, progress: float, *, message: str | None = None) -> Job:
-        job = self.load(job_id)
-        if job.is_terminal:
-            raise JobStateError(
-                f"Job {job_id} already finished ({job.state})",
-                details={"job_id": job_id, "state": job.state},
-            )
-        job.progress = _check_progress(progress)
-        if message is not None:
-            job.message = message
-        return self.save(job)
+        def mutate(job: Job) -> None:
+            if job.is_terminal:
+                raise JobStateError(
+                    f"Job {job_id} already finished ({job.state})",
+                    details={"job_id": job_id, "state": job.state},
+                )
+            job.progress = _check_progress(progress)
+            if message is not None:
+                job.message = message
+
+        return self._mutate(job_id, mutate)
 
     def add_artifact(
         self,
@@ -381,7 +394,9 @@ class JobStore:
         sha256: str | None = None,
         store_bytes: bool = True,
     ) -> Job:
-        job = self.load(job_id)
+        # Keep the original error precedence: an unknown job fails before the
+        # artifact path is inspected.
+        self.load(job_id)
         resolved = Path(path)
         artifact = Artifact(
             path=self.workspace.rel(resolved),
@@ -389,8 +404,11 @@ class JobStore:
             bytes=resolved.stat().st_size if store_bytes and resolved.is_file() else None,
             sha256=sha256 or (sha256_file(resolved) if resolved.is_file() else None),
         )
-        job.artifacts.append(artifact)
-        return self.save(job)
+
+        def mutate(job: Job) -> None:
+            job.artifacts.append(artifact)
+
+        return self._mutate(job_id, mutate)
 
     # -- queries ---------------------------------------------------------
     def list(

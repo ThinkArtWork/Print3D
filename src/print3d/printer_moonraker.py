@@ -182,8 +182,7 @@ def slots_from_task_config(config: dict[str, Any]) -> dict[str, Any]:
     warnings: list[str] = []
     if reported > MAX_FILAMENT_SLOTS:
         warnings.append(
-            f"the printer reported {reported} slots; only the first "
-            f"{MAX_FILAMENT_SLOTS} are kept"
+            f"the printer reported {reported} slots; only the first {MAX_FILAMENT_SLOTS} are kept"
         )
     for index in range(count):
         material = _task_text(config, "filament_type", index)
@@ -206,7 +205,9 @@ def slots_from_task_config(config: dict[str, Any]) -> dict[str, Any]:
             if label:
                 entry["name"] = label
         elif present:
-            warnings.append(f"T{index} reports filament without a type; kept the toolhead slot empty")
+            warnings.append(
+                f"T{index} reports filament without a type; kept the toolhead slot empty"
+            )
         else:
             warnings.append(f"T{index} has no filament loaded")
         slots.append(entry)

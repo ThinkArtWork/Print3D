@@ -29,7 +29,7 @@ from ..evaluation import (
     validation_report,
 )
 from ..features import measure_features
-from ..images import sniff_image_file, sniff_image_mime
+from ..images import sniff_image_mime, validate_workspace_image
 from ..jobs import sha256_file
 from ..multiview import normalise_views
 from ..preview import render_views
@@ -258,17 +258,10 @@ def blender_preview(rt: Runtime, ctx: PreviewContext) -> BlenderPreview:
         return BlenderPreview(pngs=[], error=exc.message)
 
     shots = (result.render or {}).get("images") or []
-    pngs = [
-        workdir / shot["file"]
-        for shot in shots
-        if isinstance(shot, dict) and shot.get("file")
-    ]
+    pngs = [workdir / shot["file"] for shot in shots if isinstance(shot, dict) and shot.get("file")]
     pngs = [path for path in pngs if path.is_file()]
     if result.ok and pngs:
-        engine = (
-            f"blender-"
-            f"{((result.render or {}).get('engine') or 'cycles').lower()}"
-        )
+        engine = f"blender-{((result.render or {}).get('engine') or 'cycles').lower()}"
         atomic_write_text(
             meta_path,
             json.dumps(
@@ -325,9 +318,7 @@ def preview_response(
         "width": ctx.width,
         "height": ctx.height,
         "bytes": sum(len(block[0]) for block in images),
-        "reference": rt.workspace.rel(ctx.directory / reference_file)
-        if reference_file
-        else None,
+        "reference": rt.workspace.rel(ctx.directory / reference_file) if reference_file else None,
         "hint": (
             "Compare the render with the request and the concept reference. "
             "If proportions or features are wrong, edit model.py and call "
@@ -390,8 +381,7 @@ def render_model_preview(
             (
                 png,
                 "image/png",
-                f"Rendered model, revision {ctx.revision} "
-                f"(views: {', '.join(wanted)}):",
+                f"Rendered model, revision {ctx.revision} (views: {', '.join(wanted)}):",
             )
         )
 
@@ -417,624 +407,597 @@ def register(server: FastMCP, rt: Runtime) -> None:
 
 
 def _register_model_write(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="model_write",
-            description=(
-                "Store a build123d script as a new asset revision, without calling any "
-                "LLM. The script must follow Print3D's contract (from build123d import *, "
-                "a build_part() returning one solid, PARAMS in mm, base on z=0) and passes "
-                "the static safety checks; nothing is executed here. Use asset_id to "
-                "append to an existing asset, or name to create one. Optional `reference` "
-                "attaches a concept image (the image_path returned by image(action='generate')) to "
-                "this revision so the model has a visual record of the request. "
-                "Optional `images` attaches 2-4 reference views instead (same view names as "
-                "generate: front, left, back, right; front required) and stores each one on "
-                "the revision, so model_likeness can compare every view without extra masks. "
-                "Optional `spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
-                "named dimensions with the revision; `mask` stores a reference silhouette. "
-                "Optional `route` stores the decision from the route tool (its record field) "
-                "so every later build can report whether the geometry still matches it. "
-                "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
-                "'WRITE <asset_id>' to append. Then call model_build."
-            ),
-        )
-        def model_write(
-            script: str,
-            confirm: str,
-            name: str = "",
-            asset_id: str = "",
-            prompt: str = "",
-            reference: str = "",
-            spec: dict[str, Any] | None = None,
-            spec_path: str = "",
-            mask: str = "",
-            route: dict[str, Any] | None = None,
-            images: list[Any] | None = None,
-        ) -> dict[str, Any]:
-            target = asset_id or name
-            expected = f"WRITE {target}"
-            confirm_or_raise(confirm, expected)
-            if not isinstance(script, str) or not script.strip():
-                raise InvalidArgument(
-                    "script must not be empty",
-                    hint="Send the complete Python source of model.py.",
-                )
+    @server.tool(
+        name="model_write",
+        description=(
+            "Store a build123d script as a new asset revision, without calling any "
+            "LLM. The script must follow Print3D's contract (from build123d import *, "
+            "a build_part() returning one solid, PARAMS in mm, base on z=0) and passes "
+            "the static safety checks; nothing is executed here. Use asset_id to "
+            "append to an existing asset, or name to create one. Optional `reference` "
+            "attaches a concept image (the image_path returned by image(action='generate')) to "
+            "this revision so the model has a visual record of the request. "
+            "Optional `images` attaches 2-4 reference views instead (same view names as "
+            "generate: front, left, back, right; front required) and stores each one on "
+            "the revision, so model_likeness can compare every view without extra masks. "
+            "Optional `spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
+            "named dimensions with the revision; `mask` stores a reference silhouette. "
+            "Optional `route` stores the decision from the route tool (its record field) "
+            "so every later build can report whether the geometry still matches it. "
+            "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
+            "'WRITE <asset_id>' to append. Then call model_build."
+        ),
+    )
+    def model_write(
+        script: str,
+        confirm: str,
+        name: str = "",
+        asset_id: str = "",
+        prompt: str = "",
+        reference: str = "",
+        spec: dict[str, Any] | None = None,
+        spec_path: str = "",
+        mask: str = "",
+        route: dict[str, Any] | None = None,
+        images: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        target = asset_id or name
+        expected = f"WRITE {target}"
+        confirm_or_raise(confirm, expected)
+        if not isinstance(script, str) or not script.strip():
+            raise InvalidArgument(
+                "script must not be empty",
+                hint="Send the complete Python source of model.py.",
+            )
+        try:
+            route_record = normalise_route(route)
+        except ValueError as exc:
+            raise InvalidArgument(
+                str(exc),
+                hint=(
+                    "Pass the record field returned by route as route=; it already "
+                    "carries chosen/recommended/confidence/signals."
+                ),
+            ) from exc
+
+        assets = AssetStore(rt.workspace)
+        if asset_id:
+            validate_asset_id(asset_id)
+            manifest = assets.load(asset_id)
+        else:
+            name = validate_name(name)
+            manifest = None
+
+        checks = summarise(check_script(script))
+        if not checks["ok"]:
+            raise InvalidArgument(
+                "The script failed Print3D's safety checks; nothing was stored",
+                hint="See details.issues for line numbers, then call model_write again.",
+                details={"issues": checks["errors"]},
+            )
+
+        if spec is not None and spec_path:
+            raise InvalidArgument(
+                "Pass either spec (inline JSON) or spec_path, not both",
+                hint="Inline spec is easiest for MCP clients; spec_path is for a JSON file.",
+            )
+        stored_spec: dict[str, Any] | None = None
+        if spec is not None:
+            stored_spec = normalise_spec(spec)
+        elif spec_path:
+            stored_spec = load_spec_file(rt.workspace.safe_path(spec_path, must_exist=True))
+
+        mask_path: Path | None = None
+        if mask:
+            mask_path = validate_workspace_image(
+                rt.workspace,
+                mask,
+                hint=("White or opaque pixels mark the object; holes must stay black/transparent."),
+                label="mask",
+            )
+
+        if images and reference:
+            raise InvalidArgument(
+                "Pass either reference (one image) or images (2-4 views), not both",
+                hint="images uses front/left/back/right view names; reference is a single picture.",
+            )
+        view_entries: list[tuple[str, Path]] = []
+        if images:
             try:
-                route_record = normalise_route(route)
+                wanted = normalise_views(images, minimum=1, front_required=True)
             except ValueError as exc:
                 raise InvalidArgument(
                     str(exc),
                     hint=(
-                        "Pass the record field returned by route as route=; it already "
-                        "carries chosen/recommended/confidence/signals."
+                        "Use the same view names as generate(images=...): front, left, "
+                        "back, right (front required; a single picture counts as front)."
                     ),
                 ) from exc
-
-            assets = AssetStore(rt.workspace)
-            if asset_id:
-                validate_asset_id(asset_id)
-                manifest = assets.load(asset_id)
-            else:
-                name = validate_name(name)
-                manifest = None
-
-            checks = summarise(check_script(script))
-            if not checks["ok"]:
-                raise InvalidArgument(
-                    "The script failed Print3D's safety checks; nothing was stored",
-                    hint="See details.issues for line numbers, then call model_write again.",
-                    details={"issues": checks["errors"]},
+            for view, raw in wanted:
+                view_path = validate_workspace_image(
+                    rt.workspace,
+                    raw,
+                    hint="Use image(action='import') to register a file first.",
+                    label=f"reference view {view!r}",
                 )
+                view_entries.append((view, view_path))
 
-            if spec is not None and spec_path:
-                raise InvalidArgument(
-                    "Pass either spec (inline JSON) or spec_path, not both",
-                    hint="Inline spec is easiest for MCP clients; spec_path is for a JSON file.",
-                )
-            stored_spec: dict[str, Any] | None = None
-            if spec is not None:
-                stored_spec = normalise_spec(spec)
-            elif spec_path:
-                stored_spec = load_spec_file(
-                    rt.workspace.safe_path(spec_path, must_exist=True)
-                )
-
-            mask_path: Path | None = None
-            if mask:
-                mask_path = rt.workspace.safe_path(mask, must_exist=True)
-                if mask_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
-                    raise InvalidArgument(
-                        "mask must be a PNG, JPEG or WebP image",
-                        hint="White or opaque pixels mark the object; holes must stay black/transparent.",
-                        details={"path": mask},
-                    )
-                if sniff_image_file(mask_path) is None:
-                    raise InvalidArgument(
-                        "mask is not a valid image file",
-                        hint="Pass a real PNG/JPEG/WebP silhouette inside the workspace.",
-                        details={"path": mask},
-                    )
-
-            if images and reference:
-                raise InvalidArgument(
-                    "Pass either reference (one image) or images (2-4 views), not both",
-                    hint="images uses front/left/back/right view names; reference is a single picture.",
-                )
-            view_entries: list[tuple[str, Path]] = []
-            if images:
-                try:
-                    wanted = normalise_views(images, minimum=1, front_required=True)
-                except ValueError as exc:
-                    raise InvalidArgument(
-                        str(exc),
-                        hint=(
-                            "Use the same view names as generate(images=...): front, left, "
-                            "back, right (front required; a single picture counts as front)."
-                        ),
-                    ) from exc
-                for view, raw in wanted:
-                    view_path = rt.workspace.safe_path(raw, must_exist=True)
-                    if view_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
-                        raise InvalidArgument(
-                            f"reference view {view!r} must be a PNG, JPEG or WebP image",
-                            hint="Use image(action='import') to register a file first.",
-                            details={"path": raw},
-                        )
-                    if sniff_image_file(view_path) is None:
-                        raise InvalidArgument(
-                            f"reference view {view!r} is not a valid image file",
-                            hint="Check the file is a real image, then retry.",
-                            details={"path": raw},
-                        )
-                    view_entries.append((view, view_path))
-
-            reference_path: Path | None = None
-            reference_meta: dict[str, Any] = {}
-            view_artifacts: dict[str, Path] = {}
-            if view_entries:
-                reference_path = view_entries[0][1]
-                reference_meta = {
-                    "source_path": rt.workspace.rel(reference_path),
-                    "mode": "multiview",
-                    "views": [
-                        {
-                            "view": view,
-                            "file": f"reference-{view}{path.suffix.lower()}",
-                            "source_path": rt.workspace.rel(path),
-                        }
-                        for view, path in view_entries
-                    ],
-                }
-                view_artifacts = {
-                    f"reference-{view}{path.suffix.lower()}": path
+        reference_path: Path | None = None
+        reference_meta: dict[str, Any] = {}
+        view_artifacts: dict[str, Path] = {}
+        if view_entries:
+            reference_path = view_entries[0][1]
+            reference_meta = {
+                "source_path": rt.workspace.rel(reference_path),
+                "mode": "multiview",
+                "views": [
+                    {
+                        "view": view,
+                        "file": f"reference-{view}{path.suffix.lower()}",
+                        "source_path": rt.workspace.rel(path),
+                    }
                     for view, path in view_entries
-                }
-            if reference:
-                reference_path = rt.workspace.safe_path(reference, must_exist=True)
-                if reference_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
-                    raise InvalidArgument(
-                        "reference must be a PNG, JPEG or WebP image",
-                        hint="Use the image_path returned by image(action='generate').",
-                        details={"path": reference},
-                    )
-                if sniff_image_file(reference_path) is None:
-                    raise InvalidArgument(
-                        "reference is not a valid image file",
-                        hint="Use the image_path returned by image(action='generate').",
-                        details={"path": reference},
-                    )
-                reference_meta = _reference_meta(rt, reference_path)
-                if not prompt.strip():
-                    prompt = str(reference_meta.get("prompt") or "")
-
-            if manifest is None:
-                manifest = assets.create(name)
-
-            record = assets.add_revision(
-                manifest["asset_id"],
-                script,
-                prompt=prompt.strip() or "(written by an MCP client)",
-                model="external",
-                modeler="mcp-client",
-                checks=checks,
-                reference=reference_path,
-                reference_meta=reference_meta,
-                spec=stored_spec,
-                mask=mask_path,
-                route=route_record,
-                artifacts=view_artifacts or None,
-            )
-            return {
-                "ok": True,
-                "writes_performed": True,
-                "asset_id": manifest["asset_id"],
-                "name": manifest["name"],
-                "revision": record["revision"],
-                "script_path": rt.workspace.rel(
-                    assets.revision_dir(manifest["asset_id"], record["revision"]) / "model.py"
-                ),
-                "sha256": record["sha256"],
-                "checks": checks,
-                "reference": record["reference"],
-                "spec": record.get("spec") or {},
-                "mask": record.get("mask") or {},
-                "route": record.get("route") or {},
-                "hint": (
-                    f"Call model_build with asset_id {manifest['asset_id']!r} and "
-                    f"confirm 'BUILD {manifest['asset_id']}'."
-                ),
+                ],
             }
+            view_artifacts = {
+                f"reference-{view}{path.suffix.lower()}": path for view, path in view_entries
+            }
+        if reference:
+            reference_path = validate_workspace_image(
+                rt.workspace,
+                reference,
+                hint="Use the image_path returned by image(action='generate').",
+                label="reference",
+            )
+            reference_meta = _reference_meta(rt, reference_path)
+            if not prompt.strip():
+                prompt = str(reference_meta.get("prompt") or "")
+
+        if manifest is None:
+            manifest = assets.create(name)
+
+        record = assets.add_revision(
+            manifest["asset_id"],
+            script,
+            prompt=prompt.strip() or "(written by an MCP client)",
+            model="external",
+            modeler="mcp-client",
+            checks=checks,
+            reference=reference_path,
+            reference_meta=reference_meta,
+            spec=stored_spec,
+            mask=mask_path,
+            route=route_record,
+            artifacts=view_artifacts or None,
+        )
+        return {
+            "ok": True,
+            "writes_performed": True,
+            "asset_id": manifest["asset_id"],
+            "name": manifest["name"],
+            "revision": record["revision"],
+            "script_path": rt.workspace.rel(
+                assets.revision_dir(manifest["asset_id"], record["revision"]) / "model.py"
+            ),
+            "sha256": record["sha256"],
+            "checks": checks,
+            "reference": record["reference"],
+            "spec": record.get("spec") or {},
+            "mask": record.get("mask") or {},
+            "route": record.get("route") or {},
+            "hint": (
+                f"Call model_build with asset_id {manifest['asset_id']!r} and "
+                f"confirm 'BUILD {manifest['asset_id']}'."
+            ),
+        }
 
 
 def _register_model_build(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="model_build",
-            description=(
-                "Execute a stored asset revision in Print3D's sandboxed build123d "
-                "interpreter (CPU/time/file limits, no API keys in the environment) and "
-                "attach the result to that revision. Returns real geometry checks "
-                "(watertight, boundary/non-manifold edges, bbox, volume) and stores "
-                "model.stl/model.step plus a self-contained interactive viewer.html. "
-                "Pass `input` with a .step/.stp path to import an existing part: the "
-                "file is copied into the revision as input.step and its absolute path "
-                "is exposed to the script as the module global INPUT_STEP, so a script "
-                "can do `part = import_step(INPUT_STEP)` and edit or re-validate it "
-                "without redrawing geometry. This is the feedback step of the closed "
-                "loop: read the checks, fix the script, call model_write again, and call "
-                "`present` with viewer_file so the user can open the 3D preview. WRITES "
-                "files: confirm must be exactly 'BUILD <asset_id>'."
-            ),
+    @server.tool(
+        name="model_build",
+        description=(
+            "Execute a stored asset revision in Print3D's sandboxed build123d "
+            "interpreter (CPU/time/file limits, no API keys in the environment) and "
+            "attach the result to that revision. Returns real geometry checks "
+            "(watertight, boundary/non-manifold edges, bbox, volume) and stores "
+            "model.stl/model.step plus a self-contained interactive viewer.html. "
+            "Pass `input` with a .step/.stp path to import an existing part: the "
+            "file is copied into the revision as input.step and its absolute path "
+            "is exposed to the script as the module global INPUT_STEP, so a script "
+            "can do `part = import_step(INPUT_STEP)` and edit or re-validate it "
+            "without redrawing geometry. This is the feedback step of the closed "
+            "loop: read the checks, fix the script, call model_write again, and call "
+            "`present` with viewer_file so the user can open the 3D preview. WRITES "
+            "files: confirm must be exactly 'BUILD <asset_id>'."
+        ),
+    )
+    def model_build(
+        asset_id: str,
+        confirm: str,
+        revision: str = "",
+        input: str = "",
+    ) -> dict[str, Any]:
+        validate_asset_id(asset_id)
+        expected = f"BUILD {asset_id}"
+        confirm_or_raise(confirm, expected)
+        assets = AssetStore(rt.workspace)
+        manifest = assets.load(asset_id)
+        if manifest.get("kind", "build123d") != "build123d":
+            raise InvalidArgument(
+                f"Asset {asset_id} was produced by {manifest.get('kind')} and has no build123d script",
+                hint='Use model_preview, then blender_scene(action="build") or generate(action="local") to add a revision.',
+            )
+        target = revision or assets.latest_written(manifest)
+        if not target:
+            raise InvalidArgument(
+                f"Asset {asset_id} has no revisions",
+                hint="Call model_write first.",
+            )
+        if revision:
+            assets.revision_record(manifest, revision)
+        script_path, script = assets.read_script(asset_id, target)
+        checks = summarise(check_script(script))
+        if not checks["ok"]:
+            raise InvalidArgument(
+                "The stored script failed safety checks; refusing to execute it",
+                details={"issues": checks["errors"]},
+            )
+
+        input_record: dict[str, Any] = {}
+        input_step: Path | None = None
+        if input:
+            input_record = assets.store_input(asset_id, target, input)
+            input_step = assets.revision_dir(asset_id, target) / INPUT_STEP
+
+        cad = rt.loaded.config.cad
+        workdir = rt.workspace.safe_path(
+            f"cache/builds/{asset_id}_{target}_{secrets.token_hex(4)}",
+            create_parents=True,
         )
-        def model_build(
-            asset_id: str,
-            confirm: str,
-            revision: str = "",
-            input: str = "",
-        ) -> dict[str, Any]:
-            validate_asset_id(asset_id)
-            expected = f"BUILD {asset_id}"
-            confirm_or_raise(confirm, expected)
-            assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            if manifest.get("kind", "build123d") != "build123d":
-                raise InvalidArgument(
-                    f"Asset {asset_id} was produced by {manifest.get('kind')} and has no build123d script",
-                    hint="Use model_preview, then blender_scene(action=\"build\") or generate(action=\"local\") to add a revision.",
-                )
-            target = revision or assets.latest_written(manifest)
-            if not target:
-                raise InvalidArgument(
-                    f"Asset {asset_id} has no revisions",
-                    hint="Call model_write first.",
-                )
-            if revision:
-                assets.revision_record(manifest, revision)
-            script_path, script = assets.read_script(asset_id, target)
-            checks = summarise(check_script(script))
-            if not checks["ok"]:
-                raise InvalidArgument(
-                    "The stored script failed safety checks; refusing to execute it",
-                    details={"issues": checks["errors"]},
-                )
-
-            input_record: dict[str, Any] = {}
-            input_step: Path | None = None
-            if input:
-                input_record = assets.store_input(asset_id, target, input)
-                input_step = assets.revision_dir(asset_id, target) / INPUT_STEP
-
-            cad = rt.loaded.config.cad
-            workdir = rt.workspace.safe_path(
-                f"cache/builds/{asset_id}_{target}_{secrets.token_hex(4)}",
-                create_parents=True,
-            )
-            try:
-                result = run_script(
-                    script_path,
-                    workdir=workdir,
-                    input_step=input_step,
-                    timeout_s=cad.timeout_s,
-                    python=cad.python,
-                )
-            except Exception as exc:
-                # A revision that never produced geometry must not stay
-                # "pending"; a retry over an existing built revision keeps its
-                # last good geometry.
-                if assets.revision_record(manifest, target).get("status") != "built":
-                    assets.fail_revision(
-                        asset_id,
-                        target,
-                        error=str(exc) or exc.__class__.__name__,
-                        hint=getattr(exc, "hint", None),
-                    )
-                raise
-
-            stored: dict[str, Path] = {}
-            if result.ok:
-                for value in result.artifacts.values():
-                    path = Path(value)
-                    if path.is_file():
-                        stored[f"model{path.suffix or '.stl'}"] = path
-            build = result.to_dict()
-            if input_record:
-                build["input"] = input_record
-            if result.ok:
-                assets.record_build(
-                    asset_id,
-                    target,
-                    build=build,
-                    artifacts=stored,
-                )
-            else:
-                assets.fail_revision(
-                    asset_id,
-                    target,
-                    error=result.error or "Build failed",
-                    hint=result.hint,
-                    build=build,
-                )
-
-            validation: dict[str, Any] | None = None
-            spec_path = assets.revision_dir(asset_id, target) / "spec.json"
-            if result.ok and spec_path.is_file():
-                try:
-                    spec = load_spec_file(spec_path)
-                    directory = assets.revision_dir(asset_id, target)
-                    actual = measure_model(directory / "model.stl")
-                    if spec.get("features"):
-                        actual.update(
-                            measure_features(
-                                directory,
-                                directory / "model.stl",
-                                cache_dir=rt.workspace.root / "cache" / "features",
-                                python=rt.loaded.config.cad.python,
-                            )
-                        )
-                    validation = validation_report(spec, actual, actual_source="model.stl")
-                except (Print3DError, ValueError) as exc:
-                    validation = {
-                        "status": "needs_evidence",
-                        "blocking": False,
-                        "complete": False,
-                        "error": str(exc),
-                        "hint": "The stored spec could not be evaluated; fix it and call model_validate.",
-                    }
-
-            viewer: dict[str, Any] = {}
-            print_gate: dict[str, Any] | None = None
-            if result.ok:
-                stl_path = assets.revision_dir(asset_id, target) / "model.stl"
-                if stl_path.is_file():
-                    print_gate = _print_gate(stl_path)
-                viewer = _asset_viewer(rt, assets, assets.load(asset_id), selected=target)
-
-            hint = (
-                "Review the checks, open viewer_file for an interactive look, then slice. "
-                "If a check failed, fix the script and call model_write followed by model_build."
-            )
-            if input_record:
-                hint = (
-                    "STEP input stored as input.step; the script reads it through the "
-                    "INPUT_STEP global. " + hint
-                )
-            if not result.ok:
-                hint = result.hint or (
-                    "Build failed; read error/stderr_tail above, fix model.py and "
-                    "call model_write, then model_build again."
-                )
-            elif print_gate and print_gate["status"] == "fail":
-                hint = (
-                    "Build succeeded, but the mesh is not watertight; slicing will refuse "
-                    "it. Read print_gate, fix the script (merge solids, close holes), then "
-                    "call model_write and model_build again."
-                )
-            elif validation and validation.get("status") == "fail":
-                hint = (
-                    "Build succeeded, but named dimensions failed validation. "
-                    "Read validation.dimensions, fix the script, then call model_write "
-                    "and model_build again; do not treat the build as accepted."
-                )
-            elif validation and validation.get("status") == "needs_evidence":
-                hint = (
-                    "Build succeeded; dimension evidence is still incomplete. "
-                    "Read validation.remaining_evidence and call model_validate."
-                )
-            elif validation and validation.get("remaining_evidence"):
-                remaining = ", ".join(validation["remaining_evidence"])
-                hint = (
-                    f"Build succeeded and the dimension gate is {validation.get('status')}. "
-                    f"Still required before acceptance: {remaining}. Read validation, "
-                    "then run model_likeness or record the human review; do not treat the "
-                    "build alone as accepted."
-                )
-            stored_input = assets.stored_input(asset_id, target)
-            routing = route_check(assets.revision_record(assets.load(asset_id), target))
-            if result.ok and routing and routing["status"] == "warn":
-                hint += (
-                    " Route check: the geometry does not match the recorded decision; "
-                    "read route_check."
-                )
-            return {
-                "ok": result.ok,
-                "writes_performed": True,
-                "asset_id": asset_id,
-                "revision": target,
-                "exit_code": result.exit_code,
-                "duration_s": round(result.duration_s, 2),
-                "timed_out": result.timed_out,
-                "checks": result.checks,
-                "validation": validation,
-                "print_gate": print_gate,
-                "status": "built" if result.ok else "failed",
-                "artifacts": sorted(stored),
-                **({"input": stored_input} if stored_input else {}),
-                **({"route_check": routing} if routing else {}),
-                "error": result.error,
-                "error_code": result.code,
-                "stdout_tail": result.stdout[-2000:],
-                "stderr_tail": result.stderr[-2000:],
-                **viewer,
-                "hint": hint,
-            }
-
-
-def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="model_drawing",
-            description=(
-                "Project a built revision's model.step into an engineering drawing: one "
-                "sheet with "
-                + ", ".join(DRAWING_VIEWS)
-                + " views laid out third-angle, dashed hidden lines (orthographic views) and "
-                "view labels, "
-                "written as drawing.svg and drawing.dxf inside the revision. Use it "
-                "after model_build when a printed sheet is wanted, or to hand the part "
-                "to someone without a slicer. Returns the sheet size and per-view edge "
-                "counts; export the files with asset(action='export', artifact='svg' or 'dxf'). "
-                "WRITES files: confirm must be exactly 'DRAWING <asset_id>'."
-            ),
-        )
-        def model_drawing(
-            asset_id: str,
-            confirm: str,
-            revision: str = "",
-            views: str = "",
-            scale: float = 1.0,
-            hidden: bool = True,
-        ) -> dict[str, Any]:
-            validate_asset_id(asset_id)
-            expected = f"DRAWING {asset_id}"
-            confirm_or_raise(confirm, expected)
-            assets = AssetStore(rt.workspace)
-            manifest = assets.load(asset_id)
-            target = revision or assets.latest_revision(manifest)
-            if not target:
-                raise InvalidArgument(
-                    f"Asset {asset_id} has no revisions",
-                    hint="Call model_write first.",
-                )
-            record = next(
-                (item for item in manifest.get("revisions", []) if item.get("revision") == target),
-                {},
-            )
-            if "model.step" not in (record.get("artifacts") or {}):
-                raise NotFound(
-                    f"Revision {target} has no STEP artifact to draw",
-                    hint=(
-                        f"Call model_build with asset_id {asset_id!r} first; "
-                        "drawings are projected from model.step."
-                    ),
-                )
-            step_path = assets.revision_dir(asset_id, target) / "model.step"
-            cad = rt.loaded.config.cad
-            workdir = rt.workspace.safe_path(
-                f"cache/drawings/{asset_id}_{target}_{secrets.token_hex(4)}",
-                create_parents=True,
-            )
-            result = run_drawing(
-                step_path,
+        try:
+            result = run_script(
+                script_path,
                 workdir=workdir,
-                views=views,
-                scale=scale,
-                hidden=hidden,
+                input_step=input_step,
                 timeout_s=cad.timeout_s,
                 python=cad.python,
             )
-            if not result.ok:
-                return {
-                    "ok": False,
-                    "writes_performed": False,
-                    "asset_id": asset_id,
-                    "revision": target,
-                    "error": result.error,
-                    "timed_out": result.timed_out,
-                    "stdout_tail": result.stdout[-2000:],
-                    "stderr_tail": result.stderr[-2000:],
-                    "hint": result.hint
-                    or "Fix the geometry, rebuild, then call model_drawing again.",
-                }
-            files = {key: Path(value) for key, value in result.files.items()}
-            record_out = assets.record_output(
+        except Exception as exc:
+            # A revision that never produced geometry must not stay
+            # "pending"; a retry over an existing built revision keeps its
+            # last good geometry.
+            if assets.revision_record(manifest, target).get("status") != "built":
+                assets.fail_revision(
+                    asset_id,
+                    target,
+                    error=str(exc) or exc.__class__.__name__,
+                    hint=getattr(exc, "hint", None),
+                )
+            raise
+
+        stored: dict[str, Path] = {}
+        if result.ok:
+            for value in result.artifacts.values():
+                path = Path(value)
+                if path.is_file():
+                    stored[f"model{path.suffix or '.stl'}"] = path
+        build = result.to_dict()
+        if input_record:
+            build["input"] = input_record
+        if result.ok:
+            assets.record_build(
                 asset_id,
                 target,
-                key="drawing",
-                meta={
-                    "views": [item["name"] for item in (result.checks.get("views") or [])],
-                    "scale": result.checks.get("scale"),
-                    "hidden": result.checks.get("hidden"),
-                    "sheet_mm": result.checks.get("sheet_mm"),
-                    "warnings": result.warnings,
-                },
-                files=files,
+                build=build,
+                artifacts=stored,
             )
-            drawing = record_out.get("drawing") or {}
+        else:
+            assets.fail_revision(
+                asset_id,
+                target,
+                error=result.error or "Build failed",
+                hint=result.hint,
+                build=build,
+            )
+
+        validation: dict[str, Any] | None = None
+        spec_path = assets.revision_dir(asset_id, target) / "spec.json"
+        if result.ok and spec_path.is_file():
+            try:
+                spec = load_spec_file(spec_path)
+                directory = assets.revision_dir(asset_id, target)
+                actual = measure_model(directory / "model.stl")
+                if spec.get("features"):
+                    actual.update(
+                        measure_features(
+                            directory,
+                            directory / "model.stl",
+                            cache_dir=rt.workspace.root / "cache" / "features",
+                            python=rt.loaded.config.cad.python,
+                        )
+                    )
+                validation = validation_report(spec, actual, actual_source="model.stl")
+            except (Print3DError, ValueError) as exc:
+                validation = {
+                    "status": "needs_evidence",
+                    "blocking": False,
+                    "complete": False,
+                    "error": str(exc),
+                    "hint": "The stored spec could not be evaluated; fix it and call model_validate.",
+                }
+
+        viewer: dict[str, Any] = {}
+        print_gate: dict[str, Any] | None = None
+        if result.ok:
+            stl_path = assets.revision_dir(asset_id, target) / "model.stl"
+            if stl_path.is_file():
+                print_gate = _print_gate(stl_path)
+            viewer = _asset_viewer(rt, assets, assets.load(asset_id), selected=target)
+
+        hint = (
+            "Review the checks, open viewer_file for an interactive look, then slice. "
+            "If a check failed, fix the script and call model_write followed by model_build."
+        )
+        if input_record:
+            hint = (
+                "STEP input stored as input.step; the script reads it through the "
+                "INPUT_STEP global. " + hint
+            )
+        if not result.ok:
+            hint = result.hint or (
+                "Build failed; read error/stderr_tail above, fix model.py and "
+                "call model_write, then model_build again."
+            )
+        elif print_gate and print_gate["status"] == "fail":
+            hint = (
+                "Build succeeded, but the mesh is not watertight; slicing will refuse "
+                "it. Read print_gate, fix the script (merge solids, close holes), then "
+                "call model_write and model_build again."
+            )
+        elif validation and validation.get("status") == "fail":
+            hint = (
+                "Build succeeded, but named dimensions failed validation. "
+                "Read validation.dimensions, fix the script, then call model_write "
+                "and model_build again; do not treat the build as accepted."
+            )
+        elif validation and validation.get("status") == "needs_evidence":
+            hint = (
+                "Build succeeded; dimension evidence is still incomplete. "
+                "Read validation.remaining_evidence and call model_validate."
+            )
+        elif validation and validation.get("remaining_evidence"):
+            remaining = ", ".join(validation["remaining_evidence"])
+            hint = (
+                f"Build succeeded and the dimension gate is {validation.get('status')}. "
+                f"Still required before acceptance: {remaining}. Read validation, "
+                "then run model_likeness or record the human review; do not treat the "
+                "build alone as accepted."
+            )
+        stored_input = assets.stored_input(asset_id, target)
+        routing = route_check(assets.revision_record(assets.load(asset_id), target))
+        if result.ok and routing and routing["status"] == "warn":
+            hint += (
+                " Route check: the geometry does not match the recorded decision; read route_check."
+            )
+        return {
+            "ok": result.ok,
+            "writes_performed": True,
+            "asset_id": asset_id,
+            "revision": target,
+            "exit_code": result.exit_code,
+            "duration_s": round(result.duration_s, 2),
+            "timed_out": result.timed_out,
+            "checks": result.checks,
+            "validation": validation,
+            "print_gate": print_gate,
+            "status": "built" if result.ok else "failed",
+            "artifacts": sorted(stored),
+            **({"input": stored_input} if stored_input else {}),
+            **({"route_check": routing} if routing else {}),
+            "error": result.error,
+            "error_code": result.code,
+            "stdout_tail": result.stdout[-2000:],
+            "stderr_tail": result.stderr[-2000:],
+            **viewer,
+            "hint": hint,
+        }
+
+
+def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
+    @server.tool(
+        name="model_drawing",
+        description=(
+            "Project a built revision's model.step into an engineering drawing: one "
+            "sheet with "
+            + ", ".join(DRAWING_VIEWS)
+            + " views laid out third-angle, dashed hidden lines (orthographic views) and "
+            "view labels, "
+            "written as drawing.svg and drawing.dxf inside the revision. Use it "
+            "after model_build when a printed sheet is wanted, or to hand the part "
+            "to someone without a slicer. Returns the sheet size and per-view edge "
+            "counts; export the files with asset(action='export', artifact='svg' or 'dxf'). "
+            "WRITES files: confirm must be exactly 'DRAWING <asset_id>'."
+        ),
+    )
+    def model_drawing(
+        asset_id: str,
+        confirm: str,
+        revision: str = "",
+        views: str = "",
+        scale: float = 1.0,
+        hidden: bool = True,
+    ) -> dict[str, Any]:
+        validate_asset_id(asset_id)
+        expected = f"DRAWING {asset_id}"
+        confirm_or_raise(confirm, expected)
+        assets = AssetStore(rt.workspace)
+        manifest = assets.load(asset_id)
+        target = revision or assets.latest_revision(manifest)
+        if not target:
+            raise InvalidArgument(
+                f"Asset {asset_id} has no revisions",
+                hint="Call model_write first.",
+            )
+        record = next(
+            (item for item in manifest.get("revisions", []) if item.get("revision") == target),
+            {},
+        )
+        if "model.step" not in (record.get("artifacts") or {}):
+            raise NotFound(
+                f"Revision {target} has no STEP artifact to draw",
+                hint=(
+                    f"Call model_build with asset_id {asset_id!r} first; "
+                    "drawings are projected from model.step."
+                ),
+            )
+        step_path = assets.revision_dir(asset_id, target) / "model.step"
+        cad = rt.loaded.config.cad
+        workdir = rt.workspace.safe_path(
+            f"cache/drawings/{asset_id}_{target}_{secrets.token_hex(4)}",
+            create_parents=True,
+        )
+        result = run_drawing(
+            step_path,
+            workdir=workdir,
+            views=views,
+            scale=scale,
+            hidden=hidden,
+            timeout_s=cad.timeout_s,
+            python=cad.python,
+        )
+        if not result.ok:
             return {
-                "ok": True,
-                "writes_performed": True,
+                "ok": False,
+                "writes_performed": False,
                 "asset_id": asset_id,
                 "revision": target,
-                "duration_s": round(result.duration_s, 2),
-                "sheet_mm": result.checks.get("sheet_mm"),
-                "views": result.checks.get("views"),
-                "edges": result.checks.get("edges"),
-                "files": sorted(drawing.get("files") or {}),
-                "warnings": result.warnings,
-                "hint": (
-                    "Open drawing.svg in a browser or drawing.dxf in a CAD tool; "
-                    "copy them out with asset(action='export', artifact='svg') or ('dxf')."
-                ),
+                "error": result.error,
+                "timed_out": result.timed_out,
+                "stdout_tail": result.stdout[-2000:],
+                "stderr_tail": result.stderr[-2000:],
+                "hint": result.hint or "Fix the geometry, rebuild, then call model_drawing again.",
             }
+        files = {key: Path(value) for key, value in result.files.items()}
+        record_out = assets.record_output(
+            asset_id,
+            target,
+            key="drawing",
+            meta={
+                "views": [item["name"] for item in (result.checks.get("views") or [])],
+                "scale": result.checks.get("scale"),
+                "hidden": result.checks.get("hidden"),
+                "sheet_mm": result.checks.get("sheet_mm"),
+                "warnings": result.warnings,
+            },
+            files=files,
+        )
+        drawing = record_out.get("drawing") or {}
+        return {
+            "ok": True,
+            "writes_performed": True,
+            "asset_id": asset_id,
+            "revision": target,
+            "duration_s": round(result.duration_s, 2),
+            "sheet_mm": result.checks.get("sheet_mm"),
+            "views": result.checks.get("views"),
+            "edges": result.checks.get("edges"),
+            "files": sorted(drawing.get("files") or {}),
+            "warnings": result.warnings,
+            "hint": (
+                "Open drawing.svg in a browser or drawing.dxf in a CAD tool; "
+                "copy them out with asset(action='export', artifact='svg') or ('dxf')."
+            ),
+        }
 
 
 def _register_model_preview(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="model_preview",
-            description=(
-                "Render a built revision's model.stl to a PNG with labelled orthographic "
-                "views (iso/front/top/right by default) and return it inline, together "
-                "with the concept reference when the revision has one. Use "
-                "quality='render' for a Cycles studio render (slower, needs Blender "
-                "4.2+); the default 'raster' path is an instant software render. The "
-                "response names the engine so a raster preview is never mistaken for a "
-                "final render. Read-only for assets: previews are cached under "
-                "cache/previews/."
-            ),
+    @server.tool(
+        name="model_preview",
+        description=(
+            "Render a built revision's model.stl to a PNG with labelled orthographic "
+            "views (iso/front/top/right by default) and return it inline, together "
+            "with the concept reference when the revision has one. Use "
+            "quality='render' for a Cycles studio render (slower, needs Blender "
+            "4.2+); the default 'raster' path is an instant software render. The "
+            "response names the engine so a raster preview is never mistaken for a "
+            "final render. Read-only for assets: previews are cached under "
+            "cache/previews/."
+        ),
+    )
+    def model_preview(
+        asset_id: str,
+        revision: str = "",
+        views: str = "",
+        width: int = 900,
+        height: int = 700,
+        quality: str = "raster",
+    ) -> Any:
+        return render_model_preview(
+            rt,
+            asset_id,
+            revision=revision,
+            views=views,
+            width=width,
+            height=height,
+            quality=quality,
         )
-        def model_preview(
-            asset_id: str,
-            revision: str = "",
-            views: str = "",
-            width: int = 900,
-            height: int = 700,
-            quality: str = "raster",
-        ) -> Any:
-            return render_model_preview(
-                rt,
-                asset_id,
-                revision=revision,
-                views=views,
-                width=width,
-                height=height,
-                quality=quality,
-            )
 
 
 def _register_model_view(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="model_view",
-            description=(
-                "Write one self-contained interactive 3D viewer (HTML, orbit / pan / "
-                "zoom, no server or CDN) per asset. The file embeds every built "
-                "revision and has a revision dropdown, so only one file is ever handed "
-                "to the user. Open it in a browser or pass it to `present`. WRITES one "
-                "file in the asset directory: confirm must be exactly 'VIEW <asset_id>'."
-            ),
-        )
-        def model_view(asset_id: str, confirm: str, revision: str = "") -> dict[str, Any]:
-            token = validate_asset_id(asset_id)
-            expected = f"VIEW {token}"
-            confirm_or_raise(confirm, expected)
+    @server.tool(
+        name="model_view",
+        description=(
+            "Write one self-contained interactive 3D viewer (HTML, orbit / pan / "
+            "zoom, no server or CDN) per asset. The file embeds every built "
+            "revision and has a revision dropdown, so only one file is ever handed "
+            "to the user. Open it in a browser or pass it to `present`. WRITES one "
+            "file in the asset directory: confirm must be exactly 'VIEW <asset_id>'."
+        ),
+    )
+    def model_view(asset_id: str, confirm: str, revision: str = "") -> dict[str, Any]:
+        token = validate_asset_id(asset_id)
+        expected = f"VIEW {token}"
+        confirm_or_raise(confirm, expected)
 
-            assets = AssetStore(rt.workspace)
-            manifest = assets.load(token)
-            target = revision or assets.latest_revision(manifest)
-            if not target:
-                raise InvalidArgument(
-                    f"Asset {token} has no revisions",
-                    hint="Call model_write first.",
-                )
-            directory = assets.revision_dir(token, target)
-            stl = directory / "model.stl"
-            if not stl.is_file():
-                raise InvalidArgument(
-                    f"Revision {target} has no built model yet",
-                    hint=(
-                        f"Call model_build with asset_id {token!r} and "
-                        f"confirm 'BUILD {token}' first."
-                    ),
-                )
-
-            viewer = _asset_viewer(rt, assets, manifest, selected=target)
-            if "viewer_error" in viewer:
-                raise InvalidArgument(
-                    f"Cannot build the 3D viewer: {viewer['viewer_error']}",
-                    hint="Reduce the triangle count or inspect the STL.",
-                )
-            return {
-                "ok": True,
-                "writes_performed": True,
-                "asset_id": token,
-                "revision": target,
-                "viewer_path": viewer["viewer_path"],
-                "viewer_file": viewer["viewer_file"],
-                "viewer_revision": viewer["viewer_revision"],
-                "viewer_revisions": viewer["viewer_revisions"],
-                "file": Path(viewer["viewer_file"]).name,
-                "triangles": viewer["viewer_triangles"],
-                "bytes": viewer["viewer_bytes"],
-                "hint": (
-                    "Open the HTML in a browser to switch revisions, orbit, pan, "
-                    "zoom, spin and save a PNG. Call `present` with viewer_file to "
-                    "give the user an open action in DSH."
+        assets = AssetStore(rt.workspace)
+        manifest = assets.load(token)
+        target = revision or assets.latest_revision(manifest)
+        if not target:
+            raise InvalidArgument(
+                f"Asset {token} has no revisions",
+                hint="Call model_write first.",
+            )
+        directory = assets.revision_dir(token, target)
+        stl = directory / "model.stl"
+        if not stl.is_file():
+            raise InvalidArgument(
+                f"Revision {target} has no built model yet",
+                hint=(
+                    f"Call model_build with asset_id {token!r} and confirm 'BUILD {token}' first."
                 ),
-            }
+            )
+
+        viewer = _asset_viewer(rt, assets, manifest, selected=target)
+        if "viewer_error" in viewer:
+            raise InvalidArgument(
+                f"Cannot build the 3D viewer: {viewer['viewer_error']}",
+                hint="Reduce the triangle count or inspect the STL.",
+            )
+        return {
+            "ok": True,
+            "writes_performed": True,
+            "asset_id": token,
+            "revision": target,
+            "viewer_path": viewer["viewer_path"],
+            "viewer_file": viewer["viewer_file"],
+            "viewer_revision": viewer["viewer_revision"],
+            "viewer_revisions": viewer["viewer_revisions"],
+            "file": Path(viewer["viewer_file"]).name,
+            "triangles": viewer["viewer_triangles"],
+            "bytes": viewer["viewer_bytes"],
+            "hint": (
+                "Open the HTML in a browser to switch revisions, orbit, pan, "
+                "zoom, spin and save a PNG. Call `present` with viewer_file to "
+                "give the user an open action in DSH."
+            ),
+        }

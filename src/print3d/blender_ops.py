@@ -478,9 +478,7 @@ def _emit_bevel_upright(em: _Emitter, v: dict[str, Any], index: int) -> None:
     em.emit("for edge in bm.edges:")
     em.emit("    a = edge.verts[0].co")
     em.emit("    b = edge.verts[1].co")
-    em.emit(
-        "    if abs(a.z - b.z) > 1e-6 and abs(a.x - b.x) < 1e-6 and abs(a.y - b.y) < 1e-6:"
-    )
+    em.emit("    if abs(a.z - b.z) > 1e-6 and abs(a.x - b.x) < 1e-6 and abs(a.y - b.y) < 1e-6:")
     em.emit("        picked.append(edge)")
     em.emit("if picked:")
     em.emit(
@@ -550,9 +548,7 @@ def _emit_select(em: _Emitter, v: dict[str, Any], index: int) -> None:
 
 _AT = Param("at", "vec", required=False, doc="centre in mm; defaults to sitting on the bed")
 _NAME = Param("name", "name", required=False, doc="name other verbs use to point at this part")
-_VERTICES = Param(
-    "vertices", "count_min2", required=False, default=64, doc="radial segments"
-)
+_VERTICES = Param("vertices", "count_min2", required=False, default=64, doc="radial segments")
 _TARGET = Param(
     "target", "name", required=False, doc="part name; defaults to the last part touched"
 )
@@ -666,7 +662,10 @@ OPS: dict[str, Op] = {
             Param("fz", "mm_pos", doc="Z factor"),
             _TARGET,
         ),
-        example=({"op": "box", "x": 20, "y": 20, "z": 5}, {"op": "scale", "fx": 2, "fy": 2, "fz": 1}),
+        example=(
+            {"op": "box", "x": 20, "y": 20, "z": 5},
+            {"op": "scale", "fx": 2, "fy": 2, "fz": 1},
+        ),
         emit=_emit_scale,
     ),
     "bevel": Op(
@@ -817,7 +816,10 @@ OPS: dict[str, Op] = {
         verb="select",
         summary="Make an existing part the current target again.",
         params=(Param("name", "name", doc="part name"),),
-        example=({"op": "box", "x": 10, "y": 10, "z": 4, "name": "a"}, {"op": "select", "name": "a"}),
+        example=(
+            {"op": "box", "x": 10, "y": 10, "z": 4, "name": "a"},
+            {"op": "select", "name": "a"},
+        ),
         emit=_emit_select,
     ),
 }
@@ -831,7 +833,7 @@ OPS: dict[str, Op] = {
 def _normalise(raw: Any, index: int) -> tuple[str, dict[str, Any]]:
     if not isinstance(raw, dict):
         raise InvalidArgument(
-            f"op {index} must be an object like {{\"op\": \"box\", \"x\": 10, ...}}",
+            f'op {index} must be an object like {{"op": "box", "x": 10, ...}}',
             details={"op_index": index},
         )
     verb = raw.get("op")

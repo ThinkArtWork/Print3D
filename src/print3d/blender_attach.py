@@ -87,9 +87,7 @@ def probe(*, port: int = DEFAULT_PORT, timeout: float = 1.5) -> dict[str, Any]:
             **base,
             "available": False,
             "reason": "foreign_bridge",
-            "error": (
-                f"Port {port} is answered by another bridge, not the Print3D addon"
-            ),
+            "error": (f"Port {port} is answered by another bridge, not the Print3D addon"),
             "hint": (
                 "Close that Blender bridge, or set PRINT3D_BLENDER_PORT / "
                 "blender_scene(port=...) to a free port. Headless "

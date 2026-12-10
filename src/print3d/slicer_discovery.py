@@ -79,6 +79,7 @@ _SLICER_ALIASES = {
     "bambu-studio": "bambustudio",
 }
 
+
 def normalise_slicer(name: str | None) -> str:
     """Map a configured slicer name onto a registered adapter name.
 
@@ -87,10 +88,12 @@ def normalise_slicer(name: str | None) -> str:
     key = "_".join((name or "").strip().lower().replace("-", " ").split()) or "orca"
     return _SLICER_ALIASES.get(key, key)
 
+
 def new_slice_id() -> str:
     """Return a fresh slice id such as ``s_20261114T083000Z_ab12cd``."""
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     return f"s_{stamp}_{os.urandom(3).hex()}"
+
 
 def validate_slice_id(value: str) -> str:
     text = (value or "").strip()
@@ -100,6 +103,7 @@ def validate_slice_id(value: str) -> str:
             hint="Slice ids look like s_20261114T083000Z_ab12cd; use slice(action='inspect').",
         )
     return text
+
 
 def windows_slicer_candidates(adapter: str = "orca") -> tuple[Path, ...]:
     """Vendor install locations on Windows for the requested adapter."""
@@ -135,6 +139,7 @@ def windows_slicer_candidates(adapter: str = "orca") -> tuple[Path, ...]:
             roots.append(base / folder / exe)
     return tuple(roots)
 
+
 def slicer_candidates(adapter: str = "orca") -> tuple[Path, ...]:
     """Every install path worth probing for ``adapter`` on this platform."""
 
@@ -142,6 +147,7 @@ def slicer_candidates(adapter: str = "orca") -> tuple[Path, ...]:
     if processes.IS_WINDOWS:
         return windows_slicer_candidates(adapter)
     return tuple(Path(item).expanduser() for item in ADAPTER_CANDIDATES.get(adapter, ()))
+
 
 def find_slicer(explicit: str | None = None, *, adapter: str = "orca") -> Path | None:
     """Locate the slicer binary: explicit config first, then known paths."""
@@ -165,6 +171,7 @@ def find_slicer(explicit: str | None = None, *, adapter: str = "orca") -> Path |
         if found:
             return Path(found)
     return None
+
 
 def install_hint(adapter: str = "orca") -> str:
     """Where to get a slicer, worded for this platform and adapter."""
@@ -195,10 +202,8 @@ def install_hint(adapter: str = "orca") -> str:
             "Install OrcaSlicer, or set targets.<name>.slicer_path to "
             '"C:\\\\Program Files\\\\OrcaSlicer\\\\orca-slicer.exe".'
         )
-    return (
-        "Install OrcaSlicer into /Applications, or set "
-        "targets.<name>.slicer_path to the binary."
-    )
+    return "Install OrcaSlicer into /Applications, or set targets.<name>.slicer_path to the binary."
+
 
 @dataclass(slots=True)
 class SlicerInfo:
@@ -223,6 +228,7 @@ class SlicerInfo:
             "problems": list(self.problems),
             "warnings": list(self.warnings),
         }
+
 
 def probe_slicer(path: Path | str | None, *, adapter: str = "orca") -> SlicerInfo:
     """Run ``--help`` and learn the version and supported flags.

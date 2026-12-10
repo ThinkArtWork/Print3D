@@ -74,9 +74,7 @@ def import_reference(rt: Runtime, path: str, name: str, confirm: str) -> dict[st
         "mime": mime,
         "bytes": meta["bytes"],
         "sha256": meta["sha256"],
-        "hint": (
-            f"Now call model_write with reference={relative!r} and confirm='WRITE {name}'."
-        ),
+        "hint": (f"Now call model_write with reference={relative!r} and confirm='WRITE {name}'."),
     }
 
 

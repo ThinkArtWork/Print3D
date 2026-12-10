@@ -181,7 +181,7 @@ def probe_cad(cfg: LoadedConfig) -> dict[str, Any]:
         "hint": None
         if available
         else 'Install the CAD extra in that interpreter: `uv pip install "print3d[cad]"` '
-        "(or `pip install \"print3d[cad]\"`), or set cad.python to one that has it. "
+        '(or `pip install "print3d[cad]"`), or set cad.python to one that has it. '
         "Run `print3d doctor` to check.",
     }
 

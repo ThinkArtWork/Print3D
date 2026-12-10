@@ -120,7 +120,9 @@ def register_prompts(server: FastMCP, rt: Runtime) -> None:
         printer: str = "",
     ) -> str:
         target = printer or (
-            rt.loaded.config.printers[0].id if rt.loaded.config.printers else "the configured printer"
+            rt.loaded.config.printers[0].id
+            if rt.loaded.config.printers
+            else "the configured printer"
         )
         return (
             "Design a printable part with Print3D.\n\n"

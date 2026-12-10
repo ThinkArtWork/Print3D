@@ -24,6 +24,7 @@ def _profile_path(raw: str | Path, label: str) -> Path:
         )
     return path
 
+
 def resolve_profiles(target: TargetSettings) -> tuple[Path, Path, list[Path]]:
     """Return the machine, process and filament preset files for a target."""
     if not target.machine or not target.process:
@@ -42,6 +43,7 @@ def resolve_profiles(target: TargetSettings) -> tuple[Path, Path, list[Path]]:
         )
     return machine, process, filaments
 
+
 def _vendor_root(machine: Path) -> tuple[Path, Path]:
     """Return ``.../system/<Vendor>`` and its ``<Vendor>.json`` bundle."""
     vendor_dir = machine.parent.parent
@@ -53,12 +55,14 @@ def _vendor_root(machine: Path) -> tuple[Path, Path]:
         )
     return vendor_dir, bundle
 
+
 def _coerce_override(value: Any) -> Any:
     if isinstance(value, bool):
         return "1" if value else "0"
     if isinstance(value, (int, float)):
         return str(value)
     return value
+
 
 def requests_process_material(options: SliceOptions | None) -> bool:
     """True when options ask for anything besides a toolhead pin."""
@@ -72,6 +76,7 @@ def requests_process_material(options: SliceOptions | None) -> bool:
         for item in fields(options)
         if item.name != "toolhead"
     )
+
 
 @dataclass(slots=True)
 class PreparedProfiles:
@@ -100,6 +105,7 @@ class PreparedProfiles:
             "warnings": list(self.warnings),
         }
 
+
 def _expand_filaments(filaments: list[Path], toolhead: int, folder: Path) -> list[Path]:
     """Return one filament file per nozzle up to ``toolhead``.
 
@@ -118,6 +124,7 @@ def _expand_filaments(filaments: list[Path], toolhead: int, folder: Path) -> lis
         shutil.copyfile(base, target)
         expanded.append(target)
     return expanded
+
 
 def _prepare_standalone(
     *,
@@ -171,7 +178,9 @@ def _prepare_standalone(
         warnings=warnings,
     )
 
+
 _PROFILE_ASSET_SUFFIXES = (".stl", ".png", ".svg", ".3mf", ".gif", ".jpg", ".webp")
+
 
 def _copy_profile_tree(source: Path, destination: Path) -> None:
     """Copy a ``system`` profile tree, skipping the GUI assets.
@@ -191,6 +200,7 @@ def _copy_profile_tree(source: Path, destination: Path) -> None:
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, destination, ignore=_ignore, ignore_dangling_symlinks=True)
+
 
 def prepare_profiles(
     target: TargetSettings,
@@ -306,6 +316,7 @@ def prepare_profiles(
         warnings=warnings,
     )
 
+
 def _merge_preset(base: dict[str, Any], child: dict[str, Any]) -> dict[str, Any]:
     """Merge a child preset over its parent, recursively for nested tables."""
     merged = dict(base)
@@ -317,6 +328,7 @@ def _merge_preset(base: dict[str, Any], child: dict[str, Any]) -> dict[str, Any]
         else:
             merged[key] = value
     return merged
+
 
 def load_preset(
     path: Path,
@@ -352,6 +364,7 @@ def load_preset(
     data.pop("inherits", None)
     return data
 
+
 def _parse_ini_bed(text: str) -> tuple[float, float] | None:
     """Read PrusaSlicer's ``bed_shape = 0x0,250x0,...`` line."""
     match = re.search(r"^\s*bed_shape\s*=\s*(.+)$", text, re.MULTILINE)
@@ -369,6 +382,7 @@ def _parse_ini_bed(text: str) -> tuple[float, float] | None:
     xs = [point[0] for point in points]
     ys = [point[1] for point in points]
     return max(xs) - min(xs), max(ys) - min(ys)
+
 
 def parse_machine_bed(machine: Path) -> tuple[float, float] | None:
     """Extract the printable bed size from a machine preset (axis-aligned).

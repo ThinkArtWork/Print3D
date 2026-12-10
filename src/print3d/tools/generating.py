@@ -30,7 +30,7 @@ from ..errors import (
 )
 from ..evaluation import normalise_spec
 from ..evidence import evidence, size_spec
-from ..images import MAX_IMAGE_BYTES
+from ..images import validate_image_file
 from ..likeness import aspect_evidence
 from ..local_mesh import DEFAULT_TIMEOUT_S as LOCAL_GENERATION_TIMEOUT
 from ..local_mesh import run_local
@@ -50,18 +50,21 @@ from .common import (
     confirm_or_raise,
 )
 
-_VIEW_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+_VIEW_SUFFIXES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
 
 
-def _normalise_views(
-    images: list[Any], slots: tuple[str, ...]
-) -> list[tuple[str, Path]]:
+def _normalise_views(images: list[Any], slots: tuple[str, ...]) -> list[tuple[str, Path]]:
     """Map ``images`` to ``[(view, path)]`` in the provider's canonical order.
 
     A plain path list is read positionally as ``slots`` order (front, left,
     back, right); a dict list names each view explicitly with ``view`` and
     ``path`` (``image`` also works).  Views must be unique, the front view is
-    required, and every file must be a PNG/JPEG/WebP under 12 MB.
+    required, and every file must pass the shared image size and pixel limits.
     """
 
     if not slots:
@@ -77,9 +80,7 @@ def _normalise_views(
     if any(isinstance(item, str) for item in images) and not all(
         isinstance(item, str) for item in images
     ):
-        raise InvalidArgument(
-            "Do not mix plain paths and {view, path} entries; use one form"
-        )
+        raise InvalidArgument("Do not mix plain paths and {view, path} entries; use one form")
     try:
         entries = normalise_views(images, slots=slots, minimum=2, front_required=True)
     except ValueError as exc:
@@ -90,13 +91,6 @@ def _normalise_views(
     ordered: list[tuple[str, Path]] = []
     for view, raw in entries:
         path = _image_input(raw, hint='Call image(action="import") first or pass a valid path.')
-        if path.suffix.lower() not in _VIEW_SUFFIXES:
-            raise InvalidArgument(
-                f"Unsupported view image type: {path.suffix or 'none'}",
-                hint="Use PNG, JPEG or WebP.",
-            )
-        if path.stat().st_size > MAX_IMAGE_BYTES:
-            raise InvalidArgument(f"The view image {path.name} is larger than 12 MB")
         ordered.append((view, path))
     return ordered
 
@@ -133,9 +127,7 @@ def generate_cloud(
         )
     try:
         exact, uniform = (
-            target_spec(size_mm, max_dimension_mm)
-            if (size_mm or max_dimension_mm)
-            else (None, 0.0)
+            target_spec(size_mm, max_dimension_mm) if (size_mm or max_dimension_mm) else (None, 0.0)
         )
     except ValueError as exc:
         raise InvalidArgument(
@@ -166,10 +158,8 @@ def generate_cloud(
     image_path: Path | None = None
     if image:
         image_path = _image_input(
-            image, hint="Call image(action=\"import\") first or pass a valid path."
+            image, hint='Call image(action="import") first or pass a valid path.'
         )
-        if image_path.stat().st_size > MAX_IMAGE_BYTES:
-            raise InvalidArgument("The reference image is larger than 12 MB")
 
     views: list[tuple[str, Path]] = []
     views_check: dict[str, Any] | None = None
@@ -226,7 +216,11 @@ def generate_cloud(
     scale = float(raw_scale)
     budget = float(timeout_s or entry.get("timeout_s") or 600)
     poll_interval = float(entry.get("poll_interval_s") or 3.0)
-    mode = "multiview" if views else ("both" if prompt.strip() and image else ("image" if image else "text"))
+    mode = (
+        "multiview"
+        if views
+        else ("both" if prompt.strip() and image else ("image" if image else "text"))
+    )
 
     def work(job_id: str) -> dict[str, Any]:
         client = build_provider(
@@ -255,9 +249,7 @@ def generate_cloud(
             while True:
                 task = client.poll(task_id)
                 progress = max(5.0, min(float(task.progress or 5), 95.0)) / 100.0
-                rt.store.set_progress(
-                    job_id, progress, message=f"{provider}: {task.status}"
-                )
+                rt.store.set_progress(job_id, progress, message=f"{provider}: {task.status}")
                 if task.status == "success":
                     break
                 if task.status in {"failed", "cancelled"}:
@@ -363,8 +355,11 @@ def generate_cloud(
                         **(
                             {
                                 "views": [
-                                    {"view": view, "file": f"reference-{view}{path.suffix.lower()}",
-                                     "source_path": str(path)}
+                                    {
+                                        "view": view,
+                                        "file": f"reference-{view}{path.suffix.lower()}",
+                                        "source_path": str(path),
+                                    }
                                     for view, path in views
                                 ]
                             }
@@ -521,9 +516,7 @@ def generate_local(
             usage={"command": result.command, "duration_s": round(result.duration_s, 2)},
             checks=checks,
             reference=image_path,
-            reference_meta=(
-                {"source_path": str(image_path), "mode": mode} if image_path else None
-            ),
+            reference_meta=({"source_path": str(image_path), "mode": mode} if image_path else None),
             artifacts={"model.stl": Path(result.mesh)},
             kind="local",
             status="built",
@@ -660,9 +653,7 @@ def dispatch(
     )
 
 
-def scene_attach(
-    rt: Runtime, script: str, port: int, *, confirm: str = ""
-) -> dict[str, Any]:
+def scene_attach(rt: Runtime, script: str, port: int, *, confirm: str = "") -> dict[str, Any]:
     issues = check_blender_script(script) if script else []
     errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
     if errors:
@@ -685,9 +676,7 @@ def scene_attach(
     shot = rt.workspace.safe_path(
         f"cache/blender_attach/{secrets.token_hex(4)}.png", create_parents=True
     )
-    reply = blender_attach.execute(
-        script, port=port, timeout=30, screenshot=str(shot)
-    )
+    reply = blender_attach.execute(script, port=port, timeout=30, screenshot=str(shot))
     screenshot = reply.get("screenshot")
     return {
         "ok": bool(reply.get("ok")),
@@ -729,11 +718,7 @@ def scene_inspect(rt: Runtime, asset_id: str, revision: str) -> dict[str, Any]:
     manifest = assets.load(asset_id)
     target = revision or assets.latest_revision(manifest)
     record = next(
-        (
-            item
-            for item in manifest.get("revisions", [])
-            if item.get("revision") == target
-        ),
+        (item for item in manifest.get("revisions", []) if item.get("revision") == target),
         {},
     )
     return {
@@ -804,8 +789,8 @@ def _reference_preamble(entries: list[tuple[str, Path]]) -> str:
         "    import bpy as _p3d_bpy\n"
         "    for _p3d_view, _p3d_path in _P3D_REFERENCES:\n"
         "        _p3d_img = _p3d_bpy.data.images.load(_p3d_path, check_existing=True)\n"
-        "        _p3d_empty = _p3d_bpy.data.objects.new(f\"reference_{_p3d_view}\", None)\n"
-        "        _p3d_empty.empty_display_type = \"IMAGE\"\n"
+        '        _p3d_empty = _p3d_bpy.data.objects.new(f"reference_{_p3d_view}", None)\n'
+        '        _p3d_empty.empty_display_type = "IMAGE"\n'
         "        _p3d_empty.empty_display_size = 1.0\n"
         "        try:\n"
         "            _p3d_empty.data = _p3d_img\n"
@@ -813,7 +798,7 @@ def _reference_preamble(entries: list[tuple[str, Path]]) -> str:
         "            _p3d_empty.empty_image = _p3d_img\n"
         "        _p3d_bpy.context.scene.collection.objects.link(_p3d_empty)\n"
         "except Exception as _p3d_error:\n"
-        "    print(f\"Print3D: reference views were not added: {_p3d_error}\")\n"
+        '    print(f"Print3D: reference views were not added: {_p3d_error}")\n'
         "\n\n"
     )
 
@@ -981,586 +966,569 @@ def register(server: FastMCP, rt: Runtime) -> None:
 
 
 def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
-        def blender_run(
-            script: str,
-            confirm: str,
-            name: str = "",
-            asset_id: str = "",
-            image: str = "",
-            blender_path: str = "",
-            timeout_s: int = 0,
-            spec: dict[str, Any] | None = None,
-            render: str = "",
-            save_blend: bool = True,
-            cancel: threading.Event | None = None,
-            route: dict[str, Any] | None = None,
-            images: list[Any] | None = None,
-        ) -> dict[str, Any]:
-            try:
-                token = validate_asset_id(asset_id) if asset_id else validate_name(name)
-                expected = f"BLENDER {token}"
-                confirm_or_raise(confirm, expected)
+    def blender_run(
+        script: str,
+        confirm: str,
+        name: str = "",
+        asset_id: str = "",
+        image: str = "",
+        blender_path: str = "",
+        timeout_s: int = 0,
+        spec: dict[str, Any] | None = None,
+        render: str = "",
+        save_blend: bool = True,
+        cancel: threading.Event | None = None,
+        route: dict[str, Any] | None = None,
+        images: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            token = validate_asset_id(asset_id) if asset_id else validate_name(name)
+            expected = f"BLENDER {token}"
+            confirm_or_raise(confirm, expected)
 
-                render_options = render_spec(render) if render else None
-                issues = check_blender_script(script)
-                errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
-                if errors:
-                    raise InvalidArgument(
-                        "The bpy script failed safety checks; nothing was executed",
-                        details={"issues": errors},
-                    )
+            render_options = render_spec(render) if render else None
+            issues = check_blender_script(script)
+            errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
+            if errors:
+                raise InvalidArgument(
+                    "The bpy script failed safety checks; nothing was executed",
+                    details={"issues": errors},
+                )
 
-                assets = AssetStore(rt.workspace)
-                manifest = assets.load(asset_id) if asset_id else assets.create(name, kind="blender")
-                if manifest.get("kind") != "blender":
-                    raise InvalidArgument(
-                        f"Asset {manifest['asset_id']} was built with {manifest.get('kind') or 'build123d'}",
-                        hint="Use model_write/model_build for build123d assets, or pass name= to create a new Blender asset.",
-                    )
+            assets = AssetStore(rt.workspace)
+            manifest = assets.load(asset_id) if asset_id else assets.create(name, kind="blender")
+            if manifest.get("kind") != "blender":
+                raise InvalidArgument(
+                    f"Asset {manifest['asset_id']} was built with {manifest.get('kind') or 'build123d'}",
+                    hint="Use model_write/model_build for build123d assets, or pass name= to create a new Blender asset.",
+                )
 
-                image_path: Path | None = None
+            image_path: Path | None = None
+            if image:
+                image_path = _image_input(image, hint="Pass a PNG/JPEG/WebP path or omit image=.")
+            view_entries: list[tuple[str, Path]] = []
+            if images:
                 if image:
-                    image_path = _image_input(
-                        image, hint="Pass a PNG/JPEG/WebP path or omit image=."
+                    raise InvalidArgument(
+                        "Pass either image (one reference) or images (2-4 views), not both",
+                        hint="Use images=[front, left, back, right] with view names, or image= for one picture.",
                     )
-                view_entries: list[tuple[str, Path]] = []
-                if images:
-                    if image:
-                        raise InvalidArgument(
-                            "Pass either image (one reference) or images (2-4 views), not both",
-                            hint="Use images=[front, left, back, right] with view names, or image= for one picture.",
-                        )
-                    try:
-                        wanted = normalise_views(images)
-                    except ValueError as exc:
-                        raise InvalidArgument(
-                            str(exc),
-                            hint="Use the same view names as generate(images=...): front, left, back, right (front required).",
-                        ) from exc
-                    for view, raw in wanted:
-                        try:
-                            view_path = rt.workspace.safe_path(raw, must_exist=True)
-                        except Print3DError:
-                            view_path = _image_input(
-                                raw,
-                                hint=(
-                                    "Pass a workspace-relative path or call "
-                                    "image(action='import') first."
-                                ),
-                            )
-                        if view_path.suffix.lower() not in _VIEW_SUFFIXES:
-                            raise InvalidArgument(
-                                f"reference view {view!r} must be a PNG, JPEG or WebP image",
-                                details={"path": raw},
-                            )
-                        if view_path.stat().st_size > MAX_IMAGE_BYTES:
-                            raise InvalidArgument(
-                                f"The reference view {view_path.name} is larger than 12 MB"
-                            )
-                        view_entries.append((view, view_path))
-                    image_path = view_entries[0][1]
-
-                checks = summarise(issues)
-                spec_doc = normalise_spec(spec) if spec else None
                 try:
-                    route_record = normalise_route(route)
+                    wanted = normalise_views(images)
                 except ValueError as exc:
                     raise InvalidArgument(
                         str(exc),
-                        hint="Pass the record field returned by route as route=.",
+                        hint="Use the same view names as generate(images=...): front, left, back, right (front required).",
                     ) from exc
-                record = assets.add_revision(
-                    manifest["asset_id"],
-                    script,
-                    prompt="",
-                    model="blender",
-                    modeler="blender",
-                    checks={"policy": checks},
-                    reference=image_path,
-                    reference_meta=(
-                        {
-                            "source_path": rt.workspace.rel(image_path),
-                            "mode": "multiview",
-                            "views": [
-                                {
-                                    "view": view,
-                                    "file": f"reference-{view}{path.suffix.lower()}",
-                                    "source_path": rt.workspace.rel(path),
-                                }
-                                for view, path in view_entries
-                            ],
-                        }
-                        if view_entries
-                        else ({"source_path": str(image_path)} if image_path else None)
-                    ),
-                    artifacts={
-                        f"reference-{view}{path.suffix.lower()}": path
-                        for view, path in view_entries
-                    }
-                    or None,
-                    spec=spec_doc,
-                    kind="blender",
-                    route=route_record,
-                )
-                revision = record["revision"]
-                render_config = rt.loaded.config.render
-                workdir = rt.workspace.safe_path(
-                    f"cache/blender/{manifest['asset_id']}_{revision}_{secrets.token_hex(4)}",
-                    create_parents=True,
-                )
-                try:
-                    result = run_blender(
-                        _reference_preamble(view_entries) + script
-                        if view_entries
-                        else script,
-                        workdir=workdir,
-                        image=image_path,
-                        blender_path=blender_path or render_config.blender_path,
-                        timeout_s=float(timeout_s or render_config.timeout_s),
-                        render=render_options or "views",
-                        save_blend=save_blend,
-                        cancel=cancel,
-                    )
-                except Print3DError as exc:
-                    assets.fail_revision(
-                        manifest["asset_id"], revision, error=exc.message, hint=exc.hint
-                    )
-                    return {
-                        **tool_error(exc),
-                        "writes_performed": True,
-                        "asset_id": manifest["asset_id"],
-                        "revision": revision,
-                    }
-
-                if not result.ok:
-                    assets.fail_revision(
-                        manifest["asset_id"],
-                        revision,
-                        error=result.error or "Blender build failed",
-                        hint=result.hint,
-                        build=result.to_dict(),
-                    )
-                    return {
-                        "ok": False,
-                        "writes_performed": True,
-                        "asset_id": manifest["asset_id"],
-                        "revision": revision,
-                        **result.to_dict(),
-                        "stdout_tail": result.stdout[-1500:],
-                        "stderr_tail": result.stderr[-1500:],
-                        "hint": (
-                            "Read stderr_tail, fix scene.py, then call blender_scene(action='build') again "
-                            "with asset_id to add the next revision."
+                for view, raw in wanted:
+                    try:
+                        view_path = rt.workspace.safe_path(raw, must_exist=True)
+                    except Print3DError:
+                        view_path = Path(raw).expanduser().resolve()
+                    view_path = validate_image_file(
+                        view_path,
+                        hint=(
+                            "Pass a workspace-relative path or call image(action='import') first."
                         ),
-                    }
+                        label=f"reference view {view!r}",
+                    )
+                    view_entries.append((view, view_path))
+                image_path = view_entries[0][1]
 
-                stored: dict[str, Path] = {}
-                for stored_name, value in result.artifacts.items():
-                    path = Path(value)
-                    if path.is_file():
-                        stored[Path(stored_name).name] = path
+            checks = summarise(issues)
+            spec_doc = normalise_spec(spec) if spec else None
+            try:
+                route_record = normalise_route(route)
+            except ValueError as exc:
+                raise InvalidArgument(
+                    str(exc),
+                    hint="Pass the record field returned by route as route=.",
+                ) from exc
+            record = assets.add_revision(
+                manifest["asset_id"],
+                script,
+                prompt="",
+                model="blender",
+                modeler="blender",
+                checks={"policy": checks},
+                reference=image_path,
+                reference_meta=(
+                    {
+                        "source_path": rt.workspace.rel(image_path),
+                        "mode": "multiview",
+                        "views": [
+                            {
+                                "view": view,
+                                "file": f"reference-{view}{path.suffix.lower()}",
+                                "source_path": rt.workspace.rel(path),
+                            }
+                            for view, path in view_entries
+                        ],
+                    }
+                    if view_entries
+                    else ({"source_path": str(image_path)} if image_path else None)
+                ),
+                artifacts={
+                    f"reference-{view}{path.suffix.lower()}": path for view, path in view_entries
+                }
+                or None,
+                spec=spec_doc,
+                kind="blender",
+                route=route_record,
+            )
+            revision = record["revision"]
+            render_config = rt.loaded.config.render
+            workdir = rt.workspace.safe_path(
+                f"cache/blender/{manifest['asset_id']}_{revision}_{secrets.token_hex(4)}",
+                create_parents=True,
+            )
+            try:
+                result = run_blender(
+                    _reference_preamble(view_entries) + script if view_entries else script,
+                    workdir=workdir,
+                    image=image_path,
+                    blender_path=blender_path or render_config.blender_path,
+                    timeout_s=float(timeout_s or render_config.timeout_s),
+                    render=render_options or "views",
+                    save_blend=save_blend,
+                    cancel=cancel,
+                )
+            except Print3DError as exc:
+                assets.fail_revision(
+                    manifest["asset_id"], revision, error=exc.message, hint=exc.hint
+                )
+                return {
+                    **tool_error(exc),
+                    "writes_performed": True,
+                    "asset_id": manifest["asset_id"],
+                    "revision": revision,
+                }
+
+            if not result.ok:
+                assets.fail_revision(
+                    manifest["asset_id"],
+                    revision,
+                    error=result.error or "Blender build failed",
+                    hint=result.hint,
+                    build=result.to_dict(),
+                )
+                return {
+                    "ok": False,
+                    "writes_performed": True,
+                    "asset_id": manifest["asset_id"],
+                    "revision": revision,
+                    **result.to_dict(),
+                    "stdout_tail": result.stdout[-1500:],
+                    "stderr_tail": result.stderr[-1500:],
+                    "hint": (
+                        "Read stderr_tail, fix scene.py, then call blender_scene(action='build') again "
+                        "with asset_id to add the next revision."
+                    ),
+                }
+
+            stored: dict[str, Path] = {}
+            for stored_name, value in result.artifacts.items():
+                path = Path(value)
+                if path.is_file():
+                    stored[Path(stored_name).name] = path
+            assets.record_build(
+                manifest["asset_id"],
+                revision,
+                build=result.to_dict(),
+                artifacts=stored,
+                status="built",
+            )
+
+            stl_path = Path(
+                stored.get("model.stl")
+                or assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
+            )
+            pkg = evidence(stl_path, checks=result.checks, spec=spec_doc)
+            viewer = _asset_viewer(
+                rt,
+                assets,
+                assets.load(manifest["asset_id"]),
+                selected=revision,
+            )
+            routing = None
+            if route_record:
+                latest = assets.revision_record(assets.load(manifest["asset_id"]), revision)
+                routing = route_check(latest)
+            return {
+                "ok": True,
+                "writes_performed": True,
+                "asset_id": manifest["asset_id"],
+                "revision": revision,
+                **result.to_dict(),
+                "artifacts": sorted(stored),
+                "stdout_tail": result.stdout[-1500:],
+                "stderr_tail": result.stderr[-1500:],
+                "evidence": pkg,
+                "route": record.get("route") or {},
+                **({"route_check": routing} if routing else {}),
+                **viewer,
+                "hint": (
+                    "Review evidence and checks, open viewer_file, or call model_preview. "
+                    "Render images are listed in artifacts; pass spec= to have declared "
+                    "dimensions checked against the built mesh."
+                ),
+            }
+        except Print3DError as exc:
+            return tool_error(exc)
+
+    @server.tool(
+        name="blender_scene",
+        description=(
+            "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build "
+            "is the headless pipeline (script/confirm/spec/render/save_blend arguments); "
+            "background=True submits it as a job and returns job_id, and action='cancel' "
+            "with confirm='CANCEL <job_id>' stops that job's process. Pass "
+            "script= for raw bpy, or ops=[{...}, ...] for a reviewed operation program "
+            "that compiles to the same bpy script; action='ops' lists the verbs, their "
+            "keys and examples. attach pings the optional GUI bridge on "
+            "127.0.0.1:9876 (install blender_addon.py in Blender); without a "
+            "script it is a read-only probe, with script/ops it runs in the live "
+            "session and needs confirm='ATTACH <port>'. rollback re-opens an "
+            "earlier revision and closes later built ones; confirm must be "
+            "'ROLLBACK <asset_id>'. inspect returns a revision's facts, checks "
+            "and render evidence without doing work. Optional route= stores the "
+            "decision from the route tool and the result then reports a "
+            "route_check against the built scene. Optional images= attaches 2-4 "
+            "reference views (front, left, back, right; front required): each is "
+            "stored on the revision and added to the scene as a viewport-only image "
+            "empty, never as geometry."
+        ),
+    )
+    def blender_scene(
+        action: str = "build",
+        script: str = "",
+        ops: list[dict[str, Any]] | None = None,
+        name: str = "",
+        asset_id: str = "",
+        confirm: str = "",
+        image: str = "",
+        blender_path: str = "",
+        timeout_s: int = 0,
+        render: str = "",
+        save_blend: bool = True,
+        spec: dict[str, Any] | None = None,
+        revision: str = "",
+        port: int = blender_attach.DEFAULT_PORT,
+        background: bool = False,
+        job_id: str = "",
+        route: dict[str, Any] | None = None,
+        images: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        return scene_dispatch(
+            rt,
+            blender_run,
+            action,
+            script=script,
+            ops=ops,
+            name=name,
+            asset_id=asset_id,
+            confirm=confirm,
+            image=image,
+            blender_path=blender_path,
+            timeout_s=timeout_s,
+            render=render,
+            save_blend=save_blend,
+            spec=spec,
+            revision=revision,
+            port=port,
+            background=background,
+            job_id=job_id,
+            route=route,
+            images=images,
+        )
+
+
+def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
+    @server.tool(
+        name="mesh_fit",
+        description=(
+            "Fit an existing STL/GLB/OBJ mesh to a real millimetre size and turn "
+            "it into a versioned Print3D asset. This is the finishing step for "
+            "image-to-3D: keep the generated shape, repair it, scale it, seat it on "
+            "z=0, centre it, decimate to a preview-friendly triangle budget, then "
+            "export STL/GLB and a named viewer. Sizing is explicit: pass "
+            "size_mm=[x,y,z] for an exact envelope (non-uniform scale), or "
+            "max_dimension_mm=<longest side> to scale uniformly and preserve the "
+            "image proportions. Pass source= for a file path, or asset_id= (plus "
+            "optional revision=) to use an asset's stored model.stl. WRITES files "
+            "and runs Blender: confirm must be exactly 'FIT <name>'."
+        ),
+    )
+    def mesh_fit(
+        name: str,
+        confirm: str,
+        size_mm: list[float] | None = None,
+        max_dimension_mm: float = 0.0,
+        source: str = "",
+        asset_id: str = "",
+        revision: str = "",
+        max_triangles: int = DEFAULT_MAX_TRIANGLES,
+        image: str = "",
+        blender_path: str = "",
+        timeout_s: int = 0,
+    ) -> dict[str, Any]:
+        name = validate_name(name)
+        expected = f"FIT {name}"
+        confirm_or_raise(confirm, expected)
+        if bool(source) == bool(asset_id):
+            raise InvalidArgument(
+                "Pass exactly one of source= or asset_id=",
+                hint="source= is a STL/GLB/OBJ path; asset_id= fits a stored asset revision.",
+            )
+        try:
+            exact, uniform = target_spec(size_mm, max_dimension_mm)
+        except ValueError as exc:
+            raise InvalidArgument(
+                str(exc),
+                hint="Use size_mm=[x,y,z] for an exact envelope, or max_dimension_mm for uniform scaling.",
+            ) from None
+        if not 1_000 <= int(max_triangles) <= 400_000:
+            raise InvalidArgument(
+                "max_triangles must be between 1000 and 400000",
+                details={"max_triangles": max_triangles},
+            )
+
+        assets = AssetStore(rt.workspace)
+        origin: dict[str, Any]
+        if asset_id:
+            source_asset = assets.load(validate_asset_id(asset_id))
+            chosen = revision or assets.latest_revision(source_asset)
+            known = {item.get("revision") for item in source_asset.get("revisions", [])}
+            if not chosen or chosen not in known:
+                raise NotFound(
+                    f"Revision {revision!r} not found on {source_asset['asset_id']}",
+                    details={"available": sorted(v for v in known if v)},
+                )
+            source_path = assets.revision_dir(source_asset["asset_id"], chosen) / "model.stl"
+            if not source_path.is_file():
+                raise NotFound(
+                    f"Stored model.stl not found for {source_asset['asset_id']} {chosen}",
+                    hint="Fit the source file directly with source= instead.",
+                )
+            origin = {
+                "asset_id": source_asset["asset_id"],
+                "revision": chosen,
+                "name": source_asset.get("name", ""),
+            }
+        else:
+            source_path = Path(source).expanduser().resolve()
+            if not source_path.is_file():
+                raise NotFound(
+                    f"Mesh not found: {source_path}",
+                    hint="Pass an existing .stl, .glb, .gltf or .obj file.",
+                )
+            if source_path.suffix.lower() not in SUPPORTED_SUFFIXES:
+                raise InvalidArgument(
+                    f"Unsupported mesh format: {source_path.suffix or '(none)'}",
+                    hint="Supported: " + ", ".join(sorted(SUPPORTED_SUFFIXES)),
+                )
+            origin = {"path": str(source_path)}
+
+        script = fit_script(
+            source_path,
+            exact,
+            int(max_triangles),
+            max_dimension_mm=uniform,
+        )
+        issues = check_blender_script(script)
+        errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
+        if errors:
+            raise InvalidArgument(
+                "The generated fit script failed safety checks; nothing was executed",
+                details={"issues": errors},
+            )
+
+        image_path: Path | None = None
+        if image:
+            image_path = _image_input(image, hint="Pass a PNG/JPEG/WebP path or omit image=.")
+
+        manifest = assets.create(name, kind="blender")
+        record = assets.add_revision(
+            manifest["asset_id"],
+            script,
+            prompt=(
+                f"Fit {source_path.name} to "
+                + (
+                    f"{exact[0]:g} × {exact[1]:g} × {exact[2]:g} mm"
+                    if exact
+                    else f"a {uniform:g} mm longest side (uniform)"
+                )
+                + f" with at most {int(max_triangles)} triangles"
+            ),
+            model="mesh_fit",
+            modeler="mesh_fit",
+            checks={"policy": summarise(issues)},
+            reference=image_path,
+            reference_meta={"source_path": str(image_path)} if image_path else None,
+            kind="blender",
+        )
+        revision = record["revision"]
+        render_config = rt.loaded.config.render
+        workdir = rt.workspace.safe_path(
+            f"cache/mesh_fit/{manifest['asset_id']}_{revision}_{secrets.token_hex(4)}",
+            create_parents=True,
+        )
+        try:
+            result = run_blender(
+                script,
+                workdir=workdir,
+                image=image_path,
+                blender_path=blender_path or render_config.blender_path,
+                timeout_s=float(timeout_s or render_config.timeout_s),
+                render="none",
+                save_blend=False,
+            )
+        except Exception as exc:
+            assets.fail_revision(
+                manifest["asset_id"],
+                revision,
+                error=str(exc) or exc.__class__.__name__,
+                hint=getattr(exc, "hint", None),
+            )
+            raise
+
+        stored: dict[str, Path] = {}
+        if not result.ok:
+            # A failed Blender run may still leave a partial STL behind.  Recording
+            # it as a build would let the failure shadow the last usable revision.
+            assets.fail_revision(
+                manifest["asset_id"],
+                revision,
+                error=result.error or "Blender mesh fit failed",
+                hint=result.hint,
+                build=result.to_dict(),
+            )
+        else:
+            for stored_name, value in result.artifacts.items():
+                path = Path(value)
+                if path.is_file():
+                    stored[Path(stored_name).name] = path
+            if stored:
                 assets.record_build(
                     manifest["asset_id"],
                     revision,
                     build=result.to_dict(),
                     artifacts=stored,
-                    status="built",
                 )
 
-                stl_path = Path(
-                    stored.get("model.stl")
-                    or assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
-                )
-                pkg = evidence(stl_path, checks=result.checks, spec=spec_doc)
-                viewer = _asset_viewer(
-                    rt,
-                    assets,
-                    assets.load(manifest["asset_id"]),
-                    selected=revision,
-                )
-                routing = None
-                if route_record:
-                    latest = assets.revision_record(assets.load(manifest["asset_id"]), revision)
-                    routing = route_check(latest)
-                return {
-                    "ok": True,
-                    "writes_performed": True,
-                    "asset_id": manifest["asset_id"],
-                    "revision": revision,
-                    **result.to_dict(),
-                    "artifacts": sorted(stored),
-                    "stdout_tail": result.stdout[-1500:],
-                    "stderr_tail": result.stderr[-1500:],
-                    "evidence": pkg,
-                    "route": record.get("route") or {},
-                    **({"route_check": routing} if routing else {}),
-                    **viewer,
-                    "hint": (
-                        "Review evidence and checks, open viewer_file, or call model_preview. "
-                        "Render images are listed in artifacts; pass spec= to have declared "
-                        "dimensions checked against the built mesh."
-                    ),
-                }
-            except Print3DError as exc:
-                return tool_error(exc)
-
-        @server.tool(
-            name="blender_scene",
-            description=(
-                "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build "
-                "is the headless pipeline (script/confirm/spec/render/save_blend arguments); "
-                "background=True submits it as a job and returns job_id, and action='cancel' "
-                "with confirm='CANCEL <job_id>' stops that job's process. Pass "
-                "script= for raw bpy, or ops=[{...}, ...] for a reviewed operation program "
-                "that compiles to the same bpy script; action='ops' lists the verbs, their "
-                "keys and examples. attach pings the optional GUI bridge on "
-                "127.0.0.1:9876 (install blender_addon.py in Blender); without a "
-                "script it is a read-only probe, with script/ops it runs in the live "
-                "session and needs confirm='ATTACH <port>'. rollback re-opens an "
-                "earlier revision and closes later built ones; confirm must be "
-                "'ROLLBACK <asset_id>'. inspect returns a revision's facts, checks "
-                "and render evidence without doing work. Optional route= stores the "
-                "decision from the route tool and the result then reports a "
-                "route_check against the built scene. Optional images= attaches 2-4 "
-                "reference views (front, left, back, right; front required): each is "
-                "stored on the revision and added to the scene as a viewport-only image "
-                "empty, never as geometry."
-            ),
-        )
-        def blender_scene(
-            action: str = "build",
-            script: str = "",
-            ops: list[dict[str, Any]] | None = None,
-            name: str = "",
-            asset_id: str = "",
-            confirm: str = "",
-            image: str = "",
-            blender_path: str = "",
-            timeout_s: int = 0,
-            render: str = "",
-            save_blend: bool = True,
-            spec: dict[str, Any] | None = None,
-            revision: str = "",
-            port: int = blender_attach.DEFAULT_PORT,
-            background: bool = False,
-            job_id: str = "",
-            route: dict[str, Any] | None = None,
-            images: list[Any] | None = None,
-        ) -> dict[str, Any]:
-            return scene_dispatch(
-                rt,
-                blender_run,
-                action,
-                script=script,
-                ops=ops,
-                name=name,
-                asset_id=asset_id,
-                confirm=confirm,
-                image=image,
-                blender_path=blender_path,
-                timeout_s=timeout_s,
-                render=render,
-                save_blend=save_blend,
-                spec=spec,
-                revision=revision,
-                port=port,
-                background=background,
-                job_id=job_id,
-                route=route,
-                images=images,
-            )
-
-
-
-def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="mesh_fit",
-            description=(
-                "Fit an existing STL/GLB/OBJ mesh to a real millimetre size and turn "
-                "it into a versioned Print3D asset. This is the finishing step for "
-                "image-to-3D: keep the generated shape, repair it, scale it, seat it on "
-                "z=0, centre it, decimate to a preview-friendly triangle budget, then "
-                "export STL/GLB and a named viewer. Sizing is explicit: pass "
-                "size_mm=[x,y,z] for an exact envelope (non-uniform scale), or "
-                "max_dimension_mm=<longest side> to scale uniformly and preserve the "
-                "image proportions. Pass source= for a file path, or asset_id= (plus "
-                "optional revision=) to use an asset's stored model.stl. WRITES files "
-                "and runs Blender: confirm must be exactly 'FIT <name>'."
-            ),
-        )
-        def mesh_fit(
-            name: str,
-            confirm: str,
-            size_mm: list[float] | None = None,
-            max_dimension_mm: float = 0.0,
-            source: str = "",
-            asset_id: str = "",
-            revision: str = "",
-            max_triangles: int = DEFAULT_MAX_TRIANGLES,
-            image: str = "",
-            blender_path: str = "",
-            timeout_s: int = 0,
-        ) -> dict[str, Any]:
-            name = validate_name(name)
-            expected = f"FIT {name}"
-            confirm_or_raise(confirm, expected)
-            if bool(source) == bool(asset_id):
-                raise InvalidArgument(
-                    "Pass exactly one of source= or asset_id=",
-                    hint="source= is a STL/GLB/OBJ path; asset_id= fits a stored asset revision.",
-                )
-            try:
-                exact, uniform = target_spec(size_mm, max_dimension_mm)
-            except ValueError as exc:
-                raise InvalidArgument(
-                    str(exc),
-                    hint="Use size_mm=[x,y,z] for an exact envelope, or max_dimension_mm for uniform scaling.",
-                ) from None
-            if not 1_000 <= int(max_triangles) <= 400_000:
-                raise InvalidArgument(
-                    "max_triangles must be between 1000 and 400000",
-                    details={"max_triangles": max_triangles},
-                )
-
-            assets = AssetStore(rt.workspace)
-            origin: dict[str, Any]
-            if asset_id:
-                source_asset = assets.load(validate_asset_id(asset_id))
-                chosen = revision or assets.latest_revision(source_asset)
-                known = {item.get("revision") for item in source_asset.get("revisions", [])}
-                if not chosen or chosen not in known:
-                    raise NotFound(
-                        f"Revision {revision!r} not found on {source_asset['asset_id']}",
-                        details={"available": sorted(v for v in known if v)},
+        viewer: dict[str, Any] = {}
+        accuracy: dict[str, Any] | None = None
+        aspect: dict[str, Any] | None = None
+        if result.ok:
+            stl_path = assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
+            if stl_path.is_file():
+                try:
+                    accuracy = evidence(
+                        stl_path,
+                        checks=result.checks,
+                        spec=size_spec(exact, uniform),
                     )
-                source_path = assets.revision_dir(source_asset["asset_id"], chosen) / "model.stl"
-                if not source_path.is_file():
-                    raise NotFound(
-                        f"Stored model.stl not found for {source_asset['asset_id']} {chosen}",
-                        hint="Fit the source file directly with source= instead.",
-                    )
-                origin = {
-                    "asset_id": source_asset["asset_id"],
-                    "revision": chosen,
-                    "name": source_asset.get("name", ""),
-                }
-            else:
-                source_path = Path(source).expanduser().resolve()
-                if not source_path.is_file():
-                    raise NotFound(
-                        f"Mesh not found: {source_path}",
-                        hint="Pass an existing .stl, .glb, .gltf or .obj file.",
-                    )
-                if source_path.suffix.lower() not in SUPPORTED_SUFFIXES:
-                    raise InvalidArgument(
-                        f"Unsupported mesh format: {source_path.suffix or '(none)'}",
-                        hint="Supported: " + ", ".join(sorted(SUPPORTED_SUFFIXES)),
-                    )
-                origin = {"path": str(source_path)}
-
-            script = fit_script(
-                source_path,
-                exact,
-                int(max_triangles),
-                max_dimension_mm=uniform,
-            )
-            issues = check_blender_script(script)
-            errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
-            if errors:
-                raise InvalidArgument(
-                    "The generated fit script failed safety checks; nothing was executed",
-                    details={"issues": errors},
-                )
-
-            image_path: Path | None = None
-            if image:
-                image_path = _image_input(
-                    image, hint="Pass a PNG/JPEG/WebP path or omit image=."
-                )
-
-            manifest = assets.create(name, kind="blender")
-            record = assets.add_revision(
-                manifest["asset_id"],
-                script,
-                prompt=(
-                    f"Fit {source_path.name} to "
-                    + (
-                        f"{exact[0]:g} × {exact[1]:g} × {exact[2]:g} mm"
-                        if exact
-                        else f"a {uniform:g} mm longest side (uniform)"
-                    )
-                    + f" with at most {int(max_triangles)} triangles"
-                ),
-                model="mesh_fit",
-                modeler="mesh_fit",
-                checks={"policy": summarise(issues)},
-                reference=image_path,
-                reference_meta={"source_path": str(image_path)} if image_path else None,
-                kind="blender",
-            )
-            revision = record["revision"]
-            render_config = rt.loaded.config.render
-            workdir = rt.workspace.safe_path(
-                f"cache/mesh_fit/{manifest['asset_id']}_{revision}_{secrets.token_hex(4)}",
-                create_parents=True,
-            )
-            try:
-                result = run_blender(
-                    script,
-                    workdir=workdir,
-                    image=image_path,
-                    blender_path=blender_path or render_config.blender_path,
-                    timeout_s=float(timeout_s or render_config.timeout_s),
-                    render="none",
-                    save_blend=False,
-                )
-            except Exception as exc:
-                assets.fail_revision(
-                    manifest["asset_id"],
-                    revision,
-                    error=str(exc) or exc.__class__.__name__,
-                    hint=getattr(exc, "hint", None),
-                )
-                raise
-
-            stored: dict[str, Path] = {}
-            if not result.ok:
-                # A failed Blender run may still leave a partial STL behind.  Recording
-                # it as a build would let the failure shadow the last usable revision.
-                assets.fail_revision(
-                    manifest["asset_id"],
-                    revision,
-                    error=result.error or "Blender mesh fit failed",
-                    hint=result.hint,
-                    build=result.to_dict(),
-                )
-            else:
-                for stored_name, value in result.artifacts.items():
-                    path = Path(value)
-                    if path.is_file():
-                        stored[Path(stored_name).name] = path
-                if stored:
-                    assets.record_build(
-                        manifest["asset_id"],
-                        revision,
-                        build=result.to_dict(),
-                        artifacts=stored,
-                    )
-
-            viewer: dict[str, Any] = {}
-            accuracy: dict[str, Any] | None = None
-            aspect: dict[str, Any] | None = None
-            if result.ok:
-                stl_path = assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
-                if stl_path.is_file():
+                except Exception as exc:  # evidence failure must not hide built geometry
+                    accuracy = {
+                        "verdict": "needs_evidence",
+                        "error": str(exc) or exc.__class__.__name__,
+                    }
+                if image:
                     try:
-                        accuracy = evidence(
+                        aspect = aspect_evidence(
                             stl_path,
-                            checks=result.checks,
-                            spec=size_spec(exact, uniform),
+                            rt.workspace.safe_path(image, must_exist=True),
+                            rt.workspace.safe_path(
+                                f"cache/masks/{manifest['asset_id']}_{revision}_aspect.png",
+                                create_parents=True,
+                            ),
                         )
-                    except Exception as exc:  # evidence failure must not hide built geometry
-                        accuracy = {
+                    except Exception as exc:  # proportion evidence is advisory
+                        aspect = {
                             "verdict": "needs_evidence",
                             "error": str(exc) or exc.__class__.__name__,
                         }
-                    if image:
-                        try:
-                            aspect = aspect_evidence(
-                                stl_path,
-                                rt.workspace.safe_path(image, must_exist=True),
-                                rt.workspace.safe_path(
-                                    "cache/masks/"
-                                    f"{manifest['asset_id']}_{revision}_aspect.png",
-                                    create_parents=True,
-                                ),
-                            )
-                        except Exception as exc:  # proportion evidence is advisory
-                            aspect = {
-                                "verdict": "needs_evidence",
-                                "error": str(exc) or exc.__class__.__name__,
-                            }
-                viewer = _asset_viewer(
-                    rt,
-                    assets,
-                    assets.load(manifest["asset_id"]),
-                    selected=revision,
-                )
+            viewer = _asset_viewer(
+                rt,
+                assets,
+                assets.load(manifest["asset_id"]),
+                selected=revision,
+            )
 
-            if not result.ok:
-                hint = "Read stderr_tail, check the source mesh, then call mesh_fit again."
-            elif accuracy and accuracy.get("verdict") == "fail":
+        if not result.ok:
+            hint = "Read stderr_tail, check the source mesh, then call mesh_fit again."
+        elif accuracy and accuracy.get("verdict") == "fail":
+            hint = (
+                "The fitted mesh failed the automatic accuracy gate: read accuracy.spec "
+                "for the size deviation, then refit or fix the source mesh."
+            )
+        else:
+            hint = (
+                "Open viewer_file to inspect the fitted mesh; accuracy already ran "
+                "geometry/printability checks. Use model_likeness for the reference view."
+            )
+            if aspect and aspect.get("verdict") == "warn":
                 hint = (
-                    "The fitted mesh failed the automatic accuracy gate: read accuracy.spec "
-                    "for the size deviation, then refit or fix the source mesh."
+                    "The fitted proportions drifted from the reference picture: read "
+                    "aspect.reference_ratio and aspect.model_ratio, then refit with "
+                    "size_mm=[x,y,z] or treat the result as silhouette evidence only."
                 )
-            else:
-                hint = (
-                    "Open viewer_file to inspect the fitted mesh; accuracy already ran "
-                    "geometry/printability checks. Use model_likeness for the reference view."
-                )
-                if aspect and aspect.get("verdict") == "warn":
-                    hint = (
-                        "The fitted proportions drifted from the reference picture: read "
-                        "aspect.reference_ratio and aspect.model_ratio, then refit with "
-                        "size_mm=[x,y,z] or treat the result as silhouette evidence only."
-                    )
-            return {
-                "ok": result.ok,
-                "writes_performed": True,
-                "asset_id": manifest["asset_id"],
-                "revision": revision,
-                "engine": "blender",
-                "source": origin,
-                "requested_size_mm": list(exact) if exact else None,
-                "max_dimension_mm": uniform or None,
-                "max_triangles": int(max_triangles),
-                "exit_code": result.exit_code,
-                "duration_s": round(result.duration_s, 2),
-                "timed_out": result.timed_out,
-                "checks": result.checks,
-                "accuracy": accuracy,
-                "aspect": aspect,
-                "artifacts": sorted(stored),
-                "error": result.error,
-                "stdout_tail": result.stdout[-1500:],
-                "stderr_tail": result.stderr[-1500:],
-                **viewer,
-                "hint": hint,
-            }
+        return {
+            "ok": result.ok,
+            "writes_performed": True,
+            "asset_id": manifest["asset_id"],
+            "revision": revision,
+            "engine": "blender",
+            "source": origin,
+            "requested_size_mm": list(exact) if exact else None,
+            "max_dimension_mm": uniform or None,
+            "max_triangles": int(max_triangles),
+            "exit_code": result.exit_code,
+            "duration_s": round(result.duration_s, 2),
+            "timed_out": result.timed_out,
+            "checks": result.checks,
+            "accuracy": accuracy,
+            "aspect": aspect,
+            "artifacts": sorted(stored),
+            "error": result.error,
+            "stdout_tail": result.stdout[-1500:],
+            "stderr_tail": result.stderr[-1500:],
+            **viewer,
+            "hint": hint,
+        }
 
 
 def _register_generate(server: FastMCP, rt: Runtime) -> None:
-        @server.tool(
-            name="generate",
-            description=(
-                "Cloud/local generation entry point: action=cloud|local. Provider and "
-                "prompt/image are required, or images=[2-4 views: front required, "
-                "then left/back/right] for multiview (tripo and hunyuan adapters; "
-                "hunyuan_openai has no multiview API). images cannot be combined "
-                "with prompt/image. Cloud accepts options={size_mm, max_dimension_mm, "
-                "max_triangles, timeout_s}, local accepts options={timeout_s}. "
-                "confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
-            ),
+    @server.tool(
+        name="generate",
+        description=(
+            "Cloud/local generation entry point: action=cloud|local. Provider and "
+            "prompt/image are required, or images=[2-4 views: front required, "
+            "then left/back/right] for multiview (tripo and hunyuan adapters; "
+            "hunyuan_openai has no multiview API). images cannot be combined "
+            "with prompt/image. Cloud accepts options={size_mm, max_dimension_mm, "
+            "max_triangles, timeout_s}, local accepts options={timeout_s}. "
+            "confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
+        ),
+    )
+    def generate(
+        action: str = "cloud",
+        provider: str = "",
+        name: str = "",
+        confirm: str = "",
+        prompt: str = "",
+        image: str = "",
+        images: list[Any] | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return dispatch(
+            rt,
+            action,
+            provider,
+            name,
+            confirm,
+            prompt=prompt,
+            image=image,
+            images=images,
+            options=options,
         )
-        def generate(
-            action: str = "cloud",
-            provider: str = "",
-            name: str = "",
-            confirm: str = "",
-            prompt: str = "",
-            image: str = "",
-            images: list[Any] | None = None,
-            options: dict[str, Any] | None = None,
-        ) -> dict[str, Any]:
-            return dispatch(
-                rt,
-                action,
-                provider,
-                name,
-                confirm,
-                prompt=prompt,
-                image=image,
-                images=images,
-                options=options,
-            )

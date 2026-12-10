@@ -37,7 +37,9 @@ def asset_export(
     # Scripts are diagnostics: a pending revision still has one.  Built files
     # are geometry and go through the stricter predicate.
     target = revision or (
-        assets.latest_written(manifest) if artifact == "script" else assets.latest_revision(manifest)
+        assets.latest_written(manifest)
+        if artifact == "script"
+        else assets.latest_revision(manifest)
     )
     if not target:
         raise InvalidArgument(f"Asset {asset_id} has no revisions")
@@ -188,12 +190,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "built": item.get("status") == "built"
                     or bool((item.get("build") or {}).get("ok")),
                     "bbox_mm": ((item.get("build") or {}).get("checks") or {}).get("bbox_mm"),
-                    "volume_mm3": ((item.get("build") or {}).get("checks") or {}).get(
-                        "volume_mm3"
-                    ),
-                    "volume_cm3": ((item.get("build") or {}).get("checks") or {}).get(
-                        "volume_cm3"
-                    ),
+                    "volume_mm3": ((item.get("build") or {}).get("checks") or {}).get("volume_mm3"),
+                    "volume_cm3": ((item.get("build") or {}).get("checks") or {}).get("volume_cm3"),
                     "artifacts": sorted(item.get("artifacts", {})),
                     "drawing": sorted((item.get("drawing") or {}).get("files") or {}),
                     "input": (item.get("build") or {}).get("input"),
@@ -209,7 +207,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
             "params": params,
             "reference": (params.get("reference") or {}).get("file"),
         }
-
 
     @server.tool(
         name="job_status",

@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from .images import validate_image_file
 from .likeness import derive_mask
 
 RESAMPLE = 96
@@ -37,6 +38,11 @@ MISMATCH = 0.30
 def _foreground(path: Path, scratch: Path) -> tuple[np.ndarray | None, np.ndarray]:
     """Return (silhouette, rgb pixels) for one view; silhouette may be ``None``."""
 
+    validate_image_file(
+        path,
+        hint="Resize the view image first; the pixel limit protects memory.",
+        label=f"reference view {path.name!r}",
+    )
     with Image.open(path) as image:
         rgb = np.asarray(image.convert("RGB"))
     mask = None
@@ -233,7 +239,5 @@ def normalise_views(
         seen.add(view)
         ordered.append((view, raw_path))
     if front_required and "front" not in seen:
-        raise ValueError(
-            "A front view is required; name it {\"view\": \"front\", ...} or put it first"
-        )
+        raise ValueError('A front view is required; name it {"view": "front", ...} or put it first')
     return ordered

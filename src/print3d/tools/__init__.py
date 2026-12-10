@@ -80,11 +80,7 @@ class _ToolRegistrationPolicy:
             return lambda fn: fn
         if isinstance(name, str) and not allows(self.tier, name):
             return lambda fn: fn
-        if (
-            self._supports_annotations
-            and isinstance(name, str)
-            and "annotations" not in kwargs
-        ):
+        if self._supports_annotations and isinstance(name, str) and "annotations" not in kwargs:
             hint = tool_hints.annotations_for(name)
             if hint is not None:
                 kwargs["annotations"] = hint

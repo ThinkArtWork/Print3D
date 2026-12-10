@@ -37,6 +37,7 @@ MAX_OUTPUT_CHARS = 6000
 
 STATISTICS_RE = re.compile(r".*\.statistics\.json$")
 
+
 @dataclass(frozen=True)
 class SlicerAdapter:
     """One slicer backend, built through ``registry.create('slicer', name)``."""
@@ -58,10 +59,12 @@ class SlicerAdapter:
     ) -> SliceResult:
         return slice_stl(stl, target, workdir, adapter=self.name, **kwargs)
 
+
 def register_adapters(registry: Registry) -> None:
     """Populate the ``slicer`` kind of *registry* with the built-in backends."""
     for name in SLICER_ADAPTERS:
         registry.register("slicer", name, lambda _name=name: SlicerAdapter(_name), replace=True)
+
 
 @dataclass(slots=True)
 class SliceResult:
@@ -99,6 +102,7 @@ class SliceResult:
             "stderr_tail": self.stderr[-MAX_OUTPUT_CHARS:],
         }
 
+
 def build_command(
     binary: Path,
     prepared: PreparedProfiles,
@@ -132,6 +136,7 @@ def build_command(
     command += ["--slice", "0", "--outputdir", str(outdir), str(stl)]
     return command
 
+
 def _run_slicer(
     command: list[str], *, outdir: Path, budget: float
 ) -> tuple[int | None, str, str, bool]:
@@ -142,8 +147,10 @@ def _run_slicer(
         raise AdapterUnavailable(f"Could not start the slicer: {bounded.start_error}")
     return bounded.exit_code, bounded.stdout, bounded.stderr, bounded.timed_out
 
+
 def _gcode_outputs(outdir: Path) -> list[Path]:
     return sorted(outdir.glob("*.gcode"), key=lambda item: item.stat().st_mtime)
+
 
 def slice_stl(
     stl: Path,
@@ -215,9 +222,7 @@ def slice_stl(
             supports_statistics=False,
             adapter=adapter_name,
         )
-        exit_code, stdout, stderr, timed_out = _run_slicer(
-            command, outdir=outdir, budget=budget
-        )
+        exit_code, stdout, stderr, timed_out = _run_slicer(command, outdir=outdir, budget=budget)
     elapsed = time.monotonic() - started
 
     gcodes = _gcode_outputs(outdir)
@@ -256,7 +261,9 @@ def slice_stl(
         # unverified flags belongs with the failure, not on every good slice.
         result.warnings.extend(info.warnings)
         result.error = f"slicer exited with code {exit_code} and produced no G-code"
-        result.hint = (stderr or stdout)[-1200:].strip() or "Run slice(action='plan') to check the profiles."
+        result.hint = (stderr or stdout)[
+            -1200:
+        ].strip() or "Run slice(action='plan') to check the profiles."
         return result
 
     gcode = gcodes[-1]

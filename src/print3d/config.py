@@ -268,15 +268,11 @@ def _unknown_config_fields(model: BaseModel, prefix: str = "") -> list[str]:
         elif isinstance(value, dict):
             for key, item in value.items():
                 if isinstance(item, BaseModel):
-                    unknown.extend(
-                        _unknown_config_fields(item, f"{prefix}{name}.{key}.")
-                    )
+                    unknown.extend(_unknown_config_fields(item, f"{prefix}{name}.{key}."))
         elif isinstance(value, list):
             for index, item in enumerate(value):
                 if isinstance(item, BaseModel):
-                    unknown.extend(
-                        _unknown_config_fields(item, f"{prefix}{name}[{index}].")
-                    )
+                    unknown.extend(_unknown_config_fields(item, f"{prefix}{name}[{index}]."))
     return unknown
 
 

@@ -18,10 +18,11 @@ import json
 import re
 import secrets
 import shutil
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from .errors import InvalidArgument, NotFound
 from .filelock import exclusive
@@ -39,14 +40,20 @@ INPUT_STEP = "input.step"
 STEP_SUFFIXES = frozenset({".step", ".stp"})
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 OUTPUT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,24}$")
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
-def _serialised(method):
+def _serialised(
+    method: Callable[Concatenate[Any, str, P], R],
+) -> Callable[Concatenate[Any, str, P], R]:
     """Serialise manifest read-modify-write across threads and processes."""
 
     @wraps(method)
-    def locked(self, asset_id: str, *args, **kwargs):
-        with exclusive(self.manifest_path(asset_id).with_suffix(".lock")):
+    def locked(self: Any, asset_id: str, *args: P.args, **kwargs: P.kwargs) -> R:
+        # ``exclusive`` appends ``.lock`` itself; pass the manifest path so the
+        # on-disk lock stays ``manifest.json.lock`` rather than ``.lock.lock``.
+        with exclusive(self.manifest_path(asset_id)):
             return method(self, asset_id, *args, **kwargs)
 
     return locked
@@ -148,11 +155,7 @@ class AssetStore:
         """Return one revision row or raise a consistent not-found error."""
 
         item = next(
-            (
-                row
-                for row in manifest.get("revisions") or []
-                if row.get("revision") == revision
-            ),
+            (row for row in manifest.get("revisions") or [] if row.get("revision") == revision),
             None,
         )
         if item is None:
@@ -162,9 +165,7 @@ class AssetStore:
             )
         return item
 
-    def require_readable(
-        self, manifest: dict[str, Any], revision: str
-    ) -> dict[str, Any]:
+    def require_readable(self, manifest: dict[str, Any], revision: str) -> dict[str, Any]:
         """Reject failed revisions for script/diagnostic reads.
 
         This deliberately does **not** require geometry: a pending revision
@@ -363,9 +364,7 @@ class AssetStore:
             mode=0o644,
         )
         item.update(payload)
-        manifest["updated_at"] = str(
-            payload.get("built_at") or payload.get("failed_at") or _iso()
-        )
+        manifest["updated_at"] = str(payload.get("built_at") or payload.get("failed_at") or _iso())
         self._write_manifest(asset_id, manifest)
         return item
 
@@ -391,9 +390,7 @@ class AssetStore:
         payload: dict[str, Any] = {}
         facts = build.get("facts")
         if isinstance(facts, dict) and facts:
-            atomic_write_text(
-                directory / FACTS, json.dumps(facts, indent=2, sort_keys=True) + "\n"
-            )
+            atomic_write_text(directory / FACTS, json.dumps(facts, indent=2, sort_keys=True) + "\n")
             payload["facts"] = FACTS
         return self._commit(
             asset_id,
@@ -683,9 +680,7 @@ class AssetStore:
             raise
 
     @staticmethod
-    def _require_built_model(
-        kind: str, status: str, artifacts: dict[str, Path]
-    ) -> str | None:
+    def _require_built_model(kind: str, status: str, artifacts: dict[str, Path]) -> str | None:
         """Verify direct cloud/local geometry before creating a built revision.
 
         Other kinds may legitimately produce only GLB/STEP diagnostics, so this
@@ -696,11 +691,7 @@ class AssetStore:
         if status != "built" or kind not in {"cloud", "local"}:
             return None
         source = next(
-            (
-                Path(path)
-                for name, path in artifacts.items()
-                if Path(name).name == "model.stl"
-            ),
+            (Path(path) for name, path in artifacts.items() if Path(name).name == "model.stl"),
             None,
         )
         if source is None:
@@ -796,9 +787,7 @@ class AssetStore:
         return {"migrated": migrated, "skipped": skipped}
 
     @_serialised
-    def _recover_generated_asset(
-        self, asset_id: str
-    ) -> dict[str, list[dict[str, Any]]]:
+    def _recover_generated_asset(self, asset_id: str) -> dict[str, list[dict[str, Any]]]:
         """Recover one asset under the same lock as normal build commits."""
 
         migrated: list[dict[str, Any]] = []
@@ -818,9 +807,7 @@ class AssetStore:
             except OSError:
                 reason = "unreadable_model"
             if reason:
-                skipped.append(
-                    {"asset_id": asset_id, "revision": revision, "reason": reason}
-                )
+                skipped.append({"asset_id": asset_id, "revision": revision, "reason": reason})
                 continue
             self._commit(asset_id, revision, {"status": "built", "built_at": _iso()})
             migrated.append({"asset_id": asset_id, "revision": revision})
@@ -960,9 +947,7 @@ class AssetStore:
                 break
         return items
 
-    def _store_files(
-        self, directory: Path, files: dict[str, Path]
-    ) -> dict[str, str]:
+    def _store_files(self, directory: Path, files: dict[str, Path]) -> dict[str, str]:
         """Copy files into a revision and return ``{name: sha256}``."""
 
         stored: dict[str, str] = {}

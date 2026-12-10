@@ -63,9 +63,7 @@ def run_fit(
         str(second),
         str(result_path),
     ]
-    bounded = processes.run_bounded(
-        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
-    )
+    bounded = processes.run_bounded(command, cwd=str(outdir), env=clean_env(), timeout=timeout_s)
     if bounded.start_error is not None:
         return FitResult(
             ok=False,

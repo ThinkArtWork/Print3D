@@ -12,10 +12,16 @@ import json
 import math
 import sys
 from pathlib import Path
+from typing import Any
 
 MAX_CYLINDERS = 200
 MAX_PAIRS = 40
 MAX_GAP_MM = 50.0
+
+
+# _write/_round/_bbox are intentionally duplicated with the other worker.
+# Workers run under ``python -I -B`` and cannot import the print3d package;
+# keeping the helpers self-contained is what makes that isolation possible.
 
 
 def _write(path: Path, payload: dict) -> None:
@@ -26,7 +32,7 @@ def _round(value: float, digits: int = 3) -> float:
     return round(float(value), digits) + 0.0
 
 
-def _bbox(shape) -> tuple[float, float, float, float, float, float]:
+def _bbox(shape: Any) -> tuple[float, float, float, float, float, float]:
     from OCP.Bnd import Bnd_Box
     from OCP.BRepBndLib import BRepBndLib
 
@@ -37,7 +43,7 @@ def _bbox(shape) -> tuple[float, float, float, float, float, float]:
     return (low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z())
 
 
-def _volume(shape) -> float:
+def _volume(shape: Any) -> float:
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
@@ -46,7 +52,7 @@ def _volume(shape) -> float:
     return abs(float(props.Mass()))
 
 
-def _cylinders(shape) -> tuple[list[dict], list[dict]]:
+def _cylinders(shape: Any) -> tuple[list[dict], list[dict]]:
     """Return (holes, shafts) as cylinders with a material-side test."""
 
     from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -65,7 +71,7 @@ def _cylinders(shape) -> tuple[list[dict], list[dict]]:
         solid = TopoDS.Solid(explorer.Current())
     classifier = BRepClass3d_SolidClassifier(solid) if solid is not None else None
 
-    def inside(point) -> bool:
+    def inside(point: Any) -> bool:
         if classifier is None:
             return False
         classifier.Perform(point, 1e-6)
@@ -214,7 +220,7 @@ def main() -> int:
         )
         return 0
 
-    def read(path: Path):
+    def read(path: Path) -> Any:
         reader = STEPControl_Reader()
         if reader.ReadFile(str(path)) != IFSelect_RetDone:
             return None
