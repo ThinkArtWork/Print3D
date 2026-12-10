@@ -1,6 +1,6 @@
 # Print3D 0.6.1
 
-> 0.6.1 Windows 回归候选。修复 `route` 分支优先级、通用 HTTP `header` 认证、`send` 源网格复检、job 记录并发写、G-code 裁剪原子替换和资产 manifest 锁文件名；统一图片输入校验并完成代码格式化。工具面仍为 30 个，MCP schema 不变。
+> 0.6.1 修复版。修复 `route` 分支优先级、通用 HTTP `header` 认证、`send` 源网格复检、job 记录并发写、G-code 裁剪原子替换和资产 manifest 锁文件名；统一图片输入校验并完成代码格式化。工具面仍为 30 个，MCP schema 不变。
 
 ## 修复
 
@@ -34,7 +34,7 @@
 - `python -m compileall -q src tests`：通过。
 - `print3d tools --check`：通过，30 个工具无漂移。
 - macOS 全量 pytest（Blender 闸门）：**803 passed / 12 skipped / 0 failed**（342.27s；非闸门运行 297.72s）。
-- Windows 回归：待执行；结果见 `windows环境/regression-0.6.1/REPORT.md`。
+- Windows 回归：**801 passed / 14 skipped / 0 failed**（普通 328.58s；Blender 闸门 301.41s；Windows 10.0.26300 x64 / Python 3.11.18 / Blender 5.3.0）。测试 wheel SHA256 `5516ec6bb87029d6946b90d4f0c10836b64d9e98786808428a128d52fe8b905e`，冻结 commit `c916cb681871a74956d479c28e4f6aeec28d3af8`；报告见 `windows环境/regression-0.6.1/REPORT.md`。
 
 ## 资产
 

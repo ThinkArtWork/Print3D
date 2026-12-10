@@ -56,7 +56,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
-## 0.6.1 修复（Windows 回归候选）
+## 0.6.1 修复（已发布）
 
 - 修复 `route` 在 `decomposable=False` 时先命中 organic 分支、导致 `dimensions` / `both` 不可达的问题；尺寸验收现在优先推荐参数化路线。
 - 通用 HTTP 打印机真正支持 `auth.type=header`，并统一 status/start/cancel/upload 的 header 模板与校验。
@@ -240,7 +240,7 @@ uv sync --extra dev --extra cad
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
 - **Bambu LAN / PrusaLink 的真机验证**：适配器已有模拟测试，但尚未在对应硬件上完整验证；目前完成真机验证的硬件是 Snapmaker U1。
-- **正式发行版**：项目仍是 Alpha；GitHub Release 与 PyPI 最新均为 `0.6.0`；`0.6.1` 是 Windows 回归候选。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
+- **正式发行版**：项目仍是 Alpha；GitHub Release 与 PyPI 最新均为 `0.6.1`。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
 
 ## 历史版本
 
@@ -248,7 +248,7 @@ uv sync --extra dev --extra cad
 
 | 版本 | 发布 | 安装 | 说明 |
 | --- | --- | --- | --- |
-| 0.6.1 | 2026-12-10 | `print3d[cad]==0.6.1` | Windows 回归候选，尚未发布 |
+| 0.6.1 | 2026-12-10 | `print3d[cad]==0.6.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.1) |
 | 0.6.0 | 2026-12-10 | `print3d[cad]==0.6.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.0) |
 | 0.5.3 | 2026-12-09 | `print3d[cad]==0.5.3` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.3) |
 | 0.5.2 | 2026-12-08 | `print3d[cad]==0.5.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.5.2) |
@@ -258,7 +258,7 @@ uv sync --extra dev --extra cad
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.6.0 已同时发布到 GitHub Release、PyPI 与 npm；0.6.1 是 Windows 回归候选，尚未发布。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
+0.6.1 已同时发布到 GitHub Release、PyPI 与 npm；0.6.0 同样三处发布。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
 
 ## 致谢
 
