@@ -18,6 +18,7 @@ unit tests only; a real Bambu printer was not available while writing it.
 
 from __future__ import annotations
 
+import contextlib
 import ftplib
 import io
 import json
@@ -36,6 +37,10 @@ from typing import Any
 from .errors import AdapterUnavailable, InvalidArgument
 from .printer_state import PrinterState
 
+#: Upload chunk for the printer's implicit-FTPS data connection.
+_STOR_CHUNK = 256 * 1024
+#: How long to wait for the data connection to confirm its shutdown.
+_DATA_CLOSE_TIMEOUT_S = 2.0
 BAMBU_MQTT_PORT = 8883
 BAMBU_FTP_PORT = 990
 BAMBU_MQTT_USER = "bblp"
@@ -116,6 +121,24 @@ def build_3mf(gcode: bytes, *, name: str = "plate") -> bytes:
     return buffer.getvalue()
 
 
+def is_answer(reply: dict[str, Any]) -> bool:
+    """Whether one report message actually answers a request.
+
+    Bambu firmware pushes unrequested partial snapshots (``msg: 1``, often only
+    ``wifi_signal``/``bed_temper``) right after a client subscribes, and keeps
+    sending further deltas while printing.  They carry no ``gcode_state``, no
+    ``command`` and no ``result``, so returning the first one as the reply makes
+    a printer look like ``state="unknown"``.
+    """
+
+    if "info" in reply:
+        return True
+    payload = reply.get("print")
+    if not isinstance(payload, dict):
+        return False
+    return any(payload.get(key) for key in ("gcode_state", "command", "result"))
+
+
 class _BambuMqtt:
     """Thin paho-mqtt wrapper with one request -> reply round trip."""
 
@@ -191,7 +214,7 @@ class _BambuMqtt:
         while time.monotonic() < deadline:
             while self._replies:
                 reply = self._replies.pop(0)
-                if "print" in reply or "info" in reply:
+                if is_answer(reply):
                     return reply
             time.sleep(0.05)
         raise AdapterUnavailable(
@@ -253,12 +276,35 @@ class _ImplicitFTP_TLS(ftplib.FTP_TLS):
             self.login(BAMBU_MQTT_USER, self.access_code)
             self.prot_p()
             with local_path.open("rb") as handle:
-                self.storbinary(f"STOR {remote_path}", handle)
+                self.store(remote_path, handle)
         finally:
             try:
                 self.quit()
             except (OSError, EOFError):
                 self.close()
+
+    def store(self, remote_path: str, handle: Any) -> None:
+        """Upload one file, surviving the printer's missing TLS ``close_notify``.
+
+        Bambu's FTP server never answers the data-connection shutdown, so
+        ``ftplib``'s ``storbinary`` raises ``TimeoutError`` *after* a fully
+        delivered upload.  Send the bytes, close the data socket ourselves and
+        read the transfer reply instead.
+        """
+
+        connection, _ = self.ntransfercmd(f"STOR {remote_path}")
+        try:
+            while True:
+                chunk = handle.read(_STOR_CHUNK)
+                if not chunk:
+                    break
+                connection.sendall(chunk)
+        finally:
+            connection.settimeout(_DATA_CLOSE_TIMEOUT_S)
+            with contextlib.suppress(OSError, ssl.SSLError):
+                connection.unwrap()
+            connection.close()
+        self.voidresp()
 
 
 @dataclass
@@ -305,7 +351,16 @@ class BambuLanPrinter:
 
     # -- adapter API ------------------------------------------------------
     def status(self) -> PrinterState:
-        reply = self._mqtt().request({"pushall": {}})
+        reply = self._mqtt().request(
+            {
+                "pushing": {
+                    "command": "pushall",
+                    "version": 1,
+                    "push_target": 1,
+                    "sequence_id": str(int(time.time() * 1000)),
+                }
+            }
+        )
         payload = reply.get("print") or {}
         state = _STATE_MAP.get(str(payload.get("gcode_state", "")).upper(), "unknown")
         percent = payload.get("mc_percent")
