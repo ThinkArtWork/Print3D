@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from .assets import AssetStore
 from .config import (
     LoadedConfig,
     Secrets,
@@ -31,6 +32,7 @@ class Runtime:
     store: JobStore
     registry: Registry
     runner: JobRunner | None = None
+    startup_recovery: dict[str, Any] | None = None
 
     @classmethod
     def create(
@@ -44,10 +46,17 @@ class Runtime:
         ws = workspace or Workspace()
         loaded, secrets = load_all(path=config_path, workspace=ws.root)
         store = JobStore(ws)
+        recovery: dict[str, Any] | None = None
         if recover_jobs:
             # Only a server owns the runner that should close leftovers from a
             # previous process; read-only CLI commands must not write job state.
-            store.interrupt_stale()
+            interrupted = store.interrupt_stale()
+            assets = AssetStore(ws)
+            generated = assets.recover_generated_revisions()
+            recovery = {
+                "interrupted_jobs": interrupted,
+                "generated_revisions": generated,
+            }
         return cls(
             workspace=ws,
             loaded=loaded,
@@ -55,6 +64,7 @@ class Runtime:
             store=store,
             registry=registry or builtin_registry(),
             runner=JobRunner(store),
+            startup_recovery=recovery,
         )
 
 

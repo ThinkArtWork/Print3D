@@ -128,8 +128,15 @@ class AssetStore:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def next_revision(self, manifest: dict[str, Any]) -> str:
-        count = len(manifest.get("revisions", []))
-        return f"v{count + 1:03d}"
+        revisions = manifest.get("revisions") or []
+        number = len(revisions) + 1
+        asset_id = str(manifest.get("asset_id") or "")
+        # A crashed or failed write can leave a revision directory without a
+        # manifest row.  Skip occupied names so a retry can still make progress
+        # without deleting a directory we cannot prove belongs to this store.
+        while asset_id and self.revision_dir(asset_id, f"v{number:03d}").exists():
+            number += 1
+        return f"v{number:03d}"
 
     def latest_written(self, manifest: dict[str, Any]) -> str | None:
         """Newest revision on disk, including failed attempts."""
@@ -593,55 +600,247 @@ class AssetStore:
         """
 
         manifest = self.load(asset_id)
+        self._preflight_revision(reference, mask, spec)
+        source_stl_sha = self._require_built_model(kind, status, artifacts or {})
         revision = self.next_revision(manifest)
         directory = self.revision_dir(asset_id, revision)
         directory.mkdir(parents=True, exist_ok=False)
 
-        script_path = directory / SCRIPT
-        atomic_write_text(script_path, script, mode=0o644)
-        digest = sha256_file(script_path)
-        stored = self._store_files(directory, artifacts or {})
-        reference_record = self._store_reference(directory, reference, reference_meta)
-        spec_record = self._store_spec(directory, spec)
-        mask_record = self._store_mask(directory, mask)
+        try:
+            script_path = directory / SCRIPT
+            atomic_write_text(script_path, script, mode=0o644)
+            digest = sha256_file(script_path)
+            stored = self._store_files(directory, artifacts or {})
+            if source_stl_sha is not None and stored.get("model.stl") != source_stl_sha:
+                raise InvalidArgument(
+                    "Generated model.stl could not be verified after copying",
+                    hint="Retry generation; do not record an incomplete model as built.",
+                )
+            reference_record = self._store_reference(directory, reference, reference_meta)
+            spec_record = self._store_spec(directory, spec)
+            mask_record = self._store_mask(directory, mask)
 
-        if agent and agent.get("trace"):
+            if agent and agent.get("trace"):
+                atomic_write_text(
+                    directory / TRACE,
+                    json.dumps(agent, indent=2, ensure_ascii=False) + "\n",
+                    mode=0o644,
+                )
+
+            params = {
+                "asset_id": asset_id,
+                "revision": revision,
+                "prompt": prompt,
+                "model": model,
+                "modeler": modeler,
+                "kind": kind,
+                "created_at": _iso(),
+                "script_sha256": digest,
+                "usage": usage or {},
+                "checks": checks or {},
+                "build": build or {},
+                "agent": {k: v for k, v in (agent or {}).items() if k != "trace"},
+                "artifacts": stored,
+                "reference": reference_record,
+                "spec": spec_record,
+                "mask": mask_record,
+                "status": status,
+            }
             atomic_write_text(
-                directory / TRACE,
-                json.dumps(agent, indent=2, ensure_ascii=False) + "\n",
+                directory / PARAMS,
+                json.dumps(params, indent=2, ensure_ascii=False) + "\n",
                 mode=0o644,
             )
 
-        params = {
-            "asset_id": asset_id,
-            "revision": revision,
-            "prompt": prompt,
-            "model": model,
-            "modeler": modeler,
-            "kind": kind,
-            "created_at": _iso(),
-            "script_sha256": digest,
-            "usage": usage or {},
-            "checks": checks or {},
-            "build": build or {},
-            "agent": {k: v for k, v in (agent or {}).items() if k != "trace"},
-            "artifacts": stored,
-            "reference": reference_record,
-            "spec": spec_record,
-            "mask": mask_record,
-            "status": status,
-        }
-        atomic_write_text(
-            directory / PARAMS,
-            json.dumps(params, indent=2, ensure_ascii=False) + "\n",
-            mode=0o644,
-        )
+            record = self._build_revision_record(params)
+            manifest.setdefault("revisions", []).append(record)
+            manifest["updated_at"] = record["created_at"]
+            self._write_manifest(asset_id, manifest)
+            return record
+        except BaseException:
+            # The manifest normally was not updated, so this directory is
+            # unowned.  A write that raised *after* committing the manifest is
+            # different: the revision is already visible and must be kept.
+            # When the manifest cannot be read at all, keep the directory too;
+            # deleting a possibly-committed revision is worse than an orphan.
+            committed = True
+            try:
+                committed_manifest = self.load(asset_id)
+            except Exception:
+                committed_manifest = None
+            if committed_manifest is not None:
+                committed = any(
+                    row.get("revision") == revision
+                    for row in committed_manifest.get("revisions", [])
+                )
+            if not committed:
+                shutil.rmtree(directory, ignore_errors=True)
+            raise
 
-        record = self._build_revision_record(params)
-        manifest.setdefault("revisions", []).append(record)
-        manifest["updated_at"] = record["created_at"]
-        self._write_manifest(asset_id, manifest)
-        return record
+    @staticmethod
+    def _require_built_model(
+        kind: str, status: str, artifacts: dict[str, Path]
+    ) -> str | None:
+        """Verify direct cloud/local geometry before creating a built revision.
+
+        Other kinds may legitimately produce only GLB/STEP diagnostics, so this
+        requirement is deliberately limited to imports whose completion means
+        "a printable STL was generated".
+        """
+
+        if status != "built" or kind not in {"cloud", "local"}:
+            return None
+        source = next(
+            (
+                Path(path)
+                for name, path in artifacts.items()
+                if Path(name).name == "model.stl"
+            ),
+            None,
+        )
+        if source is None:
+            raise InvalidArgument(
+                "A built generated revision requires a model.stl artifact",
+                hint="Pass artifacts={'model.stl': path} or leave the status pending.",
+                details={"status": "built", "kind": kind, "artifacts": sorted(artifacts)},
+            )
+        try:
+            size = source.stat().st_size
+        except OSError as exc:
+            raise InvalidArgument(
+                "A built generated revision requires a readable model.stl artifact",
+                hint="Copy the generated model.stl into the revision before marking it built.",
+                details={"status": "built", "kind": kind, "artifact": str(source)},
+            ) from exc
+        if not source.is_file() or size <= 84:
+            raise InvalidArgument(
+                "A built generated revision requires a non-empty model.stl artifact",
+                hint="Rebuild the model or leave the revision pending.",
+                details={
+                    "status": "built",
+                    "kind": kind,
+                    "artifact": str(source),
+                    "bytes": size,
+                },
+            )
+        return sha256_file(source)
+
+    def _preflight_revision(
+        self,
+        reference: Path | None,
+        mask: Path | None,
+        spec: dict[str, Any] | None,
+    ) -> None:
+        """Validate inputs that would otherwise fail after the directory exists."""
+
+        if reference is not None:
+            source = Path(reference)
+            if not source.is_file():
+                raise NotFound(
+                    f"Reference image not found: {source}",
+                    hint="Call image(action='generate') first, then pass the returned image_path.",
+                )
+        if mask is not None:
+            source = Path(mask)
+            if not source.is_file():
+                raise NotFound(
+                    f"Reference mask not found: {source}",
+                    hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
+                )
+        if spec is not None:
+            # Keep the existing TypeError for a non-serialisable spec, but
+            # raise it before creating vNNN so a retry is not blocked.
+            json.dumps(spec, indent=2, ensure_ascii=False)
+
+    def recover_generated_revisions(self) -> dict[str, list[dict[str, Any]]]:
+        """Promote legacy generated revisions with intact model artifacts.
+
+        Early cloud/local generation wrote ``status="pending"`` even after
+        ``model.stl`` was stored.  This explicit migration only touches those
+        two kinds, verifies the file size and manifest checksum, and records
+        every skipped asset or revision with a reason.  It is idempotent: built
+        revisions are never rewritten.
+        """
+
+        migrated: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        if not self.workspace.assets_dir.is_dir():
+            return {"migrated": migrated, "skipped": skipped}
+        for path in sorted(self.workspace.assets_dir.iterdir()):
+            if not path.is_dir():
+                continue
+            if not (path / MANIFEST).is_file():
+                skipped.append(
+                    {"asset_id": path.name, "revision": "", "reason": "missing_manifest"}
+                )
+                continue
+            try:
+                result = self._recover_generated_asset(path.name)
+            except OSError:
+                skipped.append(
+                    {"asset_id": path.name, "revision": "", "reason": "unreadable_manifest"}
+                )
+                continue
+            except (json.JSONDecodeError, NotFound, InvalidArgument):
+                skipped.append(
+                    {"asset_id": path.name, "revision": "", "reason": "invalid_manifest"}
+                )
+                continue
+            migrated.extend(result["migrated"])
+            skipped.extend(result["skipped"])
+        return {"migrated": migrated, "skipped": skipped}
+
+    @_serialised
+    def _recover_generated_asset(
+        self, asset_id: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Recover one asset under the same lock as normal build commits."""
+
+        migrated: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        manifest = self.load(asset_id)
+        for item in list(manifest.get("revisions", [])):
+            if item.get("status") != "pending":
+                continue
+            kind = str(item.get("kind") or manifest.get("kind") or "")
+            if kind not in {"cloud", "local"}:
+                continue
+            revision = str(item.get("revision") or "")
+            if not revision:
+                continue
+            try:
+                reason = self._artifact_integrity_problem(asset_id, item)
+            except OSError:
+                reason = "unreadable_model"
+            if reason:
+                skipped.append(
+                    {"asset_id": asset_id, "revision": revision, "reason": reason}
+                )
+                continue
+            self._commit(asset_id, revision, {"status": "built", "built_at": _iso()})
+            migrated.append({"asset_id": asset_id, "revision": revision})
+        return {"migrated": migrated, "skipped": skipped}
+
+    def _artifact_integrity_problem(self, asset_id: str, item: dict[str, Any]) -> str | None:
+        """Return why a revision's stored STL fails the artifact checks, or ``None``.
+
+        This is intentionally a size/checksum check, not mesh validation: a
+        matching checksum proves the recorded bytes are present, not that the
+        STL is watertight or printable.
+        """
+
+        revision = str(item.get("revision") or "")
+        expected = (item.get("artifacts") or {}).get("model.stl")
+        if not isinstance(expected, str) or not expected:
+            return "missing_artifact"
+        path = self.revision_dir(asset_id, revision) / "model.stl"
+        if not path.is_file():
+            return "missing_model"
+        if path.stat().st_size <= 84:
+            return "empty_model"
+        if sha256_file(path) != expected:
+            return "checksum_mismatch"
+        return None
 
     def _store_reference(
         self,
@@ -725,16 +924,28 @@ class AssetStore:
             except (OSError, json.JSONDecodeError):
                 continue
             revisions = manifest.get("revisions", [])
+            known = {str(row.get("revision")) for row in revisions}
+            try:
+                orphaned = sorted(
+                    child.name
+                    for child in path.iterdir()
+                    if child.is_dir()
+                    and re.fullmatch(r"v\d{3,}", child.name)
+                    and child.name not in known
+                )
+            except OSError:
+                orphaned = []
             items.append(
                 {
                     "asset_id": manifest.get("asset_id", path.name),
                     "name": manifest.get("name"),
                     "kind": manifest.get("kind", "build123d"),
                     "revisions": len(revisions),
-                    "built": sum(1 for row in revisions if row.get("status") != "failed"),
+                    "built": sum(1 for row in revisions if row.get("status") in {None, "built"}),
                     "failed": sum(1 for row in revisions if row.get("status") == "failed"),
                     "latest_revision": self.latest_revision(manifest),
                     "updated_at": manifest.get("updated_at"),
+                    "orphaned_revisions": orphaned,
                 }
             )
             if len(items) >= limit:

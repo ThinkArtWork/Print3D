@@ -262,6 +262,7 @@ def generate_cloud(
                 ),
                 artifacts=artifacts,
                 kind="cloud",
+                status="built",
             )
             viewer = _asset_viewer(
                 rt,
@@ -408,6 +409,7 @@ def generate_local(
             ),
             artifacts={"model.stl": Path(result.mesh)},
             kind="local",
+            status="built",
         )
         viewer = _asset_viewer(
             rt,

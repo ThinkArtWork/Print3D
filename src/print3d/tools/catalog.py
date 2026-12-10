@@ -185,7 +185,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     "created_at": item.get("created_at"),
                     "checks": item.get("checks", {}),
                     "build_ok": (item.get("build") or {}).get("ok"),
-                    "built": bool((item.get("build") or {}).get("ok")),
+                    "built": item.get("status") == "built"
+                    or bool((item.get("build") or {}).get("ok")),
                     "bbox_mm": ((item.get("build") or {}).get("checks") or {}).get("bbox_mm"),
                     "volume_mm3": ((item.get("build") or {}).get("checks") or {}).get(
                         "volume_mm3"

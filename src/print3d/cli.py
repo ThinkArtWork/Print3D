@@ -214,7 +214,9 @@ def cmd_tools(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     from .server import Runtime, serve
 
-    runtime = Runtime.create(workspace=_workspace(args), config_path=args.config)
+    runtime = Runtime.create(
+        workspace=_workspace(args), config_path=args.config, recover_jobs=True
+    )
     transport = "stdio" if args.stdio or not args.http else "http"
     serve(runtime, transport=transport, host=args.host, port=args.port, tier=args.tier)
     return 0
