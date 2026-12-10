@@ -99,7 +99,7 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 
 Released 2026-12-07. The focus is an agent-ready surface that can be served in tiers.
 
-- **Tool tiers**: `core` (12), `standard` (26) and `all` (28, default); `printer`, `slice`, `asset`, `recipe`, `image`, `generate` and `blender_scene` dispatch on `action=`; legacy names stay callable but unlisted.
+- **Tool tiers**: `core` (12), `standard` (28) and `all` (30, default); `printer`, `slice`, `asset`, `recipe`, `image`, `generate` and `blender_scene` dispatch on `action=`; legacy names stay callable but unlisted.
 - **Agent integration**: read-only `print3d://printers|assets|jobs|capabilities` resources plus `design_part`, `review_print`, `repair_print` and `choose_recipe`; `print3d install-mcp` writes Claude Desktop / Cursor / Gemini CLI / Windsurf / Claude Code / Codex config (dry-run by default); `print3d bundle` writes a `.mcpb`; a Dockerfile is included.
 - **Recipes and skills**: built-in starting points for both the build123d and the Blender path, all returning spec v2; the `print3d-design` and `print3d-blender` skills are installable.
 - **Slicers**: new PrusaSlicer and Bambu Studio adapters; Bambu JSON presets merge `inherits`, Prusa reads `bed_shape` from the `.ini`, A1/MK4 beds are regression-tested.

@@ -21,8 +21,7 @@ from ..evaluation import (
 from ..features import measure_features
 from ..images import sniff_image_file
 from ..jobs import sha256_file
-from ..likeness import compare
-from ..preview import DEFAULT_VIEWS
+from ..likeness import LIKENESS_VIEWS, compare, derive_mask
 from ..runtime import Runtime, tool_error
 from ..workspace import atomic_write_bytes
 from .common import _image_result, resolve_revision
@@ -69,6 +68,21 @@ def _stored_mask(directory: Path, manifest_record: dict[str, Any]) -> Path | Non
         return directory / name
     candidates = sorted(directory.glob("mask.*"))
     return candidates[0] if candidates else None
+
+
+def _stored_views(directory: Path, manifest_record: dict[str, Any]) -> dict[str, Path]:
+    """Reference view files stored on the revision, keyed by view name."""
+
+    meta = (manifest_record.get("reference") or {}).get("meta") or {}
+    views: dict[str, Path] = {}
+    for item in meta.get("views") or []:
+        if not isinstance(item, dict):
+            continue
+        view = str(item.get("view") or "").strip().lower()
+        name = str(item.get("file") or "")
+        if view and name and (directory / name).is_file():
+            views[view] = directory / name
+    return views
 
 
 def _reference_image(directory: Path) -> Path | None:
@@ -195,12 +209,13 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
             name="model_likeness",
             description=(
                 "Read-only advisory 2D silhouette comparison for one declared view. Uses a "
-                "reference mask (stored on the revision or passed as a workspace path), "
-                "renders the built STL in that orthographic view and returns IoU plus an "
-                "overlay PNG. With mm_per_px it preserves physical scale; without it the "
-                "result is explicitly shape-only. better_pose is a diagnostic (90° rotations "
-                "and mirror). Likeness is view-level evidence, not 3D truth, and never blocks "
-                "slicing automatically."
+                "reference mask (stored on the revision, passed as a workspace path, or "
+                "derived from the revision's reference image when the picture has a plain "
+                "background), renders the built STL in that orthographic view and returns IoU "
+                "plus an overlay PNG. With mm_per_px it preserves physical scale; without it "
+                "the result is explicitly shape-only. better_pose is a diagnostic (90° "
+                "rotations and mirror). Likeness is view-level evidence, not 3D truth, and "
+                "never blocks slicing automatically."
             ),
         )
         def model_likeness(
@@ -245,12 +260,34 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                 if selected_mm < 0:
                     raise InvalidArgument("mm_per_px must be zero or greater")
 
+                auto_masks = False
+                if masks is None and not mask and not image:
+                    stored_views = _stored_views(directory, record)
+                    if len(stored_views) > 1:
+                        derived_views: dict[str, str] = {}
+                        for view_name, reference_path in sorted(stored_views.items()):
+                            try:
+                                derived = derive_mask(
+                                    reference_path,
+                                    rt.workspace.safe_path(
+                                        "cache/masks/"
+                                        f"{asset_id}_{target}_{sha256_file(reference_path)[:8]}_"
+                                        f"{view_name}.png",
+                                        create_parents=True,
+                                    ),
+                                )
+                            except ValueError:
+                                continue
+                            derived_views[view_name] = str(derived["path"])
+                        if derived_views:
+                            masks = derived_views
+                            auto_masks = True
                 if masks:
-                    unknown = sorted(set(masks) - set(DEFAULT_VIEWS))
+                    unknown = sorted(set(masks) - set(LIKENESS_VIEWS))
                     if unknown:
                         raise InvalidArgument(
                             f"unknown likeness view(s): {', '.join(unknown)}",
-                            hint=f"Use views from {', '.join(DEFAULT_VIEWS)}.",
+                            hint=f"Use views from {', '.join(LIKENESS_VIEWS)}.",
                         )
                     entries: list[dict[str, Any]] = []
                     images: list[tuple[bytes, str, str | None]] = []
@@ -297,6 +334,9 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                         images.append(
                             (overlay, "image/png", f"Likeness overlay, view {view_name}:")
                         )
+                    if auto_masks:
+                        for entry in entries:
+                            entry["mask_source"] = "derived from the revision's reference views"
                     worst = min(entries, key=lambda item: item["iou"])
                     mean = sum(item["iou"] for item in entries) / len(entries)
                     return _image_result(
@@ -323,14 +363,41 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                     if mask
                     else _stored_mask(directory, record)
                 )
+                mask_source = "supplied" if mask_path is not None else ""
+                derived_info: dict[str, Any] = {}
                 if mask_path is None:
-                    raise NotFound(
-                        f"Revision {target} has no reference mask",
-                        hint=(
-                            "Pass mask=<workspace path>, or attach one with model_write(..., "
-                            "mask=...). White/opaque pixels mark the object."
-                        ),
+                    reference = (
+                        rt.workspace.safe_path(image, must_exist=True)
+                        if image
+                        else _reference_image(directory)
                     )
+                    if reference is None:
+                        raise NotFound(
+                            f"Revision {target} has no reference mask",
+                            hint=(
+                                "Pass mask=<workspace path>, or attach one with model_write(..., "
+                                "mask=...). White/opaque pixels mark the object."
+                            ),
+                        )
+                    try:
+                        derived_info = derive_mask(
+                            reference,
+                            rt.workspace.safe_path(
+                                "cache/masks/"
+                                f"{asset_id}_{target}_{sha256_file(reference)[:8]}.png",
+                                create_parents=True,
+                            ),
+                        )
+                    except ValueError as exc:
+                        raise NotFound(
+                            f"Revision {target} has no usable reference mask",
+                            hint=(
+                                f"Auto-mask could not derive one from the reference image: {exc}. "
+                                "Pass mask=<workspace path> with white object pixels on black."
+                            ),
+                        ) from exc
+                    mask_path = rt.workspace.safe_path(derived_info["path"], must_exist=True)
+                    mask_source = f"derived:{derived_info['method']}"
                 if sniff_image_file(mask_path) is None:
                     raise InvalidArgument("mask is not a valid image file")
 
@@ -375,6 +442,12 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                     "asset_id": asset_id,
                     "revision": target,
                     "mask": rt.workspace.rel(mask_path),
+                    "mask_source": mask_source or "supplied",
+                    **(
+                        {"mask_derived": {"method": derived_info["method"], "coverage": derived_info["coverage"]}}
+                        if derived_info
+                        else {}
+                    ),
                     "overlay_path": rt.workspace.rel(cache),
                     "cached": cached,
                     **result,

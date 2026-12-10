@@ -586,6 +586,7 @@ class AssetStore:
         mask: Path | None = None,
         kind: str = "build123d",
         status: str = "pending",
+        route: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Write the script, provenance and build artifacts; return the revision.
 
@@ -596,7 +597,10 @@ class AssetStore:
         image (``text -> image -> model`` path): it is copied next to the script
         as ``reference.<ext>`` and its provenance is kept in ``params.json``.
         ``spec`` is normalised JSON copied to ``spec.json``; ``mask`` is an
-        optional reference silhouette copied into the revision.
+        optional reference silhouette copied into the revision.  ``route`` is the
+        decision the agent recorded with ``route`` (chosen route, acceptance and
+        the reasons): it stays in ``params.json`` and is projected into the
+        manifest so a later build can report whether the geometry kept it.
         """
 
         manifest = self.load(asset_id)
@@ -645,6 +649,7 @@ class AssetStore:
                 "spec": spec_record,
                 "mask": mask_record,
                 "status": status,
+                "route": route or {},
             }
             atomic_write_text(
                 directory / PARAMS,
@@ -910,6 +915,9 @@ class AssetStore:
             "spec": params["spec"],
             "mask": params["mask"],
             "status": params["status"],
+            # Older params.json files predate the routing decision; they project
+            # to an empty route rather than failing to load.
+            "route": params.get("route") or {},
         }
 
     def list(self, *, limit: int = 50) -> list[dict[str, Any]]:

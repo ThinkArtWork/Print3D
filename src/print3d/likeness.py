@@ -85,6 +85,190 @@ def load_mask(path: str | Path) -> dict[str, Any]:
     }
 
 
+def _runs(mask: np.ndarray) -> list[tuple[int, int, int]]:
+    """Horizontal runs of True as (row, start, end), end exclusive."""
+
+    rows, cols = np.nonzero(mask)
+    if not rows.size:
+        return []
+    runs: list[tuple[int, int, int]] = []
+    order = np.lexsort((cols, rows))
+    rows = rows[order]
+    cols = cols[order]
+    start = previous_row = int(rows[0])
+    start_col = previous_col = int(cols[0])
+    for row, col in zip(rows[1:], cols[1:], strict=False):
+        row = int(row)
+        col = int(col)
+        if row == previous_row and col == previous_col + 1:
+            previous_col = col
+            continue
+        runs.append((start, start_col, previous_col + 1))
+        start, previous_row = row, row
+        start_col, previous_col = col, col
+    runs.append((start, start_col, previous_col + 1))
+    return runs
+
+
+def _largest_component(mask: np.ndarray) -> np.ndarray:
+    """Keep only the biggest 4-connected blob; drops background clutter."""
+
+    runs = _runs(mask)
+    if not runs:
+        return mask
+    parent = list(range(len(runs)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    by_row: dict[int, list[int]] = {}
+    for index, (row, _start, _end) in enumerate(runs):
+        by_row.setdefault(row, []).append(index)
+    for row, indexes in by_row.items():
+        previous = by_row.get(row - 1, [])
+        for index in indexes:
+            _, start, end = runs[index]
+            for other in previous:
+                _, other_start, other_end = runs[other]
+                if start < other_end and other_start < end:
+                    left, right = find(index), find(other)
+                    if left != right:
+                        parent[max(left, right)] = min(left, right)
+    totals: dict[int, int] = {}
+    for index, (_row, start, end) in enumerate(runs):
+        root = find(index)
+        totals[root] = totals.get(root, 0) + (end - start)
+    best = max(totals, key=totals.get)
+    kept = np.zeros_like(mask)
+    for index, (row, start, end) in enumerate(runs):
+        if find(index) == best:
+            kept[row, start:end] = True
+    return kept
+
+
+def _otsu(values: np.ndarray) -> float:
+    """Otsu threshold over a positive-valued array.
+
+    Only populated histogram bins are considered, and the cut is placed midway
+    between the chosen bin and the next populated one.  A plain bimodal picture
+    (background vs object) has most bins empty, so taking ``argmax`` over all
+    256 bins would break the tie at zero; this keeps the cut between the two
+    peaks instead.
+    """
+
+    flat = values.reshape(-1)
+    flat = flat[np.isfinite(flat)]
+    if not flat.size:
+        return 0.0
+    low = float(flat.min())
+    high = float(flat.max())
+    if high - low < 1e-6:
+        return 0.0
+    hist, edges = np.histogram(flat, bins=256, range=(low, high + 1e-6))
+    centers = (edges[:-1] + edges[1:]) / 2.0
+    populated = np.flatnonzero(hist)
+    if populated.size < 2:
+        return 0.0
+    weights = np.cumsum(hist[populated]).astype(np.float64)
+    means = np.cumsum(hist[populated] * centers[populated]).astype(np.float64)
+    total = hist.sum()
+    denominator = weights * (total - weights)
+    denominator[denominator == 0] = np.inf
+    between = (means[-1] * weights / total - means) ** 2 / denominator
+    best = int(populated[int(np.argmax(between))])
+    following = populated[populated > best]
+    if following.size:
+        return float((centers[best] + centers[int(following[0])]) / 2.0)
+    return float(centers[best])
+
+
+def derive_mask(
+    image_path: str | Path,
+    out_path: str | Path | None = None,
+    *,
+    max_side: int = 384,
+) -> dict[str, Any]:
+    """Best-effort silhouette mask from a reference photo or render.
+
+    Alpha wins when the file has transparency.  Otherwise the background is
+    estimated from the border pixels, colours are separated by RGB distance from
+    that background with an Otsu threshold, and only the largest connected blob
+    is kept.  The mask is written as a black/white PNG (white = object) so it
+    can be fed to :func:`load_mask` unchanged.  Raises ``ValueError`` when the
+    picture cannot yield a silhouette, with the reason in the message.
+    """
+
+    path = Path(image_path)
+    try:
+        image = Image.open(path)
+        image.load()
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read reference image {path.name}: {exc}") from exc
+    rgba = np.asarray(image.convert("RGBA"))
+    original_height, original_width = rgba.shape[:2]
+    alpha = rgba[..., 3]
+    method = ""
+    threshold = 0.0
+    if alpha.min() < 255 and alpha.mean() < 255:
+        mask = alpha >= 128
+        method = "alpha"
+    else:
+        rgb = rgba[..., :3].astype(np.float32)
+        height, width = rgb.shape[:2]
+        scale = min(1.0, max_side / max(height, width))
+        if scale < 1.0:
+            small = Image.fromarray(rgb.astype(np.uint8), mode="RGB").resize(
+                (max(8, int(width * scale)), max(8, int(height * scale))),
+                Image.Resampling.BILINEAR,
+            )
+            rgb = np.asarray(small).astype(np.float32)
+        border = np.concatenate(
+            [rgb[0, :, :], rgb[-1, :, :], rgb[:, 0, :], rgb[:, -1, :]], axis=0
+        )
+        background = np.median(border, axis=0)
+        distance = np.linalg.norm(rgb - background, axis=2)
+        threshold = _otsu(distance)
+        if float(distance.max()) < 8.0 or threshold <= 0.0:
+            raise ValueError(
+                "the background and the object are too close in colour for a "
+                "silhouette; use a plain-background picture or supply mask="
+            )
+        mask = distance > threshold
+        method = "background"
+    if not mask.any():
+        raise ValueError("no object was found in the picture; supply mask= instead")
+    coverage = float(mask.mean())
+    if coverage < 0.005:
+        raise ValueError(
+            f"the detected object covers only {coverage:.1%} of the picture; "
+            "supply mask= instead"
+        )
+    mask = _largest_component(mask)
+    if mask.shape != (original_height, original_width):
+        restored = Image.fromarray((mask * 255).astype(np.uint8), mode="L").resize(
+            (original_width, original_height), Image.Resampling.NEAREST
+        )
+        mask = np.asarray(restored) >= 128
+    coverage = float(mask.mean())
+    if coverage > 0.98:
+        raise ValueError(
+            "the detected object nearly fills the picture, so the background "
+            "could not be separated; supply mask= instead"
+        )
+    output = Path(out_path) if out_path else path.with_name(path.stem + "-mask.png")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray((mask * 255).astype(np.uint8), mode="L").save(output)
+    return {
+        "path": output,
+        "method": method,
+        "coverage": round(coverage, 4),
+        "threshold": round(threshold, 2),
+    }
+
+
 def _bbox(mask: np.ndarray) -> tuple[int, int, int, int]:
     rows = np.where(mask.any(axis=1))[0]
     columns = np.where(mask.any(axis=0))[0]
@@ -178,6 +362,10 @@ def _project(
         "scale_limited": limited,
         "requested_scale_px_per_mm": round(requested, 6),
     }
+
+
+LIKENESS_VIEWS = ("front", "left", "back", "right", "top", "bottom", "iso")
+"""Views ``compare`` can project; keep in sync with ``_directions``."""
 
 
 def _directions() -> dict[str, tuple[float, float, float]]:
@@ -409,3 +597,55 @@ __all__ = [
     "compare",
     "load_mask",
 ]
+
+
+def aspect_evidence(
+    stl_path: str | Path,
+    image_path: str | Path,
+    mask_path: str | Path,
+    *,
+    tolerance: float = 0.10,
+) -> dict[str, Any]:
+    """Compare the reference silhouette's proportions with the fitted model.
+
+    The picture is assumed to be an orthographic front view: its silhouette is
+    wide or tall as the part is, while the model is compared on its two largest
+    bounding-box dimensions (depth is the dimension lost in a single view).  This
+    is a proportion check, not a shape check - ``model_likeness`` is the shape
+    check.  It is advisory: the caller records it next to ``accuracy``.
+    """
+
+    info = derive_mask(image_path, mask_path)
+    loaded = load_mask(info["path"])
+    left, top, right, bottom = _bbox(loaded["mask"])
+    width_px = max(1, right - left)
+    height_px = max(1, bottom - top)
+    reference_ratio = max(width_px, height_px) / min(width_px, height_px)
+
+    vertices = load_stl(stl_path).reshape(-1, 3)
+    dims = np.sort(vertices.max(axis=0) - vertices.min(axis=0))[::-1]
+    # A drawn or rendered part is rarely a perfect cube; the two largest
+    # dimensions are the ones a single view can show.
+    model_ratio = float(max(dims[0], dims[1]) / max(min(dims[0], dims[1]), 1e-6))
+    relative = abs(model_ratio - reference_ratio) / max(reference_ratio, 1e-6)
+    warnings: list[str] = []
+    if relative > tolerance:
+        warnings.append(
+            f"The fitted silhouette is {model_ratio:.2f}:1 where the reference picture is "
+            f"{reference_ratio:.2f}:1 ({relative:.0%} off): the image proportions were not "
+            "preserved. Refit with size_mm=[x,y,z] when the picture's scale matters, or treat "
+            "the result as silhouette evidence only."
+        )
+    return {
+        "method": info["method"],
+        "reference_ratio": round(reference_ratio, 3),
+        "model_ratio": round(model_ratio, 3),
+        "relative_difference": round(relative, 3),
+        "tolerance": tolerance,
+        "verdict": "warn" if warnings else "ok",
+        "note": (
+            "Proportion comparison only, assuming an orthographic front view; it is not a "
+            "shape check. Run model_likeness for shape evidence."
+        ),
+        "warnings": warnings,
+    }

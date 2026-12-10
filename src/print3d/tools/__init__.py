@@ -23,17 +23,21 @@ from .models import register as register_models
 from .printers import register as register_printers
 from .recipes import register as register_recipes
 from .report import register as register_report
+from .routing import register as register_routing
 from .slicing import register as register_slicing
+from .split import register as register_split
 from .system import register as register_system
 from .validation import register as register_validation
 
 REGISTRARS = (
     register_system,
     register_images,
+    register_routing,
     register_models,
     register_generating,
     register_analysis,
     register_assembly,
+    register_split,
     register_validation,
     register_measurement,
     register_fit,

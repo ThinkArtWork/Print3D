@@ -99,7 +99,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 
 2026-12-07 发布。重点是把工具面做成可分层的 Agent 集成面。
 
-- **工具分层**：`core`（12）/ `standard`（26）/ `all`（28，默认）；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不列出。
+- **工具分层**：`core`（12）/ `standard`（28）/ `all`（30，默认）；`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 按 `action=` 分组，旧名仍可调用但不列出。
 - **Agent 集成**：`print3d://printers|assets|jobs|capabilities` 只读资源，加 `design_part`、`review_print`、`repair_print`、`choose_recipe` 四个提示词；`print3d install-mcp` 一键写 Claude Desktop/Cursor/Gemini CLI/Windsurf/Claude Code/Codex（默认 dry-run）；`print3d bundle` 生成 `.mcpb`，附 Dockerfile。
 - **配方与技能**：内置配方覆盖 build123d 与 Blender 两条路径，统一返回 spec v2；`print3d-design`、`print3d-blender` skill 可安装。
 - **切片器**：新增 PrusaSlicer / Bambu Studio 适配；Bambu JSON 预设继承合并、Prusa 读 `.ini` 的 `bed_shape`，A1/MK4 床尺寸已回归。

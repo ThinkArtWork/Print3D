@@ -20,7 +20,7 @@ from ..blender import run_blender
 from ..blender_ops import catalog as op_catalog
 from ..blender_ops import compile_program
 from ..blender_policy import check_blender_script
-from ..cloud import build_provider, download_model, to_stl
+from ..cloud import build_provider, download_model, multiview_slots, to_stl
 from ..errors import (
     AdapterUnavailable,
     ConfigError,
@@ -31,12 +31,15 @@ from ..errors import (
 from ..evaluation import normalise_spec
 from ..evidence import evidence, size_spec
 from ..images import MAX_IMAGE_BYTES
+from ..likeness import aspect_evidence
 from ..local_mesh import DEFAULT_TIMEOUT_S as LOCAL_GENERATION_TIMEOUT
 from ..local_mesh import run_local
 from ..mesh import stats_for_stl
 from ..mesh_fit import DEFAULT_MAX_TRIANGLES, SUPPORTED_SUFFIXES, fit_script, target_spec
+from ..multiview import check_views, normalise_views
 from ..numbers import is_finite_number
 from ..render import render_spec
+from ..routing import normalise_route, route_check
 from ..runner import JobRunner
 from ..runtime import Runtime, tool_error
 from ..script_policy import summarise
@@ -47,6 +50,56 @@ from .common import (
     confirm_or_raise,
 )
 
+_VIEW_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
+def _normalise_views(
+    images: list[Any], slots: tuple[str, ...]
+) -> list[tuple[str, Path]]:
+    """Map ``images`` to ``[(view, path)]`` in the provider's canonical order.
+
+    A plain path list is read positionally as ``slots`` order (front, left,
+    back, right); a dict list names each view explicitly with ``view`` and
+    ``path`` (``image`` also works).  Views must be unique, the front view is
+    required, and every file must be a PNG/JPEG/WebP under 12 MB.
+    """
+
+    if not slots:
+        raise InvalidArgument(
+            "This provider has no multi-view API",
+            hint="Use adapter tripo or hunyuan, or send one reference image instead.",
+        )
+    if not isinstance(images, list) or not 2 <= len(images) <= len(slots):
+        raise InvalidArgument(
+            f"Pass 2 to {len(slots)} view images",
+            hint=f"Supported views: {', '.join(slots)}; the front view is required.",
+        )
+    if any(isinstance(item, str) for item in images) and not all(
+        isinstance(item, str) for item in images
+    ):
+        raise InvalidArgument(
+            "Do not mix plain paths and {view, path} entries; use one form"
+        )
+    try:
+        entries = normalise_views(images, slots=slots, minimum=2, front_required=True)
+    except ValueError as exc:
+        raise InvalidArgument(
+            str(exc),
+            hint=f"Supported views: {', '.join(slots)}; the front view is required.",
+        ) from exc
+    ordered: list[tuple[str, Path]] = []
+    for view, raw in entries:
+        path = _image_input(raw, hint='Call image(action="import") first or pass a valid path.')
+        if path.suffix.lower() not in _VIEW_SUFFIXES:
+            raise InvalidArgument(
+                f"Unsupported view image type: {path.suffix or 'none'}",
+                hint="Use PNG, JPEG or WebP.",
+            )
+        if path.stat().st_size > MAX_IMAGE_BYTES:
+            raise InvalidArgument(f"The view image {path.name} is larger than 12 MB")
+        ordered.append((view, path))
+    return ordered
+
 
 def generate_cloud(
     rt: Runtime,
@@ -55,6 +108,8 @@ def generate_cloud(
     confirm: str,
     prompt: str = "",
     image: str = "",
+    images: list[Any] | None = None,
+    verify_views: bool = True,
     timeout_s: int = 0,
     size_mm: list[float] | None = None,
     max_dimension_mm: float = 0.0,
@@ -63,10 +118,18 @@ def generate_cloud(
     name = validate_name(name)
     expected = f"CLOUD {name}"
     confirm_or_raise(confirm, expected)
-    if not prompt.strip() and not image:
+    if not prompt.strip() and not image and not images:
         raise InvalidArgument(
-            "Provide prompt, image, or both",
-            hint="Cloud providers accept a text prompt, a reference image, or both.",
+            "Provide prompt, image, images, or a combination",
+            hint=(
+                "Cloud providers accept a text prompt, one reference image, or 2-4 "
+                "view images (front required); a prompt cannot accompany views."
+            ),
+        )
+    if images and (prompt.strip() or image):
+        raise InvalidArgument(
+            "Multi-view generation takes view images only",
+            hint="Remove prompt/image, or send a single reference image instead.",
         )
     try:
         exact, uniform = (
@@ -108,6 +171,26 @@ def generate_cloud(
         if image_path.stat().st_size > MAX_IMAGE_BYTES:
             raise InvalidArgument("The reference image is larger than 12 MB")
 
+    views: list[tuple[str, Path]] = []
+    views_check: dict[str, Any] | None = None
+    if images:
+        views = _normalise_views(images, multiview_slots(adapter))
+        image_path = views[0][1]
+        if verify_views:
+            views_check = check_views(views)
+            if views_check["status"] == "different":
+                worst = min(pair["score"] for pair in views_check["pairs"])
+                raise InvalidArgument(
+                    "The images do not look like the same object from different angles "
+                    f"(worst pair score {worst:.2f})",
+                    hint=(
+                        "Use pictures of one object under the same lighting, with the "
+                        "front view first; pass options={'verify_views': false} to "
+                        "submit anyway (the provider will still charge credits)."
+                    ),
+                    details={"views_check": views_check},
+                )
+
     api_key = rt.secrets.provider_key(provider, api_key_env=entry.get("api_key_env"))
     secret_id = os.environ.get(str(entry.get("secret_id_env") or "")) or (
         rt.secrets.provider_field(provider, "secret_id")
@@ -143,7 +226,7 @@ def generate_cloud(
     scale = float(raw_scale)
     budget = float(timeout_s or entry.get("timeout_s") or 600)
     poll_interval = float(entry.get("poll_interval_s") or 3.0)
-    mode = "both" if prompt.strip() and image else ("image" if image else "text")
+    mode = "multiview" if views else ("both" if prompt.strip() and image else ("image" if image else "text"))
 
     def work(job_id: str) -> dict[str, Any]:
         client = build_provider(
@@ -154,10 +237,18 @@ def generate_cloud(
             secret_key=secret_key,
         )
         try:
-            task_id = client.submit(
-                prompt=(prompt.strip() or None),
-                image=(image_path.read_bytes() if image_path else None),
-            )
+            if views:
+                task_id = client.submit_multiview(
+                    views=[
+                        (view, path.read_bytes(), _VIEW_SUFFIXES[path.suffix.lower()])
+                        for view, path in views
+                    ]
+                )
+            else:
+                task_id = client.submit(
+                    prompt=(prompt.strip() or None),
+                    image=(image_path.read_bytes() if image_path else None),
+                )
             rt.store.set_progress(job_id, 0.05, message=f"{provider} task {task_id}")
             deadline = time.monotonic() + budget
             task = None
@@ -197,6 +288,10 @@ def generate_cloud(
                 original = staging / f"model{suffix}"
                 atomic_write_bytes(original, raw, mode=0o644)
                 artifacts[f"model{suffix}"] = original
+            for view, path in views:
+                stored_view = staging / f"reference-{view}{path.suffix.lower()}"
+                atomic_write_bytes(stored_view, path.read_bytes(), mode=0o644)
+                artifacts[f"reference-{view}{path.suffix.lower()}"] = stored_view
 
             fit_info: dict[str, Any] = {}
             if fit_requested:
@@ -240,6 +335,10 @@ def generate_cloud(
             checks = stats_for_stl(stl_path)
             checks["engine"] = f"cloud:{provider}"
             checks["provider_task"] = task_id
+            if views_check:
+                checks["views_check"] = views_check
+            if views:
+                checks["views"] = [view for view, _path in views]
             if fit_info:
                 checks["fit"] = fit_info
             assets = AssetStore(rt.workspace)
@@ -258,7 +357,23 @@ def generate_cloud(
                 checks=checks,
                 reference=image_path,
                 reference_meta=(
-                    {"source_path": str(image_path), "mode": mode} if image_path else None
+                    {
+                        "source_path": str(image_path),
+                        "mode": mode,
+                        **(
+                            {
+                                "views": [
+                                    {"view": view, "file": f"reference-{view}{path.suffix.lower()}",
+                                     "source_path": str(path)}
+                                    for view, path in views
+                                ]
+                            }
+                            if views
+                            else {}
+                        ),
+                    }
+                    if image_path
+                    else None
                 ),
                 artifacts=artifacts,
                 kind="cloud",
@@ -276,6 +391,7 @@ def generate_cloud(
                 "revision": record["revision"],
                 "provider": provider,
                 "mode": mode,
+                "views": [view for view, _path in views] or None,
                 "task_id": task_id,
                 "checks": checks,
                 "artifacts": sorted(record.get("artifacts", {})),
@@ -304,6 +420,7 @@ def generate_cloud(
         "provider": provider,
         "adapter": adapter,
         "mode": mode,
+        "views": [view for view, _path in views] or None,
         "fit_requested": fit_requested,
         "timeout_s": budget,
         "hint": "Poll job_status(job_id); on success open result.viewer_file or call model_preview(asset_id).",
@@ -473,6 +590,7 @@ def dispatch(
     confirm: str = "",
     prompt: str = "",
     image: str = "",
+    images: list[Any] | None = None,
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Submit a cloud or local generation job through the grouped tool."""
@@ -487,7 +605,7 @@ def dispatch(
     opts = dict(options or {})
     allowed = {"timeout_s"}
     if action == "cloud":
-        allowed |= {"size_mm", "max_dimension_mm", "max_triangles"}
+        allowed |= {"size_mm", "max_dimension_mm", "max_triangles", "verify_views"}
     unknown = sorted(set(opts) - allowed)
     if unknown:
         raise InvalidArgument(
@@ -512,6 +630,9 @@ def dispatch(
             "max_triangles",
             DEFAULT_MAX_TRIANGLES,
         )
+        verify_views = opts.pop("verify_views", True)
+        if not isinstance(verify_views, bool):
+            raise InvalidArgument("verify_views must be true or false")
 
     if action == "cloud":
         return generate_cloud(
@@ -521,6 +642,8 @@ def dispatch(
             confirm,
             prompt=prompt,
             image=image,
+            images=images,
+            verify_views=verify_views,
             timeout_s=timeout_s,
             size_mm=size_mm,
             max_dimension_mm=max_dimension_mm,
@@ -663,6 +786,38 @@ def _build_script(script: str, ops: list[dict[str, Any]] | None, action: str) ->
     return compile_program(ops)
 
 
+def _reference_preamble(entries: list[tuple[str, Path]]) -> str:
+    """Blender snippet that adds the reference views as viewport image empties.
+
+    Empties are visual references only: they never join the geometry, the
+    boolean operations or the exports.  Failures are reported, never raised, so
+    a missing image cannot break the build.
+    """
+
+    references = "\n".join(f"    ({view!r}, {str(path)!r})," for view, path in entries)
+    return (
+        "# Print3D reference views: viewport-only image empties (not geometry).\n"
+        "_P3D_REFERENCES = [\n"
+        f"{references}\n"
+        "]\n"
+        "try:\n"
+        "    import bpy as _p3d_bpy\n"
+        "    for _p3d_view, _p3d_path in _P3D_REFERENCES:\n"
+        "        _p3d_img = _p3d_bpy.data.images.load(_p3d_path, check_existing=True)\n"
+        "        _p3d_empty = _p3d_bpy.data.objects.new(f\"reference_{_p3d_view}\", None)\n"
+        "        _p3d_empty.empty_display_type = \"IMAGE\"\n"
+        "        _p3d_empty.empty_display_size = 1.0\n"
+        "        try:\n"
+        "            _p3d_empty.data = _p3d_img\n"
+        "        except Exception:\n"
+        "            _p3d_empty.empty_image = _p3d_img\n"
+        "        _p3d_bpy.context.scene.collection.objects.link(_p3d_empty)\n"
+        "except Exception as _p3d_error:\n"
+        "    print(f\"Print3D: reference views were not added: {_p3d_error}\")\n"
+        "\n\n"
+    )
+
+
 def _background_build_work(
     build: Callable[..., dict[str, Any]],
     runner: JobRunner,
@@ -677,6 +832,8 @@ def _background_build_work(
     spec: dict[str, Any] | None,
     render: str,
     save_blend: bool,
+    route: dict[str, Any] | None,
+    images: list[Any] | None = None,
 ) -> Callable[[str], dict[str, Any]]:
     """Wrap a Blender build so a background job can be cancelled and reported."""
 
@@ -692,6 +849,8 @@ def _background_build_work(
             spec=spec,
             render=render,
             save_blend=save_blend,
+            route=route,
+            images=images,
             cancel=runner.event(worker_job_id),
         )
         if not result.get("ok"):
@@ -727,7 +886,11 @@ def scene_dispatch(
     port: int = blender_attach.DEFAULT_PORT,
     background: bool = False,
     job_id: str = "",
+    route: dict[str, Any] | None = None,
+    images: list[Any] | None = None,
 ) -> dict[str, Any]:
+    if images and action != "build":
+        raise InvalidArgument("images only apply to action=build")
     if action == "ops":
         return scene_ops()
     if action == "cancel":
@@ -763,6 +926,8 @@ def scene_dispatch(
                 spec=spec,
                 render=render,
                 save_blend=save_blend,
+                route=route,
+                images=images,
             )
 
         runner = rt.runner or JobRunner(rt.store)
@@ -782,6 +947,8 @@ def scene_dispatch(
                 spec=spec,
                 render=render,
                 save_blend=save_blend,
+                route=route,
+                images=images,
             ),
             params={"asset_id": asset_id, "name": name, "revision": revision},
         )
@@ -826,6 +993,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
             render: str = "",
             save_blend: bool = True,
             cancel: threading.Event | None = None,
+            route: dict[str, Any] | None = None,
+            images: list[Any] | None = None,
         ) -> dict[str, Any]:
             try:
                 token = validate_asset_id(asset_id) if asset_id else validate_name(name)
@@ -854,9 +1023,52 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                     image_path = _image_input(
                         image, hint="Pass a PNG/JPEG/WebP path or omit image=."
                     )
+                view_entries: list[tuple[str, Path]] = []
+                if images:
+                    if image:
+                        raise InvalidArgument(
+                            "Pass either image (one reference) or images (2-4 views), not both",
+                            hint="Use images=[front, left, back, right] with view names, or image= for one picture.",
+                        )
+                    try:
+                        wanted = normalise_views(images)
+                    except ValueError as exc:
+                        raise InvalidArgument(
+                            str(exc),
+                            hint="Use the same view names as generate(images=...): front, left, back, right (front required).",
+                        ) from exc
+                    for view, raw in wanted:
+                        try:
+                            view_path = rt.workspace.safe_path(raw, must_exist=True)
+                        except Print3DError:
+                            view_path = _image_input(
+                                raw,
+                                hint=(
+                                    "Pass a workspace-relative path or call "
+                                    "image(action='import') first."
+                                ),
+                            )
+                        if view_path.suffix.lower() not in _VIEW_SUFFIXES:
+                            raise InvalidArgument(
+                                f"reference view {view!r} must be a PNG, JPEG or WebP image",
+                                details={"path": raw},
+                            )
+                        if view_path.stat().st_size > MAX_IMAGE_BYTES:
+                            raise InvalidArgument(
+                                f"The reference view {view_path.name} is larger than 12 MB"
+                            )
+                        view_entries.append((view, view_path))
+                    image_path = view_entries[0][1]
 
                 checks = summarise(issues)
                 spec_doc = normalise_spec(spec) if spec else None
+                try:
+                    route_record = normalise_route(route)
+                except ValueError as exc:
+                    raise InvalidArgument(
+                        str(exc),
+                        hint="Pass the record field returned by route as route=.",
+                    ) from exc
                 record = assets.add_revision(
                     manifest["asset_id"],
                     script,
@@ -865,9 +1077,30 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                     modeler="blender",
                     checks={"policy": checks},
                     reference=image_path,
-                    reference_meta={"source_path": str(image_path)} if image_path else None,
+                    reference_meta=(
+                        {
+                            "source_path": rt.workspace.rel(image_path),
+                            "mode": "multiview",
+                            "views": [
+                                {
+                                    "view": view,
+                                    "file": f"reference-{view}{path.suffix.lower()}",
+                                    "source_path": rt.workspace.rel(path),
+                                }
+                                for view, path in view_entries
+                            ],
+                        }
+                        if view_entries
+                        else ({"source_path": str(image_path)} if image_path else None)
+                    ),
+                    artifacts={
+                        f"reference-{view}{path.suffix.lower()}": path
+                        for view, path in view_entries
+                    }
+                    or None,
                     spec=spec_doc,
                     kind="blender",
+                    route=route_record,
                 )
                 revision = record["revision"]
                 render_config = rt.loaded.config.render
@@ -877,7 +1110,9 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 )
                 try:
                     result = run_blender(
-                        script,
+                        _reference_preamble(view_entries) + script
+                        if view_entries
+                        else script,
                         workdir=workdir,
                         image=image_path,
                         blender_path=blender_path or render_config.blender_path,
@@ -943,6 +1178,10 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                     assets.load(manifest["asset_id"]),
                     selected=revision,
                 )
+                routing = None
+                if route_record:
+                    latest = assets.revision_record(assets.load(manifest["asset_id"]), revision)
+                    routing = route_check(latest)
                 return {
                     "ok": True,
                     "writes_performed": True,
@@ -953,6 +1192,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                     "stdout_tail": result.stdout[-1500:],
                     "stderr_tail": result.stderr[-1500:],
                     "evidence": pkg,
+                    "route": record.get("route") or {},
+                    **({"route_check": routing} if routing else {}),
                     **viewer,
                     "hint": (
                         "Review evidence and checks, open viewer_file, or call model_preview. "
@@ -978,7 +1219,12 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 "session and needs confirm='ATTACH <port>'. rollback re-opens an "
                 "earlier revision and closes later built ones; confirm must be "
                 "'ROLLBACK <asset_id>'. inspect returns a revision's facts, checks "
-                "and render evidence without doing work."
+                "and render evidence without doing work. Optional route= stores the "
+                "decision from the route tool and the result then reports a "
+                "route_check against the built scene. Optional images= attaches 2-4 "
+                "reference views (front, left, back, right; front required): each is "
+                "stored on the revision and added to the scene as a viewport-only image "
+                "empty, never as geometry."
             ),
         )
         def blender_scene(
@@ -998,6 +1244,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
             port: int = blender_attach.DEFAULT_PORT,
             background: bool = False,
             job_id: str = "",
+            route: dict[str, Any] | None = None,
+            images: list[Any] | None = None,
         ) -> dict[str, Any]:
             return scene_dispatch(
                 rt,
@@ -1018,6 +1266,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 port=port,
                 background=background,
                 job_id=job_id,
+                route=route,
+                images=images,
             )
 
 
@@ -1199,6 +1449,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
 
             viewer: dict[str, Any] = {}
             accuracy: dict[str, Any] | None = None
+            aspect: dict[str, Any] | None = None
             if result.ok:
                 stl_path = assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
                 if stl_path.is_file():
@@ -1213,6 +1464,22 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                             "verdict": "needs_evidence",
                             "error": str(exc) or exc.__class__.__name__,
                         }
+                    if image:
+                        try:
+                            aspect = aspect_evidence(
+                                stl_path,
+                                rt.workspace.safe_path(image, must_exist=True),
+                                rt.workspace.safe_path(
+                                    "cache/masks/"
+                                    f"{manifest['asset_id']}_{revision}_aspect.png",
+                                    create_parents=True,
+                                ),
+                            )
+                        except Exception as exc:  # proportion evidence is advisory
+                            aspect = {
+                                "verdict": "needs_evidence",
+                                "error": str(exc) or exc.__class__.__name__,
+                            }
                 viewer = _asset_viewer(
                     rt,
                     assets,
@@ -1232,6 +1499,12 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                     "Open viewer_file to inspect the fitted mesh; accuracy already ran "
                     "geometry/printability checks. Use model_likeness for the reference view."
                 )
+                if aspect and aspect.get("verdict") == "warn":
+                    hint = (
+                        "The fitted proportions drifted from the reference picture: read "
+                        "aspect.reference_ratio and aspect.model_ratio, then refit with "
+                        "size_mm=[x,y,z] or treat the result as silhouette evidence only."
+                    )
             return {
                 "ok": result.ok,
                 "writes_performed": True,
@@ -1247,6 +1520,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                 "timed_out": result.timed_out,
                 "checks": result.checks,
                 "accuracy": accuracy,
+                "aspect": aspect,
                 "artifacts": sorted(stored),
                 "error": result.error,
                 "stdout_tail": result.stdout[-1500:],
@@ -1261,9 +1535,12 @@ def _register_generate(server: FastMCP, rt: Runtime) -> None:
             name="generate",
             description=(
                 "Cloud/local generation entry point: action=cloud|local. Provider and "
-                "prompt/image are required; cloud accepts options={size_mm, "
-                "max_dimension_mm, max_triangles, timeout_s}, local accepts options="
-                "{timeout_s}. confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
+                "prompt/image are required, or images=[2-4 views: front required, "
+                "then left/back/right] for multiview (tripo and hunyuan adapters; "
+                "hunyuan_openai has no multiview API). images cannot be combined "
+                "with prompt/image. Cloud accepts options={size_mm, max_dimension_mm, "
+                "max_triangles, timeout_s}, local accepts options={timeout_s}. "
+                "confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
             ),
         )
         def generate(
@@ -1273,6 +1550,7 @@ def _register_generate(server: FastMCP, rt: Runtime) -> None:
             confirm: str = "",
             prompt: str = "",
             image: str = "",
+            images: list[Any] | None = None,
             options: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             return dispatch(
@@ -1283,5 +1561,6 @@ def _register_generate(server: FastMCP, rt: Runtime) -> None:
                 confirm,
                 prompt=prompt,
                 image=image,
+                images=images,
                 options=options,
             )
