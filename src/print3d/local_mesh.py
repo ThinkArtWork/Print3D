@@ -67,7 +67,7 @@ def _as_argv(value: Any, *, field_name: str) -> list[str]:
         f"providers.local.{field_name} must be a string or a list of strings",
         hint=(
             'Example: "command": ["C:\\\\Tools\\\\triposr\\\\.venv\\\\Scripts\\\\python.exe", "run.py"]'
-            ' — an argv list avoids quoting rules entirely.'
+            " — an argv list avoids quoting rules entirely."
         ),
     )
 
@@ -215,10 +215,7 @@ def run_local(
             timed_out=True,
             command=command,
             error=f"Local provider {provider_id!r} exceeded the {timeout_s:g}s budget",
-            hint=(
-                "Raise providers.local.<id>.timeout_s or use a smaller "
-                "model/step count."
-            ),
+            hint=("Raise providers.local.<id>.timeout_s or use a smaller model/step count."),
         )
     elapsed = bounded.duration_s
     exit_code = bounded.exit_code

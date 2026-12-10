@@ -49,16 +49,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 "status": "needs_evidence",
                 "method": "step-brep-distance",
                 "parts": [
-                    {"asset_id": part.asset_id, "revision": part.revision}
-                    for part in resolved
+                    {"asset_id": part.asset_id, "revision": part.revision} for part in resolved
                 ],
                 "missing": missing,
                 "hint": "Build each part so model.step exists; STL-only revisions cannot be measured.",
             }
         digest = graph_digest(resolved, gap)
-        workdir = rt.workspace.safe_path(
-            f"cache/assembly/{digest}", create_parents=True
-        )
+        workdir = rt.workspace.safe_path(f"cache/assembly/{digest}", create_parents=True)
         graph = contact_graph(
             resolved,
             gap_mm=gap,

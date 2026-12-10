@@ -7,7 +7,6 @@ dependencies, which the manifest documents.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -15,6 +14,7 @@ from typing import Any
 
 from . import __version__
 from .errors import InvalidArgument
+from .jobs import sha256_file
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -87,13 +87,12 @@ def build_bundle(out: str | Path | None = None) -> dict[str, Any]:
         archive.writestr("manifest.json", payload)
         for path, name in files:
             archive.write(path, name)
-    data = target.read_bytes()
     return {
         "ok": True,
         "writes_performed": True,
         "path": str(target),
-        "bytes": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": target.stat().st_size,
+        "sha256": sha256_file(target),
         "files": ["manifest.json", *(name for _, name in files)],
         "hint": "A .mcpb host still needs Python 3.11+ and `print3d[cad]` in that interpreter.",
     }

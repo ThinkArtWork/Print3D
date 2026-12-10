@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import time
@@ -11,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from .config import TargetSettings
 from .errors import NotFound
+from .jobs import sha256_file
 from .slicer_discovery import SlicerInfo, validate_slice_id
 
 if TYPE_CHECKING:
@@ -56,6 +56,7 @@ class SliceStore:
         target: TargetSettings,
         result: SliceResult,
         slicer: SlicerInfo,
+        source: dict[str, Any],
         prepared: PreparedProfiles | None = None,
         options: dict[str, Any] | None = None,
         effective_options: dict[str, Any] | None = None,
@@ -69,6 +70,7 @@ class SliceStore:
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "asset_id": asset_id,
             "revision": revision,
+            "source": dict(source),
             "target": target_name,
             "printer_model": target.printer_model,
             "slicer": slicer.to_dict(),
@@ -102,11 +104,10 @@ class SliceStore:
             stored = directory / result.gcode.name
             if result.gcode.resolve() != stored.resolve():
                 shutil.copyfile(result.gcode, stored)
-            data = stored.read_bytes()
             record["gcode"] = {
                 "file": stored.name,
-                "bytes": len(data),
-                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": stored.stat().st_size,
+                "sha256": sha256_file(stored),
             }
             statistics_file = result.gcode.with_name(result.gcode.stem + ".statistics.json")
             if statistics_file.is_file():

@@ -35,7 +35,9 @@ def _parse_checks(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     if checks is None:
         checks = [dict(item) for item in DEFAULT_CHECKS]
     if not isinstance(checks, list) or not checks:
-        raise InvalidArgument("checks must be a non-empty list", hint="Omit checks to use clearance + interference.")
+        raise InvalidArgument(
+            "checks must be a non-empty list", hint="Omit checks to use clearance + interference."
+        )
     parsed: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, raw in enumerate(checks):
@@ -51,7 +53,11 @@ def _parse_checks(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         if check_id in seen:
             raise InvalidArgument(f"duplicate fit check id {check_id!r}")
         seen.add(check_id)
-        item: dict[str, Any] = {"id": check_id, "type": kind, "required": bool(raw.get("required", True))}
+        item: dict[str, Any] = {
+            "id": check_id,
+            "type": kind,
+            "required": bool(raw.get("required", True)),
+        }
         if kind == "clearance":
             item["nominal_mm"] = _number(raw, "nominal_mm", 0.0)
             item["tolerance_mm"] = _number(raw, "tolerance_mm", 0.1)
@@ -123,7 +129,8 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
                 status="needs_evidence",
                 measured=None,
                 expected=spec,
-                detail="minimum distance is unavailable" + _measurement_error(payload, "min_distance_mm"),
+                detail="minimum distance is unavailable"
+                + _measurement_error(payload, "min_distance_mm"),
             )
         nominal = float(spec["nominal_mm"])
         tolerance = float(spec["tolerance_mm"])
@@ -149,7 +156,8 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
                 status="needs_evidence",
                 measured=None,
                 expected=spec,
-                detail="interference volume is unavailable" + _measurement_error(payload, "interference_volume_mm3"),
+                detail="interference volume is unavailable"
+                + _measurement_error(payload, "interference_volume_mm3"),
             )
         limit = float(spec["max_volume_mm3"])
         if measured > limit:
@@ -175,7 +183,9 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
             expected=spec,
             detail="no parallel hole/shaft pair was found; place both parts in the same assembly frame",
         )
-    pair = min(pairs, key=lambda item: (item.get("axis_offset_mm", 0.0), -item.get("clearance_mm", 0.0)))
+    pair = min(
+        pairs, key=lambda item: (item.get("axis_offset_mm", 0.0), -item.get("clearance_mm", 0.0))
+    )
     try:
         clearance = float(pair["clearance_mm"])
         offset = float(pair["axis_offset_mm"])
@@ -207,7 +217,11 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
             "hole_diameter_mm": pair.get("hole_diameter_mm"),
             "shaft_diameter_mm": pair.get("shaft_diameter_mm"),
         },
-        expected={"nominal_clearance_mm": nominal, "tolerance_mm": tolerance, "max_offset_mm": max_offset},
+        expected={
+            "nominal_clearance_mm": nominal,
+            "tolerance_mm": tolerance,
+            "max_offset_mm": max_offset,
+        },
         detail=(
             f"hole {pair.get('hole_diameter_mm')} mm / shaft {pair.get('shaft_diameter_mm')} mm: "
             f"clearance {clearance:.3f} mm, axis offset {offset:.3f} mm"
@@ -287,7 +301,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
             }
         payload = result.payload
         results = [_evaluate(spec, payload) for spec in specs]
-        summary = {status: sum(1 for item in results if item["status"] == status) for status in ("pass", "warn", "fail", "needs_evidence")}
+        summary = {
+            status: sum(1 for item in results if item["status"] == status)
+            for status in ("pass", "warn", "fail", "needs_evidence")
+        }
         if summary["fail"]:
             status = "fail"
         elif summary["needs_evidence"]:

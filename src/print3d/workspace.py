@@ -40,7 +40,10 @@ def _replace(source: str, target: Path) -> None:
             os.replace(source, target)
             return
         except OSError as exc:
-            retryable = isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32)
+            retryable = isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (
+                5,
+                32,
+            )
             if not retryable or attempt + 1 == _REPLACE_ATTEMPTS:
                 raise
             time.sleep(_REPLACE_BACKOFF_S * (attempt + 1))

@@ -9,6 +9,7 @@ orientations by overhang/support/height/adhesion cost.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -22,12 +23,12 @@ MAX_RAY_SAMPLES = 320
 _EPS = 1e-6
 
 
-def _num(value) -> float:
+def _num(value: Any) -> float:
     """Round a float and normalise -0.0, which JSON cannot round-trip."""
     return round(float(value), 3) + 0.0
 
 
-def mesh_from_stl(path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def mesh_from_stl(path: str | Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return (triangles Nx3x3, face normals Nx3, areas N)."""
     triangles = np.asarray(load_stl(path), dtype=np.float64).reshape(-1, 3, 3)
     if len(triangles) == 0:

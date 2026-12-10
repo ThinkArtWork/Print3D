@@ -34,7 +34,13 @@ class Client:
         home = Path.home()
         if self.kind == "claude-desktop":
             if sys.platform == "darwin":
-                return home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+                return (
+                    home
+                    / "Library"
+                    / "Application Support"
+                    / "Claude"
+                    / "claude_desktop_config.json"
+                )
             if os.name == "nt":
                 appdata = os.environ.get("APPDATA")
                 return Path(appdata) / "Claude" / "claude_desktop_config.json" if appdata else None
@@ -219,12 +225,22 @@ def _install_toml(
             f"refusing to write {target}: the result would not be valid TOML ({exc})",
             hint="Fix the file, or pass --path to a new config.",
         ) from None
-    actual = parsed.get(client.key, {}).get("print3d") if isinstance(parsed.get(client.key), dict) else None
+    actual = (
+        parsed.get(client.key, {}).get("print3d")
+        if isinstance(parsed.get(client.key), dict)
+        else None
+    )
     if action == "removed":
         if actual:
             raise InvalidArgument(f"refusing to write {target}: the print3d entry survived removal")
-    elif not actual or actual.get("command") != entry()["command"] or actual.get("args") != entry()["args"]:
-        raise InvalidArgument(f"refusing to write {target}: the print3d entry could not be verified")
+    elif (
+        not actual
+        or actual.get("command") != entry()["command"]
+        or actual.get("args") != entry()["args"]
+    ):
+        raise InvalidArgument(
+            f"refusing to write {target}: the print3d entry could not be verified"
+        )
     payload: dict[str, Any] = {
         "client": client.id,
         "name": client.name,

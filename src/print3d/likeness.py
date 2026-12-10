@@ -27,6 +27,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
+from .errors import Print3DError
+from .images import validate_image_file
 from .preview import _basis, load_stl
 
 DEFAULT_IOU_WARN = 0.90
@@ -51,19 +53,18 @@ def load_mask(path: str | Path) -> dict[str, Any]:
 
     path = Path(path)
     try:
-        image = Image.open(path)
-        image.load()
+        with Image.open(path) as image:
+            image.load()
+            has_alpha = image.mode in {"RGBA", "LA"} or "transparency" in image.info
+            alpha = np.asarray(image.convert("RGBA").getchannel("A")) if has_alpha else None
+            grey = np.asarray(image.convert("L"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read mask {path.name}: {exc}") from exc
-    alpha = None
-    if image.mode in {"RGBA", "LA"} or "transparency" in image.info:
-        alpha = np.asarray(image.convert("RGBA").getchannel("A"))
     if alpha is not None and not np.all(alpha == 255):
         mask = alpha >= 128
         source = "alpha"
         inverted = False
     else:
-        grey = np.asarray(image.convert("L"))
         raw = grey >= 128
         border = np.concatenate([raw[0, :], raw[-1, :], raw[:, 0], raw[:, -1]])
         inverted = bool(border.mean() > 0.5)
@@ -201,13 +202,20 @@ def derive_mask(
     picture cannot yield a silhouette, with the reason in the message.
     """
 
-    path = Path(image_path)
     try:
-        image = Image.open(path)
-        image.load()
+        path = validate_image_file(
+            image_path,
+            hint="Resize the image first; the pixel limit protects memory.",
+            label="reference image",
+        )
+    except Print3DError as exc:
+        raise ValueError(str(exc)) from exc
+    try:
+        with Image.open(path) as image:
+            image.load()
+            rgba = np.asarray(image.convert("RGBA"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read reference image {path.name}: {exc}") from exc
-    rgba = np.asarray(image.convert("RGBA"))
     original_height, original_width = rgba.shape[:2]
     alpha = rgba[..., 3]
     method = ""
@@ -225,9 +233,7 @@ def derive_mask(
                 Image.Resampling.BILINEAR,
             )
             rgb = np.asarray(small).astype(np.float32)
-        border = np.concatenate(
-            [rgb[0, :, :], rgb[-1, :, :], rgb[:, 0, :], rgb[:, -1, :]], axis=0
-        )
+        border = np.concatenate([rgb[0, :, :], rgb[-1, :, :], rgb[:, 0, :], rgb[:, -1, :]], axis=0)
         background = np.median(border, axis=0)
         distance = np.linalg.norm(rgb - background, axis=2)
         threshold = _otsu(distance)
@@ -243,8 +249,7 @@ def derive_mask(
     coverage = float(mask.mean())
     if coverage < 0.005:
         raise ValueError(
-            f"the detected object covers only {coverage:.1%} of the picture; "
-            "supply mask= instead"
+            f"the detected object covers only {coverage:.1%} of the picture; supply mask= instead"
         )
     mask = _largest_component(mask)
     if mask.shape != (original_height, original_width):

@@ -185,7 +185,9 @@ def _readiness(availability: Mapping[str, Any]) -> dict[str, tuple[bool, list[st
     return out
 
 
-def _alternative_reasons(chosen: str, readiness: Mapping[str, tuple[bool, list[str]]]) -> list[dict]:
+def _alternative_reasons(
+    chosen: str, readiness: Mapping[str, tuple[bool, list[str]]]
+) -> list[dict]:
     out = []
     for route in ROUTES:
         if route == chosen:
@@ -226,7 +228,9 @@ def decide(
     reference = str(reference or "none").strip().lower()
     availability = _normalise_availability(availability)
     if acceptance not in {"", *ACCEPTANCE}:
-        raise ValueError(f"acceptance must be '', 'dimensions', 'likeness' or 'both', not {acceptance!r}")
+        raise ValueError(
+            f"acceptance must be '', 'dimensions', 'likeness' or 'both', not {acceptance!r}"
+        )
     if reference not in REFERENCES:
         raise ValueError(f"reference must be one of {', '.join(REFERENCES)}, not {reference!r}")
 
@@ -253,6 +257,34 @@ def decide(
             "reference=mesh: a scanned or generated surface has no feature history; "
             "fit it to size, or rebuild it only where a dimension has to be exact."
         )
+    elif acceptance == "both":
+        chosen, confidence = "hybrid", "medium"
+        reasons.append(
+            "Both claims are present: build the dimensioned body parametrically and "
+            "the organic part in Blender, then check the join with model_assembly."
+        )
+    elif acceptance == "dimensions":
+        chosen = "parametric"
+        if decomposable is False:
+            confidence = "medium"
+            reasons.append(
+                "The acceptance is a measurement, so the shape has to be a script you "
+                "can change a number in — even though it does not obviously decompose, "
+                "a parametric body plus separate features is still the only route that "
+                "can hold the size."
+            )
+        elif size_known or decomposable:
+            confidence = "high"
+            reasons.append(
+                "The acceptance is a measurement and the shape decomposes: write the "
+                "base solid plus named features so every dimension stays a number."
+            )
+        else:
+            confidence = "medium"
+            reasons.append(
+                "The acceptance is a measurement, so parametric is the only route that "
+                "can hold it; state the envelope and the features before writing."
+            )
     elif acceptance == "likeness" or decomposable is False:
         if decomposable is False:
             organic = "The shape cannot be stated as a base solid plus named features"
@@ -283,58 +315,12 @@ def decide(
                 "provider): a parametric approximation is the only buildable shape, "
                 "and it will not resemble the reference."
             )
-    elif acceptance == "both":
-        chosen, confidence = "hybrid", "medium"
-        reasons.append(
-            "Both claims are present: build the dimensioned body parametrically and "
-            "the organic part in Blender, then check the join with model_assembly."
-        )
-    elif acceptance == "dimensions":
-        chosen = "parametric"
-        if decomposable is False:
-            confidence = "medium"
-            reasons.append(
-                "The acceptance is a measurement, so the shape has to be a script you "
-                "can change a number in — even though it does not obviously decompose, "
-                "a parametric body plus separate features is still the only route that "
-                "can hold the size."
-            )
-        elif size_known or decomposable:
-            confidence = "high"
-            reasons.append(
-                "The acceptance is a measurement and the shape decomposes: write the "
-                "base solid plus named features so every dimension stays a number."
-            )
-        else:
-            confidence = "medium"
-            reasons.append(
-                "The acceptance is a measurement, so parametric is the only route that "
-                "can hold it; state the envelope and the features before writing."
-            )
     elif decomposable is True:
         chosen, confidence = "parametric", "medium"
         reasons.append(
             "acceptance is not stated, but the shape decomposes: start parametric, "
             "the only route that can be given an exact size later."
         )
-    elif decomposable is False:
-        if readiness["blender"][0]:
-            chosen, confidence = "blender", "medium"
-            reasons.append(
-                "acceptance is not stated and the shape has no feature decomposition: "
-                "expect an organic build rather than a feature tree."
-            )
-        elif readiness["cloud"][0]:
-            chosen, confidence = "cloud", "medium"
-            reasons.append(
-                "acceptance is not stated and the shape has no feature decomposition: "
-                "a generative mesh is the only organic route available here."
-            )
-        else:
-            warnings.append(
-                "The shape has no feature decomposition and no organic route is runnable "
-                "here; nothing on this install can build it faithfully as described."
-            )
     else:
         warnings.append(
             "Nothing is known yet: acceptance and decomposability are both unset, and "
@@ -372,7 +358,11 @@ def decide(
     # on the parametric fallback.  That is allowed, but it must stay visible:
     # the record says ``fallback`` so a later build cannot pass the approximation
     # off as the decision the request actually called for.
-    organic_wanted = acceptance == "likeness" or decomposable is False
+    # A measured/hybrid request is not an organic fallback even when the shape
+    # is hard to decompose: the measurement, not the surface, drives the route.
+    organic_wanted = acceptance == "likeness" or (
+        decomposable is False and acceptance not in {"dimensions", "both"}
+    )
     intent = ("blender" if editable else "cloud") if organic_wanted else ""
     fallback = bool(chosen in {"", "parametric"} and organic_wanted and intent)
     unblock = list(readiness.get(intent, (False, []))[1]) if fallback else []
@@ -508,9 +498,7 @@ def normalise_route(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         raise ValueError("route must be an object, ideally the record= field from route")
     chosen = str(value.get("chosen") or "").strip()
     if chosen not in ROUTES:
-        raise ValueError(
-            f"route.chosen must be one of {', '.join(ROUTES)}, not {chosen!r}"
-        )
+        raise ValueError(f"route.chosen must be one of {', '.join(ROUTES)}, not {chosen!r}")
     record: dict[str, Any] = {"schema": SCHEMA, "chosen": chosen}
     recommended = str(value.get("recommended") or "").strip()
     if recommended in ROUTES:

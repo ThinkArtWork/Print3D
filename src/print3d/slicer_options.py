@@ -82,6 +82,7 @@ BUILD_PLATE_ALIASES = {
     "textured_cool": "textured_cool",
 }
 
+
 def normalise_build_plate(value: str) -> str:
     """Map a user-facing plate name to the canonical id ('' means unknown)."""
     text = (value or "").strip().lower().replace(" ", "_").replace("-", "_")
@@ -94,11 +95,13 @@ def normalise_build_plate(value: str) -> str:
     known = ", ".join(sorted(BUILD_PLATES))
     raise InvalidArgument(f"Unknown build plate: {value!r}", hint=f"Known plates: {known}.")
 
+
 STRENGTH_PRESETS: dict[str, tuple[int, int, int]] = {
     "light": (2, 3, 2),
     "normal": (3, 4, 3),
     "strong": (4, 5, 4),
 }
+
 
 @dataclass(slots=True)
 class SliceOptions:

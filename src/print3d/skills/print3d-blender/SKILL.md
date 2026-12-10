@@ -206,9 +206,7 @@ for x in (-WIDTH / 2 + HOLE_INSET, WIDTH / 2 - HOLE_INSET):
     bpy.ops.object.modifier_apply(modifier=cut.name)
     bpy.data.objects.remove(drill, do_unlink=True)
 
-bpy.ops.mesh.primitive_cube_add(
-    size=1.0, location=(0.0, -FLANGE / 2 + THICK / 2, FLANGE / 2)
-)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -FLANGE / 2 + THICK / 2, FLANGE / 2))
 wall = bpy.context.object
 wall.name = "bracket_wall"
 wall.scale = (WIDTH, THICK, FLANGE)
@@ -254,9 +252,7 @@ bpy.context.view_layer.objects.active = clip
 bpy.ops.object.modifier_apply(modifier=cut.name)
 bpy.data.objects.remove(bore, do_unlink=True)
 
-bpy.ops.mesh.primitive_cube_add(
-    size=1.0, location=(0.0, 0.0, HEIGHT - SLOT / 2 + 2.0)
-)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, HEIGHT - SLOT / 2 + 2.0))
 slot = bpy.context.object
 slot.scale = (SLOT, WIDTH + 2.0, HEIGHT)
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)

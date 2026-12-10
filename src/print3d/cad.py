@@ -99,6 +99,7 @@ class RunResult:
             "error_code": self.code,
         }
 
+
 def tail(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text.strip()
@@ -193,9 +194,7 @@ def run_script(
     if input_path is not None:
         command += ["--input", str(input_path)]
 
-    bounded = processes.run_bounded(
-        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
-    )
+    bounded = processes.run_bounded(command, cwd=str(outdir), env=clean_env(), timeout=timeout_s)
     if bounded.start_error is not None:
         return RunResult(
             ok=False,
@@ -229,7 +228,7 @@ def run_script(
 
     if payload is None:
         missing_cad = "No module named 'build123d'" in (stderr + stdout) or (
-            "No module named \"build123d\"" in (stderr + stdout)
+            'No module named "build123d"' in (stderr + stdout)
         )
         if missing_cad:
             return RunResult(

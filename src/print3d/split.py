@@ -117,7 +117,9 @@ def normalise_cuts(
             cut_pin = {key: pin[key] for key in pin} if pin else {}
             for key, (minimum, maximum) in DOWEL_LIMITS.items():
                 value = cut_connector.get(key, DOWEL[key])
-                cut_pin[key] = _number(value, f"cuts[{index}].connector.{key}", minimum=minimum, maximum=maximum)
+                cut_pin[key] = _number(
+                    value, f"cuts[{index}].connector.{key}", minimum=minimum, maximum=maximum
+                )
         normalised.append(
             {
                 "point": point,

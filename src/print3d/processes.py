@@ -429,9 +429,7 @@ class Bounded:
     start_error: str | None = None
 
 
-def _stop_reason(
-    cancel: threading.Event | None, deadline: float | None
-) -> str | None:
+def _stop_reason(cancel: threading.Event | None, deadline: float | None) -> str | None:
     """Return why the wait loop should stop, or ``None`` to keep waiting.
 
     Cancellation wins over the wall-clock deadline when both are true; this is

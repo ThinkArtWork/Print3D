@@ -144,7 +144,9 @@ def cmd_recipe(args: argparse.Namespace) -> int:
         try:
             recipe = RECIPES[args.name]
         except KeyError:
-            _print_json({"ok": False, "error": error_payload(Print3DError(f"unknown recipe {args.name!r}"))})
+            _print_json(
+                {"ok": False, "error": error_payload(Print3DError(f"unknown recipe {args.name!r}"))}
+            )
             return 2
         _print_json(
             {
@@ -186,7 +188,9 @@ def cmd_tools(args: argparse.Namespace) -> int:
     runtime = Runtime.create(workspace=_workspace(args), config_path=args.config)
     # A consistency check has to see the whole surface: a filtered tier would
     # report every unregistered-in-this-tier tool as stale.
-    tier = "all" if check else (getattr(args, "tier", None) or runtime.loaded.config.server.tool_tier)
+    tier = (
+        "all" if check else (getattr(args, "tier", None) or runtime.loaded.config.server.tool_tier)
+    )
     server = build_server(runtime, tier=tier)
     tools = sorted(asyncio.run(server.list_tools()), key=lambda t: t.name)
     payload: dict[str, Any] = {
@@ -214,9 +218,7 @@ def cmd_tools(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     from .server import Runtime, serve
 
-    runtime = Runtime.create(
-        workspace=_workspace(args), config_path=args.config, recover_jobs=True
-    )
+    runtime = Runtime.create(workspace=_workspace(args), config_path=args.config, recover_jobs=True)
     transport = "stdio" if args.stdio or not args.http else "http"
     serve(runtime, transport=transport, host=args.host, port=args.port, tier=args.tier)
     return 0
@@ -521,7 +523,11 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="show or write this server into common agent client configs",
     )
-    p.add_argument("--client", action="append", choices=["claude-desktop", "cursor", "gemini", "windsurf", "claude-code", "codex"])
+    p.add_argument(
+        "--client",
+        action="append",
+        choices=["claude-desktop", "cursor", "gemini", "windsurf", "claude-code", "codex"],
+    )
     p.add_argument("--path", default=None, help="explicit config file (single client)")
     p.add_argument("--write", action="store_true", help="apply the change (default: dry run)")
     p.add_argument("--remove", action="store_true", help="remove the print3d entry")

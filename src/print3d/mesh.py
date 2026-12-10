@@ -15,7 +15,7 @@ import numpy as np
 from .preview import load_stl
 
 
-def _num(value) -> float:
+def _num(value: Any) -> float:
     """Round a float and normalise -0.0, which JSON cannot round-trip."""
     return round(float(value), 3) + 0.0
 
@@ -54,9 +54,7 @@ def mesh_stats(triangles: np.ndarray) -> dict[str, Any]:
     # Drop faces whose vertices collapse onto fewer than three points; keeping
     # them would add phantom boundary or non-manifold edges.
     distinct = (
-        (faces[:, 0] != faces[:, 1])
-        & (faces[:, 1] != faces[:, 2])
-        & (faces[:, 0] != faces[:, 2])
+        (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])
     )
     degenerate = int((~distinct).sum())
     faces = faces[distinct]

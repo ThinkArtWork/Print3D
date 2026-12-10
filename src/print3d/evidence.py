@@ -52,9 +52,7 @@ def spec_verdict(stl: str | Path, spec: dict[str, Any] | None) -> dict[str, Any]
         "dimensions": report["summary"],
         "features": report["features_summary"],
         "failed": [
-            row["id"]
-            for row in report["dimensions"]
-            if row["status"] in {"fail", "needs_evidence"}
+            row["id"] for row in report["dimensions"] if row["status"] in {"fail", "needs_evidence"}
         ][:5],
         "remaining_evidence": report["remaining_evidence"],
     }

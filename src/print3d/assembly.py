@@ -148,8 +148,11 @@ def contact_graph(
                         "label": label,
                         "status": "unknown",
                         "min_distance_mm": round(distance, 3) if distance is not None else None,
-                        "interference_volume_mm3": round(interference, 3) if interference is not None else None,
-                        "error": "; ".join(errors) or f"measurement unavailable: {', '.join(missing)}",
+                        "interference_volume_mm3": round(interference, 3)
+                        if interference is not None
+                        else None,
+                        "error": "; ".join(errors)
+                        or f"measurement unavailable: {', '.join(missing)}",
                     }
                 )
                 continue
@@ -168,9 +171,7 @@ def contact_graph(
         summary[name] = sum(1 for pair in pairs if pair["status"] == name)
     return {
         "gap_mm": gap_mm,
-        "parts": [
-            {"asset_id": part.asset_id, "revision": part.revision} for part in parts
-        ],
+        "parts": [{"asset_id": part.asset_id, "revision": part.revision} for part in parts],
         "pairs": pairs,
         "summary": summary,
     }

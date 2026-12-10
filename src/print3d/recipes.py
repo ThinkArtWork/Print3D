@@ -51,8 +51,7 @@ def _params_block(params: dict[str, float]) -> str:
 
 def _indent(body: str) -> str:
     return "\n".join(
-        f"    {line}" if line else ""
-        for line in textwrap.dedent(body).strip().splitlines()
+        f"    {line}" if line else "" for line in textwrap.dedent(body).strip().splitlines()
     )
 
 
@@ -60,9 +59,7 @@ def _script(params: dict[str, float], body: str) -> str:
     return (
         "from build123d import *\n\n"
         f"PARAMS = {{\n{_params_block(params)},\n}}\n\n\n"
-        "def build_part():\n"
-        + _indent(body)
-        + "\n"
+        "def build_part():\n" + _indent(body) + "\n"
     )
 
 
@@ -104,7 +101,12 @@ def _bracket(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
         "dimensions": [
             {"id": "length", "measure": "bbox_x", "nominal_mm": p["length"], "tolerance_mm": 0.2},
             {"id": "width", "measure": "bbox_y", "nominal_mm": p["width"], "tolerance_mm": 0.2},
-            {"id": "thickness", "measure": "bbox_z", "nominal_mm": p["thickness"], "tolerance_mm": 0.2},
+            {
+                "id": "thickness",
+                "measure": "bbox_z",
+                "nominal_mm": p["thickness"],
+                "tolerance_mm": 0.2,
+            },
         ],
         "features": [
             {
@@ -210,7 +212,12 @@ def _adapter(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
         "schema_version": 2,
         "profile": "functional",
         "dimensions": [
-            {"id": "flange_d", "measure": "bbox_x", "nominal_mm": p["flange_d"], "tolerance_mm": 0.2},
+            {
+                "id": "flange_d",
+                "measure": "bbox_x",
+                "nominal_mm": p["flange_d"],
+                "tolerance_mm": 0.2,
+            },
             {"id": "length", "measure": "bbox_z", "nominal_mm": p["length"], "tolerance_mm": 0.2},
         ],
         "features": [
@@ -303,7 +310,12 @@ def _knob(p: dict[str, float]) -> tuple[str, dict[str, Any]]:
         "schema_version": 2,
         "profile": "functional",
         "dimensions": [
-            {"id": "diameter", "measure": "bbox_x", "nominal_mm": p["diameter"], "tolerance_mm": 0.2},
+            {
+                "id": "diameter",
+                "measure": "bbox_x",
+                "nominal_mm": p["diameter"],
+                "tolerance_mm": 0.2,
+            },
             {
                 "id": "diameter_y",
                 "measure": "bbox_y",
@@ -673,11 +685,7 @@ def catalog_summary() -> str:
     grouped: dict[str, list[str]] = {engine: [] for engine in ENGINES}
     for recipe in RECIPES.values():
         grouped.setdefault(recipe.engine, []).append(recipe.name)
-    parts = [
-        f"{', '.join(sorted(names))} ({engine})"
-        for engine, names in grouped.items()
-        if names
-    ]
+    parts = [f"{', '.join(sorted(names))} ({engine})" for engine, names in grouped.items() if names]
     return f"{len(RECIPES)} recipes — " + "; ".join(parts)
 
 
@@ -696,7 +704,7 @@ def list_recipes() -> dict[str, Any]:
             for recipe in RECIPES.values()
         ],
         "hint": (
-            "Call recipe(action=\"render\", name=..., params=...) for a script plus a suggested spec. "
+            'Call recipe(action="render", name=..., params=...) for a script plus a suggested spec. '
             "engine='cad' scripts go to model_write + model_build; "
             "engine='blender' scripts go to blender_scene(action='build')."
         ),

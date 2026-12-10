@@ -12,6 +12,7 @@ import contextlib
 import ctypes
 import os
 from pathlib import Path
+from typing import Any
 
 IS_WINDOWS = os.name == "nt"
 
@@ -63,7 +64,7 @@ _ADVAPI: object | None = None
 _ADVAPI_LOADED = False
 
 
-def _advapi():
+def _advapi() -> Any:
     """Load the advapi32 entry points once; ``None`` when unavailable."""
 
     global _ADVAPI, _ADVAPI_LOADED
@@ -105,7 +106,7 @@ def _advapi():
     return _ADVAPI
 
 
-def _local_free(pointer) -> None:
+def _local_free(pointer: Any) -> None:
     """Free a buffer allocated by the Win32 security APIs (LocalAlloc)."""
 
     with contextlib.suppress(Exception):

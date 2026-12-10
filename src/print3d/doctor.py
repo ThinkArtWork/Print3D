@@ -98,7 +98,7 @@ def _targets_check(loaded: LoadedConfig, caps: dict[str, Any]) -> list[dict[str,
                 "targets",
                 WARN,
                 "no slice target configured; slicing/printing are unavailable",
-                fix='Add a target with `print3d config`, or use the default config '
+                fix="Add a target with `print3d config`, or use the default config "
                 "`print3d init --force`.",
             )
         ]

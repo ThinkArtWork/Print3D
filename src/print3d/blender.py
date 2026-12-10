@@ -67,6 +67,7 @@ def blender_slots() -> threading.BoundedSemaphore:
         limit = _DEFAULT_CONCURRENCY
     return _semaphore(max(1, limit))
 
+
 #: POSIX install locations, in priority order.  Config always wins.
 BLENDER_CANDIDATES = (
     Path("/Applications/Blender.app/Contents/MacOS/Blender"),
@@ -411,8 +412,9 @@ def run_blender(
             ops=ops,
             error=f"Blender exceeded the {timeout_s:g}s budget",
             hint=(
-                f"Stopped during op {ops[-1]['index']}/{ops[-1]['total']} "
-                f"({ops[-1]['verb']}). " if ops else ""
+                f"Stopped during op {ops[-1]['index']}/{ops[-1]['total']} ({ops[-1]['verb']}). "
+                if ops
+                else ""
             )
             + "Reduce subdivision/modifier counts or the render size, or raise render.timeout_s.",
         )

@@ -20,6 +20,7 @@ import json
 import re
 import secrets
 import time
+import warnings
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,11 +28,14 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from PIL import Image
 
 from .errors import AdapterUnavailable, InvalidArgument, NotFound
 from .workspace import Workspace, atomic_write_bytes, atomic_write_text
 
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 REFERENCE_ID_RE = "r_[A-Za-z0-9_]{6,64}"
 
 MIME_SUFFIX = {
@@ -61,6 +65,83 @@ def sniff_image_mime(data: bytes) -> str | None:
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def validate_image_file(
+    path: str | Path,
+    *,
+    hint: str,
+    label: str = "image",
+) -> Path:
+    """Validate one local image before any decoder allocates its pixels.
+
+    The order matters: existence, byte size, magic bytes, and only then the
+    image header for dimensions.  ``Image.open`` reads metadata without
+    ``load()``, so a small file that declares a huge bitmap is rejected before
+    Pillow decodes it.
+    """
+
+    image_path = Path(path)
+    if not image_path.is_file():
+        raise NotFound(f"Image not found: {image_path}", hint=hint)
+    if image_path.suffix.lower() not in IMAGE_SUFFIXES:
+        raise InvalidArgument(
+            f"{label} must be a PNG, JPEG or WebP image",
+            hint=hint,
+            details={"path": str(image_path)},
+        )
+    size = image_path.stat().st_size
+    if size > MAX_IMAGE_BYTES:
+        raise InvalidArgument(
+            f"{label} is too large ({size} bytes, limit {MAX_IMAGE_BYTES})",
+            hint="Resize or compress the image first.",
+            details={"path": str(image_path), "bytes": size},
+        )
+    if sniff_image_file(image_path) is None:
+        raise InvalidArgument(
+            f"{label} is not a valid image file",
+            hint=hint,
+            details={"path": str(image_path)},
+        )
+    try:
+        with warnings.catch_warnings():
+            # The byte and pixel limits below are stricter than Pillow's warning
+            # threshold; suppressing the warning keeps the error deterministic.
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(image_path) as image:
+                width, height = image.size
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise InvalidArgument(
+            f"{label} is not a decodable image: {image_path.name}",
+            hint="Convert the file to a real PNG, JPEG or WebP image first.",
+            details={"path": str(image_path)},
+        ) from exc
+    pixels = width * height
+    if pixels > MAX_IMAGE_PIXELS:
+        raise InvalidArgument(
+            f"{label} is too large ({width}x{height} = {pixels} pixels, limit {MAX_IMAGE_PIXELS})",
+            hint="Resize the image first; the pixel limit protects memory.",
+            details={"path": str(image_path), "width": width, "height": height},
+        )
+    return image_path
+
+
+def validate_workspace_image(
+    workspace: Workspace,
+    raw: str,
+    *,
+    hint: str,
+    label: str = "image",
+) -> Path:
+    """Resolve a workspace-relative image, then apply the shared limits."""
+
+    return validate_image_file(workspace.safe_path(raw, must_exist=True), hint=hint, label=label)
+
+
+def validate_external_image(raw: str, *, hint: str, label: str = "image") -> Path:
+    """Validate an explicit filesystem image without changing absolute-path semantics."""
+
+    return validate_image_file(Path(raw).expanduser().resolve(), hint=hint, label=label)
 
 
 @dataclass(slots=True)

@@ -55,7 +55,6 @@ def multiview_slots(adapter: str) -> tuple[str, ...]:
     return ADAPTER_MULTIVIEW.get(adapter.strip().lower().replace("-", "_"), ())
 
 
-
 @dataclass(slots=True)
 class CloudTask:
     """Provider-neutral snapshot of an asynchronous generation task."""
@@ -579,6 +578,9 @@ class HunyuanOpenAICloud:
         )
 
 
+CloudProvider = TripoCloud | HunyuanCloud | HunyuanOpenAICloud
+
+
 def build_provider(
     provider_id: str,
     entry: dict[str, Any],
@@ -587,7 +589,7 @@ def build_provider(
     secret_id: str | None = None,
     secret_key: str | None = None,
     transport: httpx.BaseTransport | None = None,
-):
+) -> CloudProvider:
     """Build a cloud adapter from a ``providers.cloud.<id>`` config entry."""
 
     adapter = str(entry.get("adapter") or provider_id).strip().lower().replace("-", "_")

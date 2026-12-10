@@ -90,7 +90,7 @@ def printer_list(rt: Runtime) -> dict[str, Any]:
         "count": len(entries),
         "config_path": str(rt.loaded.path or rt.workspace.config_path),
         "hint": (
-            "Call printer(action=\"status\", printer_id=id) to test a connection, or printer(action=\"save\") to "
+            'Call printer(action="status", printer_id=id) to test a connection, or printer(action="save") to '
             "add or update one."
         ),
     }
@@ -228,9 +228,7 @@ def printer_save(
     def keep(value: str, previous: str | None) -> str | None:
         return value.strip() or previous
 
-    if isinstance(toolheads, bool) or (
-        isinstance(toolheads, float) and not toolheads.is_integer()
-    ):
+    if isinstance(toolheads, bool) or (isinstance(toolheads, float) and not toolheads.is_integer()):
         raise InvalidArgument("invalid printer config: toolheads must be an integer")
     try:
         heads = int(toolheads) if toolheads else int(existing.toolheads if existing else 1)
@@ -264,7 +262,9 @@ def printer_save(
     slot_table = (
         normalise_slots(slots, toolheads=heads)
         if slots is not None
-        else list(existing.slots or []) if existing else []
+        else list(existing.slots or [])
+        if existing
+        else []
     )
     plate = normalise_build_plate(build_plate) or (existing.build_plate if existing else "")
     if build_plates is None and existing is not None:
@@ -287,7 +287,9 @@ def printer_save(
         "model": keep(model, existing.model if existing else None),
         "toolheads": heads,
         "serial": keep(serial, existing.serial if existing else None),
-        "enabled": bool(enabled) if enabled is not None else bool(existing.enabled if existing else True),
+        "enabled": bool(enabled)
+        if enabled is not None
+        else bool(existing.enabled if existing else True),
         "api_key_env": keep(api_key_env, existing.api_key_env if existing else None),
         "access_code_env": keep(access_code_env, existing.access_code_env if existing else None),
         "username": keep(username, existing.username if existing else None),
@@ -332,9 +334,7 @@ def printer_save(
             (item for item in rt.loaded.config.printers if item.id == printer_id),
             existing,
         )
-        printer_payload = (
-            saved.model_dump(mode="json", exclude_none=True) if saved else {}
-        )
+        printer_payload = saved.model_dump(mode="json", exclude_none=True) if saved else {}
     else:
         entry = PrinterSettings(**values)
         path = save_printer(rt.loaded, entry)
@@ -345,7 +345,7 @@ def printer_save(
         "mode": style,
         "printer": printer_payload,
         "config_path": str(path),
-        "hint": f"Call printer(action=\"status\", printer_id={printer_id!r}) to test the connection.",
+        "hint": f'Call printer(action="status", printer_id={printer_id!r}) to test the connection.',
     }
 
 
@@ -376,7 +376,7 @@ def printer_cancel(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]
         "writes_performed": True,
         "printer_id": printer_id,
         "cancelled": True,
-        "hint": f"Call printer(action=\"status\", printer_id={printer_id!r}) to confirm it is idle.",
+        "hint": f'Call printer(action="status", printer_id={printer_id!r}) to confirm it is idle.',
     }
 
 
@@ -441,22 +441,330 @@ def dispatch(
     return printer_save(rt, **fields)
 
 
-def register(server: FastMCP, rt: Runtime) -> None:
-    def _refuse_open_slice(runtime: Runtime, record: dict[str, Any]) -> None:
-        """Re-check the source mesh: allow_open at slice time must not reach a printer."""
-        asset_id = str(record.get("asset_id") or "")
-        if not asset_id:
-            return
-        assets = AssetStore(runtime.workspace)
-        revision = str(record.get("revision") or "")
-        if not revision:
-            revision = assets.latest_usable(assets.load(asset_id))
-        if not revision:
-            return
-        stl = assets.revision_dir(asset_id, revision) / "model.stl"
-        if stl.is_file():
-            _require_printable(str(stl), allow_open=False, action="send")
+def _refuse_open_slice(runtime: Runtime, record: dict[str, Any]) -> None:
+    """Re-check the exact source mesh: allow_open at slice time must not reach a printer."""
+    asset_id = str(record.get("asset_id") or "")
+    if not asset_id:
+        return
+    source = record.get("source")
+    if not isinstance(source, dict) or not source.get("stl_sha256"):
+        raise InvalidArgument(
+            "This slice has no source-mesh evidence; refusing to send it",
+            details={"slice_id": record.get("slice_id")},
+            hint="Slice again with slice(action='run') so the printer gets a verified source mesh.",
+        )
+    assets = AssetStore(runtime.workspace)
+    revision = str(record.get("revision") or "")
+    if not revision:
+        revision = assets.latest_usable(assets.load(asset_id))
+    if not revision:
+        raise NotFound(
+            f"Slice {record.get('slice_id')} has no source revision",
+            hint="Slice again so the source mesh can be checked before sending.",
+        )
+    stl = assets.revision_dir(asset_id, revision) / "model.stl"
+    if not stl.is_file():
+        raise NotFound(
+            f"Source mesh for slice {record.get('slice_id')} is missing: {stl}",
+            hint="Rebuild the asset, then slice again before sending.",
+        )
+    actual = sha256_file(stl)
+    expected = str(source["stl_sha256"])
+    if actual != expected:
+        raise InvalidArgument(
+            "The source mesh changed after slicing; refusing to send stale G-code",
+            details={
+                "slice_id": record.get("slice_id"),
+                "expected_sha256": expected,
+                "actual_sha256": actual,
+            },
+            hint="Slice again from the current revision, then send the new slice_id.",
+        )
+    _require_printable(str(stl), allow_open=False, action="send")
 
+
+def _send_impl(
+    rt: Runtime,
+    slice_id: str,
+    printer_id: str,
+    confirm: str,
+    start: bool = True,
+    flow_calibrate: bool = False,
+) -> dict[str, Any]:
+    try:
+        validate_slice_id(slice_id)
+        validate_printer_id(printer_id)
+        expected = f"PRINT {printer_id} {slice_id}"
+        confirm_or_raise(confirm, expected)
+        store = SliceStore(rt.workspace)
+        record = store.load(slice_id)
+        if not record.get("ok"):
+            raise InvalidArgument(
+                f"Slice {slice_id} did not succeed; nothing to send",
+                details={"error": record.get("error")},
+                hint='Fix the model or target and call slice(action="run") again.',
+            )
+        gcode_name = (record.get("gcode") or {}).get("file")
+        if not gcode_name:
+            raise NotFound(
+                f"Slice {slice_id} has no G-code recorded",
+                hint='Slice again with slice(action="run").',
+            )
+        gcode = store.directory(slice_id) / gcode_name
+        if not gcode.is_file():
+            raise NotFound(
+                f"G-code file is missing: {gcode}",
+                hint="Slice again; the file may have been removed.",
+            )
+        _refuse_open_slice(rt, record)
+        entry = _printer_entry(rt, printer_id)
+        sliced_for = record.get("printer_model")
+        if entry.model and sliced_for and entry.model != sliced_for:
+            raise InvalidArgument(
+                f"Slice was made for {sliced_for!r} but printer {printer_id} is {entry.model!r}",
+                hint="Slice with a target whose printer_model matches this printer.",
+            )
+        used = [int(item) for item in (record.get("metadata") or {}).get("toolheads", [])]
+        resolved = record.get("effective_options") or record.get("options") or {}
+        material = str(resolved.get("material") or "").upper()
+        slots = list(entry.slots or [])
+        slot_checks: list[dict[str, Any]] = []
+        material_warnings: list[str] = []
+        if slots:
+            if used and max(used) >= len(slots):
+                raise InvalidArgument(
+                    f"G-code uses tool T{max(used)} but printer {printer_id} has "
+                    f"{len(slots)} configured filament slot(s)",
+                    details={"toolheads_used": used, "slots": len(slots)},
+                    hint="Add the slot with printer(action='save', slots=[...]).",
+                )
+            for tool in used:
+                meta = slots[tool]
+                slot_material = str(meta.get("material") or "").upper()
+                if slot_material and material and slot_material != material:
+                    raise InvalidArgument(
+                        f"G-code asks for {material} on T{tool}, but printer "
+                        f"{printer_id} slot {tool} holds {slot_material}",
+                        details={
+                            "toolhead": tool,
+                            "slot_material": slot_material,
+                            "gcode_material": material,
+                            "color": meta.get("color"),
+                        },
+                        hint=(
+                            "Load the requested material, or re-slice with "
+                            f"printer={printer_id!r}, slot=<the slot holding {material}>."
+                        ),
+                    )
+                slot_checks.append(
+                    {
+                        "toolhead": tool,
+                        "material": slot_material or None,
+                        "color": meta.get("color"),
+                        "matches": not (slot_material and material) or slot_material == material,
+                    }
+                )
+        else:
+            if used and max(used) >= entry.toolheads:
+                raise InvalidArgument(
+                    f"G-code uses tool T{max(used)} but printer {printer_id} declares "
+                    f"{entry.toolheads} toolhead(s)",
+                    details={"toolheads_used": used, "configured": entry.toolheads},
+                    hint=(
+                        "Set the toolhead count with printer(action='save', toolheads=...), or "
+                        "declare material slots with printer(action='save', slots=[...])."
+                    ),
+                )
+            material_warnings.append(
+                "printer has no filament-slot metadata; material/colour cannot be verified"
+            )
+        adapter = build_printer(entry, secrets=rt.secrets)
+        gcode_sha256 = sha256_file(gcode)
+        key = send_key(
+            printer_id,
+            slice_id,
+            gcode_sha256,
+            start=bool(start),
+            flow_calibrate=bool(flow_calibrate),
+        )
+        # Serialise the check-then-submit sequence: two concurrent send calls
+        # must not both observe an idle printer and both start a print.
+        try:
+            lock, token = acquire(rt.workspace, printer_id)
+        except InvalidArgument:
+            # A concurrent send already holds the lock. If it is this same
+            # send, answer idempotently instead of making the caller retry.
+            marker = read_marker(rt.workspace, key)
+            prior = None
+            if marker:
+                try:
+                    prior = rt.store.load(str(marker.get("job_id") or ""))
+                except Print3DError:
+                    prior = None
+            if prior is not None and prior.state in {"queued", "running", "succeeded"}:
+                return {
+                    "ok": True,
+                    "writes_performed": False,
+                    "duplicate": True,
+                    "job_id": prior.id,
+                    "state": prior.state,
+                    "printer_id": printer_id,
+                    "slice_id": slice_id,
+                    "hint": (
+                        "This exact send is already in flight; "
+                        f"poll job_status({prior.id!r}) instead of sending again."
+                    ),
+                }
+            raise
+        submitted = False
+        try:
+            state = adapter.status()
+            if state.busy:
+                raise InvalidArgument(
+                    f"Printer {printer_id} is busy ({state.state})",
+                    hint="Wait for it to finish, or call printer(action='cancel') first.",
+                )
+            if not state.ready:
+                raise InvalidArgument(
+                    f"Printer {printer_id} is not ready ({state.state})",
+                    hint=(
+                        "Only online printers in idle/ready/standby/finished accept "
+                        'a new job; check printer(action="status").'
+                    ),
+                )
+            if flow_calibrate:
+                configured = bool((entry.flow_calibration or {}).get("enable_gcode")) and hasattr(
+                    adapter, "set_flow_calibrate"
+                )
+                if not configured:
+                    raise InvalidArgument(
+                        f"printer {printer_id} has no flow-calibration command configured",
+                        hint=(
+                            "Set printers[].flow_calibration.enable_gcode to your firmware "
+                            "macro (for Snapmaker U1: "
+                            "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer(action='save')."
+                        ),
+                    )
+            marker = read_marker(rt.workspace, key)
+            if marker:
+                prior = None
+                try:
+                    prior = rt.store.load(str(marker.get("job_id") or ""))
+                except Print3DError:
+                    prior = None
+                if prior is not None and prior.state in {"queued", "running", "succeeded"}:
+                    return {
+                        "ok": True,
+                        "writes_performed": False,
+                        "duplicate": True,
+                        "job_id": prior.id,
+                        "state": prior.state,
+                        "printer_id": printer_id,
+                        "slice_id": slice_id,
+                        "hint": (
+                            f"This exact send was already submitted; "
+                            f"poll job_status({prior.id!r}) instead of sending again."
+                        ),
+                    }
+                clear_marker(rt.workspace, key)
+            remote_name = f"{slice_id}.gcode"
+            runner = rt.runner
+            if runner is None:  # pragma: no cover - Runtime always builds one
+                raise ConfigError("No job runner is available")
+
+            def work(job_id: str) -> dict[str, Any]:
+                try:
+                    # The idempotency marker is written before the first
+                    # network call: if the job dies, a retry is allowed; if
+                    # it succeeds, a retry returns this job.
+                    write_marker(
+                        rt.workspace,
+                        key,
+                        job_id=job_id,
+                        printer_id=printer_id,
+                        slice_id=slice_id,
+                        gcode_sha256=gcode_sha256,
+                    )
+                    # Second confirmation: the printer may have become busy
+                    # between preflight and the worker actually running.
+                    current = adapter.status()
+                    if current.busy:
+                        raise InvalidArgument(
+                            f"Printer {printer_id} became busy ({current.state}) "
+                            "before the upload started",
+                            hint="Wait for it to finish, then send again.",
+                        )
+                    if not current.ready:
+                        raise InvalidArgument(
+                            f"Printer {printer_id} is not ready ({current.state}) "
+                            "before the upload started",
+                            hint='Check printer(action="status"), then send again.',
+                        )
+                    if sha256_file(gcode) != gcode_sha256:
+                        raise InvalidArgument(
+                            "The G-code changed after preflight; refusing to upload it",
+                            hint="Slice again, then call send with the new slice_id.",
+                        )
+                    if flow_calibrate:
+                        rt.store.set_progress(job_id, 0.1, message="enabling flow calibration")
+                        adapter.set_flow_calibrate(True)
+                    rt.store.set_progress(job_id, 0.2, message="uploading G-code")
+                    uploaded = adapter.upload(gcode, name=remote_name)
+                    rt.store.set_progress(job_id, 0.7, message="starting print")
+                    if start:
+                        adapter.start(uploaded)
+                    return {
+                        "printer_id": printer_id,
+                        "slice_id": slice_id,
+                        "filename": uploaded,
+                        "started": bool(start),
+                        "flow_calibrate": bool(flow_calibrate),
+                        "printer_state_before": state.to_dict(),
+                        "slot_checks": slot_checks,
+                        "material_warnings": material_warnings,
+                        "bytes": gcode.stat().st_size,
+                        "sha256": gcode_sha256,
+                        "idempotency_key": key,
+                    }
+                finally:
+                    release(lock, token)
+
+            job = runner.submit(
+                "print.send",
+                work,
+                params={
+                    "printer_id": printer_id,
+                    "slice_id": slice_id,
+                    "start": bool(start),
+                    "flow_calibrate": bool(flow_calibrate),
+                    "slot_checks": slot_checks,
+                    "idempotency_key": key,
+                },
+                provider=printer_id,
+            )
+            submitted = True
+            return {
+                "ok": True,
+                "writes_performed": True,
+                "job_id": job.id,
+                "printer_id": printer_id,
+                "slice_id": slice_id,
+                "filename": remote_name,
+                "started": bool(start),
+                "flow_calibrate": bool(flow_calibrate),
+                "printer_state": state.to_dict(),
+                "slot_checks": slot_checks,
+                "material_warnings": material_warnings,
+                "hint": f"Poll job_status({job.id!r}) for the upload/start result.",
+            }
+        finally:
+            if not submitted:
+                release(lock, token)
+    except Print3DError as exc:
+        return tool_error(exc)
+
+
+def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="send",
         description=(
@@ -475,281 +783,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         start: bool = True,
         flow_calibrate: bool = False,
     ) -> dict[str, Any]:
-        try:
-            validate_slice_id(slice_id)
-            validate_printer_id(printer_id)
-            expected = f"PRINT {printer_id} {slice_id}"
-            confirm_or_raise(confirm, expected)
-            store = SliceStore(rt.workspace)
-            record = store.load(slice_id)
-            if not record.get("ok"):
-                raise InvalidArgument(
-                    f"Slice {slice_id} did not succeed; nothing to send",
-                    details={"error": record.get("error")},
-                    hint="Fix the model or target and call slice(action=\"run\") again.",
-                )
-            gcode_name = (record.get("gcode") or {}).get("file")
-            if not gcode_name:
-                raise NotFound(
-                    f"Slice {slice_id} has no G-code recorded",
-                    hint="Slice again with slice(action=\"run\").",
-                )
-            gcode = store.directory(slice_id) / gcode_name
-            if not gcode.is_file():
-                raise NotFound(
-                    f"G-code file is missing: {gcode}",
-                    hint="Slice again; the file may have been removed.",
-                )
-            _refuse_open_slice(rt, record)
-            entry = _printer_entry(rt, printer_id)
-            sliced_for = record.get("printer_model")
-            if entry.model and sliced_for and entry.model != sliced_for:
-                raise InvalidArgument(
-                    f"Slice was made for {sliced_for!r} but printer {printer_id} is "
-                    f"{entry.model!r}",
-                    hint="Slice with a target whose printer_model matches this printer.",
-                )
-            used = [int(item) for item in (record.get("metadata") or {}).get("toolheads", [])]
-            resolved = record.get("effective_options") or record.get("options") or {}
-            material = str(resolved.get("material") or "").upper()
-            slots = list(entry.slots or [])
-            slot_checks: list[dict[str, Any]] = []
-            material_warnings: list[str] = []
-            if slots:
-                if used and max(used) >= len(slots):
-                    raise InvalidArgument(
-                        f"G-code uses tool T{max(used)} but printer {printer_id} has "
-                        f"{len(slots)} configured filament slot(s)",
-                        details={"toolheads_used": used, "slots": len(slots)},
-                        hint="Add the slot with printer(action='save', slots=[...]).",
-                    )
-                for tool in used:
-                    meta = slots[tool]
-                    slot_material = str(meta.get("material") or "").upper()
-                    if slot_material and material and slot_material != material:
-                        raise InvalidArgument(
-                            f"G-code asks for {material} on T{tool}, but printer "
-                            f"{printer_id} slot {tool} holds {slot_material}",
-                            details={
-                                "toolhead": tool,
-                                "slot_material": slot_material,
-                                "gcode_material": material,
-                                "color": meta.get("color"),
-                            },
-                            hint=(
-                                "Load the requested material, or re-slice with "
-                                f"printer={printer_id!r}, slot=<the slot holding {material}>."
-                            ),
-                        )
-                    slot_checks.append(
-                        {
-                            "toolhead": tool,
-                            "material": slot_material or None,
-                            "color": meta.get("color"),
-                            "matches": not (slot_material and material)
-                            or slot_material == material,
-                        }
-                    )
-            else:
-                if used and max(used) >= entry.toolheads:
-                    raise InvalidArgument(
-                        f"G-code uses tool T{max(used)} but printer {printer_id} declares "
-                        f"{entry.toolheads} toolhead(s)",
-                        details={"toolheads_used": used, "configured": entry.toolheads},
-                        hint=(
-                            "Set the toolhead count with printer(action='save', toolheads=...), or "
-                            "declare material slots with printer(action='save', slots=[...])."
-                        ),
-                    )
-                material_warnings.append(
-                    "printer has no filament-slot metadata; material/colour cannot be verified"
-                )
-            adapter = build_printer(entry, secrets=rt.secrets)
-            gcode_sha256 = sha256_file(gcode)
-            key = send_key(
-                printer_id,
-                slice_id,
-                gcode_sha256,
-                start=bool(start),
-                flow_calibrate=bool(flow_calibrate),
-            )
-            # Serialise the check-then-submit sequence: two concurrent send calls
-            # must not both observe an idle printer and both start a print.
-            try:
-                lock, token = acquire(rt.workspace, printer_id)
-            except InvalidArgument:
-                # A concurrent send already holds the lock. If it is this same
-                # send, answer idempotently instead of making the caller retry.
-                marker = read_marker(rt.workspace, key)
-                prior = None
-                if marker:
-                    try:
-                        prior = rt.store.load(str(marker.get("job_id") or ""))
-                    except Print3DError:
-                        prior = None
-                if prior is not None and prior.state in {"queued", "running", "succeeded"}:
-                    return {
-                        "ok": True,
-                        "writes_performed": False,
-                        "duplicate": True,
-                        "job_id": prior.id,
-                        "state": prior.state,
-                        "printer_id": printer_id,
-                        "slice_id": slice_id,
-                        "hint": (
-                            "This exact send is already in flight; "
-                            f"poll job_status({prior.id!r}) instead of sending again."
-                        ),
-                    }
-                raise
-            submitted = False
-            try:
-                state = adapter.status()
-                if state.busy:
-                    raise InvalidArgument(
-                        f"Printer {printer_id} is busy ({state.state})",
-                        hint="Wait for it to finish, or call printer(action='cancel') first.",
-                    )
-                if not state.ready:
-                    raise InvalidArgument(
-                        f"Printer {printer_id} is not ready ({state.state})",
-                        hint=(
-                            "Only online printers in idle/ready/standby/finished accept "
-                            "a new job; check printer(action=\"status\")."
-                        ),
-                    )
-                if flow_calibrate:
-                    configured = bool((entry.flow_calibration or {}).get("enable_gcode")) and hasattr(
-                        adapter, "set_flow_calibrate"
-                    )
-                    if not configured:
-                        raise InvalidArgument(
-                            f"printer {printer_id} has no flow-calibration command configured",
-                            hint=(
-                                "Set printers[].flow_calibration.enable_gcode to your firmware "
-                                "macro (for Snapmaker U1: "
-                                "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer(action='save')."
-                            ),
-                        )
-                marker = read_marker(rt.workspace, key)
-                if marker:
-                    prior = None
-                    try:
-                        prior = rt.store.load(str(marker.get("job_id") or ""))
-                    except Print3DError:
-                        prior = None
-                    if prior is not None and prior.state in {"queued", "running", "succeeded"}:
-                        return {
-                            "ok": True,
-                            "writes_performed": False,
-                            "duplicate": True,
-                            "job_id": prior.id,
-                            "state": prior.state,
-                            "printer_id": printer_id,
-                            "slice_id": slice_id,
-                            "hint": (
-                                f"This exact send was already submitted; "
-                                f"poll job_status({prior.id!r}) instead of sending again."
-                            ),
-                        }
-                    clear_marker(rt.workspace, key)
-                remote_name = f"{slice_id}.gcode"
-                runner = rt.runner
-                if runner is None:  # pragma: no cover - Runtime always builds one
-                    raise ConfigError("No job runner is available")
-
-                def work(job_id: str) -> dict[str, Any]:
-                    try:
-                        # The idempotency marker is written before the first
-                        # network call: if the job dies, a retry is allowed; if
-                        # it succeeds, a retry returns this job.
-                        write_marker(
-                            rt.workspace,
-                            key,
-                            job_id=job_id,
-                            printer_id=printer_id,
-                            slice_id=slice_id,
-                            gcode_sha256=gcode_sha256,
-                        )
-                        # Second confirmation: the printer may have become busy
-                        # between preflight and the worker actually running.
-                        current = adapter.status()
-                        if current.busy:
-                            raise InvalidArgument(
-                                f"Printer {printer_id} became busy ({current.state}) "
-                                "before the upload started",
-                                hint="Wait for it to finish, then send again.",
-                            )
-                        if not current.ready:
-                            raise InvalidArgument(
-                                f"Printer {printer_id} is not ready ({current.state}) "
-                                "before the upload started",
-                                hint="Check printer(action=\"status\"), then send again.",
-                            )
-                        if sha256_file(gcode) != gcode_sha256:
-                            raise InvalidArgument(
-                                "The G-code changed after preflight; refusing to upload it",
-                                hint="Slice again, then call send with the new slice_id.",
-                            )
-                        if flow_calibrate:
-                            rt.store.set_progress(
-                                job_id, 0.1, message="enabling flow calibration"
-                            )
-                            adapter.set_flow_calibrate(True)
-                        rt.store.set_progress(job_id, 0.2, message="uploading G-code")
-                        uploaded = adapter.upload(gcode, name=remote_name)
-                        rt.store.set_progress(job_id, 0.7, message="starting print")
-                        if start:
-                            adapter.start(uploaded)
-                        return {
-                            "printer_id": printer_id,
-                            "slice_id": slice_id,
-                            "filename": uploaded,
-                            "started": bool(start),
-                            "flow_calibrate": bool(flow_calibrate),
-                            "printer_state_before": state.to_dict(),
-                            "slot_checks": slot_checks,
-                            "material_warnings": material_warnings,
-                            "bytes": gcode.stat().st_size,
-                            "sha256": gcode_sha256,
-                            "idempotency_key": key,
-                        }
-                    finally:
-                        release(lock, token)
-
-                job = runner.submit(
-                    "print.send",
-                    work,
-                    params={
-                        "printer_id": printer_id,
-                        "slice_id": slice_id,
-                        "start": bool(start),
-                        "flow_calibrate": bool(flow_calibrate),
-                        "slot_checks": slot_checks,
-                        "idempotency_key": key,
-                    },
-                    provider=printer_id,
-                )
-                submitted = True
-                return {
-                    "ok": True,
-                    "writes_performed": True,
-                    "job_id": job.id,
-                    "printer_id": printer_id,
-                    "slice_id": slice_id,
-                    "filename": remote_name,
-                    "started": bool(start),
-                    "flow_calibrate": bool(flow_calibrate),
-                    "printer_state": state.to_dict(),
-                    "slot_checks": slot_checks,
-                    "material_warnings": material_warnings,
-                    "hint": f"Poll job_status({job.id!r}) for the upload/start result.",
-                }
-            finally:
-                if not submitted:
-                    release(lock, token)
-        except Print3DError as exc:
-            return tool_error(exc)
+        return _send_impl(rt, slice_id, printer_id, confirm, start, flow_calibrate)
 
     @server.tool(
         name="printer",

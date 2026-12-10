@@ -18,6 +18,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from ..assets import AssetStore
 from ..config import (
     ImageProviderSettings,
+    PrinterSettings,
 )
 from ..errors import (
     AdapterUnavailable,
@@ -26,7 +27,7 @@ from ..errors import (
     NotFound,
     Print3DError,
 )
-from ..images import MAX_IMAGE_BYTES, sniff_image_mime
+from ..images import validate_external_image
 from ..runtime import Runtime, tool_error
 from ..slicers import (
     BUILD_PLATES,
@@ -148,7 +149,7 @@ def _reference_meta(rt: Runtime, path: Path) -> dict[str, Any]:
     return {"source_path": rt.workspace.rel(path)}
 
 
-def _printer_entry(rt: Runtime, printer_id: str):
+def _printer_entry(rt: Runtime, printer_id: str) -> PrinterSettings:
     for entry in rt.loaded.config.printers:
         if entry.id == printer_id:
             return entry
@@ -298,13 +299,9 @@ def _slice_option_value(rule: NumericOptionRule, value: object) -> float | int |
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise InvalidArgument(
-            f"{rule.name} must be a number", details={"value": value}
-        ) from None
+        raise InvalidArgument(f"{rule.name} must be a number", details={"value": value}) from None
     if not math.isfinite(number):
-        raise InvalidArgument(
-            f"{rule.name} must be finite", details={"value": value}
-        )
+        raise InvalidArgument(f"{rule.name} must be finite", details={"value": value})
     if rule.sentinel is not None and number == rule.sentinel:
         return None
     if number < 0:
@@ -369,8 +366,7 @@ def _slice_options(
         "fan_first_layers": fan_first_layers,
     }
     values = {
-        rule.name: _slice_option_value(rule, incoming[rule.name])
-        for rule in NUMERIC_OPTION_RULES
+        rule.name: _slice_option_value(rule, incoming[rule.name]) for rule in NUMERIC_OPTION_RULES
     }
     options = SliceOptions(
         material=(material or "").strip(),
@@ -484,13 +480,11 @@ def _print_gate(stl: str | Path) -> dict[str, Any]:
     }
 
 
-def _require_printable(stl: str | Path, *, allow_open: bool, action: str) -> None:
-    """Refuse to slice an open or empty mesh unless the caller opts in."""
-    if allow_open:
-        return
+def _require_printable(stl: str | Path, *, allow_open: bool, action: str) -> dict[str, Any]:
+    """Return the print gate, refusing an open or empty mesh unless the caller opts in."""
     gate = _print_gate(stl)
-    if gate["status"] != "fail":
-        return
+    if allow_open or gate["status"] != "fail":
+        return gate
     from ..errors import ErrorCode, Print3DError
 
     first = gate["issues"][0]["message"] if gate["issues"] else "the mesh is not printable"
@@ -564,23 +558,6 @@ def _asset_viewer(
 
 
 def _image_input(raw: str, *, hint: str) -> Path:
-    """Resolve and validate a user-supplied reference image."""
-    path = Path(raw).expanduser().resolve()
-    if not path.is_file():
-        raise NotFound(
-            f"Image not found: {path}",
-            hint=hint,
-        )
-    if path.stat().st_size > MAX_IMAGE_BYTES:
-        raise InvalidArgument(
-            f"The image is too large ({path.stat().st_size} bytes, limit {MAX_IMAGE_BYTES})",
-            hint="Resize the reference image first.",
-        )
-    with path.open("rb") as handle:
-        head = handle.read(32)
-    if not sniff_image_mime(head):
-        raise InvalidArgument(
-            f"Not a PNG/JPEG/WebP image: {path.name}",
-            hint="Convert the reference to PNG or JPEG first.",
-        )
-    return path
+    """Resolve and validate a user-supplied external reference image."""
+
+    return validate_external_image(raw, hint=hint, label="image")

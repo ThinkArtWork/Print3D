@@ -22,9 +22,7 @@ def measure_model(path: str | Path) -> dict[str, Any]:
     extent = high - low
     volume_cm3: float | None = None
     try:
-        signed = float(
-            (triangles[:, 0] * np.cross(triangles[:, 1], triangles[:, 2])).sum() / 6.0
-        )
+        signed = float((triangles[:, 0] * np.cross(triangles[:, 1], triangles[:, 2])).sum() / 6.0)
         if abs(signed) > 1e-9:
             volume_cm3 = abs(signed) / 1000.0
     except (TypeError, ValueError):
@@ -33,9 +31,7 @@ def measure_model(path: str | Path) -> dict[str, Any]:
         "bbox_mm": [round(float(value), 3) + 0.0 for value in extent],
         "bbox_min_mm": [round(float(value), 3) + 0.0 for value in low],
         "bbox_max_mm": [round(float(value), 3) + 0.0 for value in high],
-        "volume_cm3": (
-            round(float(volume_cm3), 3) + 0.0 if volume_cm3 is not None else None
-        ),
+        "volume_cm3": (round(float(volume_cm3), 3) + 0.0 if volume_cm3 is not None else None),
         "triangles": int(len(triangles)),
     }
 
@@ -166,8 +162,7 @@ def _hole_feature_row(
     matches = [
         item
         for item in measured_holes
-        if abs(float(item.get("diameter_mm", 0.0)) - nominal)
-        <= feature["tolerance_mm"] + 1e-9
+        if abs(float(item.get("diameter_mm", 0.0)) - nominal) <= feature["tolerance_mm"] + 1e-9
     ]
     nearest = None
     nearest_error = None
@@ -187,7 +182,11 @@ def _hole_feature_row(
             if nearest_error is None or error < nearest_error:
                 nearest = item
                 nearest_error = error
-        if nearest is not None and nearest_error is not None and nearest_error <= position_tolerance:
+        if (
+            nearest is not None
+            and nearest_error is not None
+            and nearest_error <= position_tolerance
+        ):
             matched = [nearest]
             actual_count = 1
         else:
@@ -201,15 +200,11 @@ def _hole_feature_row(
             "expected_count": expected,
             "actual_count": actual_count,
             "actual_diameters_mm": sorted(
-                {
-                    round(float(item.get("diameter_mm", 0.0)), 3)
-                    for item in matched
-                }
+                {round(float(item.get("diameter_mm", 0.0)), 3) for item in matched}
             ),
             "depth_mm": (
                 round(
-                    sum(float(item.get("depth_mm", 0.0)) for item in matched)
-                    / len(matched),
+                    sum(float(item.get("depth_mm", 0.0)) for item in matched) / len(matched),
                     3,
                 )
                 if matched
@@ -254,15 +249,16 @@ def _hole_feature_row(
                     )
                 else:
                     row["detail"] = (
-                        f"no {nominal:g} mm hole found near "
-                        f"[{position[0]:g}, {position[1]:g}]"
+                        f"no {nominal:g} mm hole found near [{position[0]:g}, {position[1]:g}]"
                     )
         elif actual_count < expected:
             row["status"] = "fail" if trusted else "warn"
             row["detail"] = f"found {actual_count} hole(s) of {nominal:g} mm, expected {expected}"
         elif actual_count > expected:
             row["status"] = "warn"
-            row["detail"] = f"found {actual_count} hole(s), expected {expected}; extra holes may be intentional"
+            row["detail"] = (
+                f"found {actual_count} hole(s), expected {expected}; extra holes may be intentional"
+            )
         else:
             row["status"] = "pass"
             row["detail"] = f"found {actual_count} hole(s) of {nominal:g} mm"

@@ -10,10 +10,16 @@ import json
 import math
 import sys
 from pathlib import Path
+from typing import Any
 
 MAX_PLANES = 400
 MAX_GAPS = 20
 MAX_GAP_MM = 25.0
+
+
+# _write/_round/_bbox are intentionally duplicated with the other worker.
+# Workers run under ``python -I -B`` and cannot import the print3d package;
+# keeping the helpers self-contained is what makes that isolation possible.
 
 
 def _write(path: Path, payload: dict) -> None:
@@ -24,7 +30,7 @@ def _round(value: float, digits: int = 3) -> float:
     return round(float(value), digits) + 0.0
 
 
-def _bbox(shape) -> tuple[float, float, float, float, float, float]:
+def _bbox(shape: Any) -> tuple[float, float, float, float, float, float]:
     from OCP.Bnd import Bnd_Box
     from OCP.BRepBndLib import BRepBndLib
 
@@ -42,8 +48,7 @@ def _overlaps(
 
     others = [index for index in range(3) if index != axis]
     return all(
-        min(box_a[index + 3], box_b[index + 3]) - max(box_a[index], box_b[index])
-        > margin
+        min(box_a[index + 3], box_b[index + 3]) - max(box_a[index], box_b[index]) > margin
         for index in others
     )
 
@@ -95,7 +100,7 @@ def main() -> int:
         solid = TopoDS.Solid(explorer.Current())
     classifier = BRepClass3d_SolidClassifier(solid) if solid is not None else None
 
-    def inside(point) -> bool:
+    def inside(point: Any) -> bool:
         if classifier is None:
             return False
         classifier.Perform(point, 1e-6)
@@ -158,9 +163,7 @@ def main() -> int:
                 continue
             # Deduplicate split faces of the same cylinder by its axis line.
             projection = point[0] * vector[0] + point[1] * vector[1] + point[2] * vector[2]
-            perpendicular = tuple(
-                point[index] - projection * vector[index] for index in range(3)
-            )
+            perpendicular = tuple(point[index] - projection * vector[index] for index in range(3))
             key = (
                 round(radius, 2),
                 tuple(round(component, 2) for component in vector),

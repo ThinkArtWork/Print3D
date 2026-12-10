@@ -25,12 +25,6 @@ MEASURE_PARTS = {"summary", "walls", "holes", "gaps"}
 DIFF_SAMPLES = 800
 
 
-def _revision(
-    assets: AssetStore, asset_id: str, revision: str
-) -> tuple[dict[str, Any], str, Path]:
-    return resolve_revision(assets, asset_id, revision)
-
-
 def _stl(directory: Path, asset_id: str, revision: str) -> Path:
     path = directory / "model.stl"
     if not path.is_file():
@@ -120,7 +114,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             if max_gap_mm <= 0:
                 raise InvalidArgument("max_gap_mm must be greater than zero")
             assets = AssetStore(rt.workspace)
-            manifest, target, directory = _revision(assets, asset_id, revision)
+            manifest, target, directory = resolve_revision(assets, asset_id, revision)
             stl = _stl(directory, asset_id, target)
             summary = {**measure_model(stl), "method": "mesh-approx"}
             payload: dict[str, Any] = {
@@ -154,9 +148,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     gaps = measured["gaps"]
                     if gaps.get("available"):
                         pairs = [
-                            item
-                            for item in gaps.get("gaps", [])
-                            if item["gap_mm"] <= max_gap_mm
+                            item for item in gaps.get("gaps", []) if item["gap_mm"] <= max_gap_mm
                         ]
                         payload["gaps"] = {
                             "available": True,
@@ -216,7 +208,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         try:
             validate_asset_id(asset_id)
             assets = AssetStore(rt.workspace)
-            manifest, target, to_dir = _revision(assets, asset_id, to_revision)
+            manifest, target, to_dir = resolve_revision(assets, asset_id, to_revision)
             source = from_revision or (
                 manifest["revisions"][-2]["revision"]
                 if len(manifest.get("revisions", [])) >= 2
@@ -228,8 +220,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             first = measure_model(from_stl)
             second = measure_model(to_stl)
             bbox_delta = [
-                round(float(second["bbox_mm"][index]) - float(first["bbox_mm"][index]), 3)
-                + 0.0
+                round(float(second["bbox_mm"][index]) - float(first["bbox_mm"][index]), 3) + 0.0
                 for index in range(3)
             ]
             volume_before = first.get("volume_cm3")

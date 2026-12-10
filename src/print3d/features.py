@@ -274,7 +274,12 @@ def measure_holes_from_stl(
                 break
         else:
             groups.append(
-                {"x": candidate["x"], "y": candidate["y"], "r": candidate["r"], "zs": [candidate["z"]]}
+                {
+                    "x": candidate["x"],
+                    "y": candidate["y"],
+                    "r": candidate["r"],
+                    "zs": [candidate["z"]],
+                }
             )
 
     holes: list[dict[str, Any]] = []
@@ -325,6 +330,7 @@ class StepFeatureResult:
     hint: str | None = None
     stderr: str = ""
 
+
 def run_step_features(
     step: str | os.PathLike[str],
     *,
@@ -354,15 +360,12 @@ def run_step_features(
         str(step_path),
         str(result_path),
     ]
-    bounded = processes.run_bounded(
-        command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
-    )
+    bounded = processes.run_bounded(command, cwd=str(outdir), env=clean_env(), timeout=timeout_s)
     if bounded.start_error is not None:
         return StepFeatureResult(
             ok=False,
             error=(
-                f"could not start the feature interpreter {interpreter!r}: "
-                f"{bounded.start_error}"
+                f"could not start the feature interpreter {interpreter!r}: {bounded.start_error}"
             ),
             hint="Set config.cad.python to a Python with build123d/OCP installed.",
             duration_s=bounded.duration_s,
@@ -385,7 +388,7 @@ def run_step_features(
             duration_s=duration,
             error=f"the feature interpreter exited without a result (code {exit_code})",
             hint=(
-                "Install the CAD extra (`uv pip install \"print3d[cad]\"`) or set "
+                'Install the CAD extra (`uv pip install "print3d[cad]"`) or set '
                 "config.cad.python, then rerun `print3d doctor`."
             ),
             stderr=stderr,
@@ -452,7 +455,9 @@ def measure_features(
                 fallback["step_error"] = step_error
             holes = fallback
         except (Print3DError, ValueError, OSError) as exc:
-            holes["reason"] = f"{holes.get('reason', 'hole measurement unavailable')}; STL fallback failed: {exc}"
+            holes["reason"] = (
+                f"{holes.get('reason', 'hole measurement unavailable')}; STL fallback failed: {exc}"
+            )
     try:
         walls: dict[str, Any] = measure_walls(Path(stl))
         walls["available"] = True
