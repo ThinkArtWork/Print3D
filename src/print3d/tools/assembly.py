@@ -7,7 +7,13 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..assembly import DEFAULT_GAP_MM, contact_graph, graph_digest, resolve_parts
+from ..assembly import (
+    DEFAULT_GAP_MM,
+    contact_graph,
+    evaluate_pairs,
+    graph_digest,
+    resolve_parts,
+)
 from ..assets import AssetStore
 from ..errors import InvalidArgument
 from ..runtime import Runtime
@@ -30,6 +36,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
             "minimum STEP/B-rep surface distance, common volume, and a status of "
             "contact (distance <= gap_mm), interference (shared volume) or clear. "
             "Parts must be built with model.step and placed in one coordinate frame. "
+            "Pass pairs=[{id, a, b, min_gap_mm, allow_overlap, required}] to judge "
+            "declared interfaces: only listed pairs are accepted or rejected, and "
+            "a and b take asset_id or asset_id@revision. "
             "Advisory evidence, not assembly kinematics or a tolerance certificate."
         ),
     )
@@ -37,6 +46,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         parts: list[dict[str, Any]],
         gap_mm: float = DEFAULT_GAP_MM,
         timeout_s: float = 180.0,
+        pairs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         gap = _number(gap_mm, "gap_mm")
         timeout = _number(timeout_s, "timeout_s", minimum=1.0)
@@ -72,12 +82,14 @@ def register(server: FastMCP, rt: Runtime) -> None:
             verdict = "warn"
         else:
             verdict = "pass"
+        acceptance = evaluate_pairs(graph, resolved, pairs) if pairs else None
         return {
             "ok": True,
             "writes_performed": False,
             "status": verdict,
             "method": "step-brep-distance",
             **graph,
+            **({"acceptance": acceptance} if acceptance else {}),
             "hint": (
                 "Contact means the surfaces are within gap_mm; interference means "
                 "shared volume. Check the placement frame before trusting either."

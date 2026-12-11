@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -46,6 +47,7 @@ from .common import (
     _image_result,
     _print_gate,
     _reference_meta,
+    _select_images,
     confirm_or_raise,
 )
 
@@ -295,9 +297,12 @@ def preview_response(
     cached: bool,
     reference_file: str,
     render_error: str | None,
+    attach: str = "all",
 ) -> dict[str, Any]:
     asset_id = ctx.asset_id
     target = ctx.revision
+    total_bytes = sum(len(block[0]) for block in images)
+    images = _select_images(images, attach)
     viewer_file = viewer_alias_path(
         ctx.assets.asset_dir(asset_id),
         name=str(ctx.manifest.get("name") or ""),
@@ -317,7 +322,8 @@ def preview_response(
         "views": list(ctx.spec.views),
         "width": ctx.width,
         "height": ctx.height,
-        "bytes": sum(len(block[0]) for block in images),
+        "bytes": total_bytes,
+        "images_attached": len(images),
         "reference": rt.workspace.rel(ctx.directory / reference_file) if reference_file else None,
         "hint": (
             "Compare the render with the request and the concept reference. "
@@ -347,6 +353,7 @@ def render_model_preview(
     width: int = 900,
     height: int = 700,
     quality: str = "raster",
+    attach: str = "iso",
 ) -> Any:
     ctx, mode = resolve_preview(rt, asset_id, revision, views, width, height, quality)
     wanted = ctx.spec.views
@@ -395,6 +402,7 @@ def render_model_preview(
         cached=cached,
         reference_file=reference_file,
         render_error=render_error,
+        attach=attach,
     )
 
 
@@ -410,22 +418,16 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_write",
         description=(
-            "Store a build123d script as a new asset revision, without calling any "
-            "LLM. The script must follow Print3D's contract (from build123d import *, "
-            "a build_part() returning one solid, PARAMS in mm, base on z=0) and passes "
-            "the static safety checks; nothing is executed here. Use asset_id to "
-            "append to an existing asset, or name to create one. Optional `reference` "
-            "attaches a concept image (the image_path returned by image(action='generate')) to "
-            "this revision so the model has a visual record of the request. "
-            "Optional `images` attaches 2-4 reference views instead (same view names as "
-            "generate: front, left, back, right; front required) and stores each one on "
-            "the revision, so model_likeness can compare every view without extra masks. "
-            "Optional `spec` (or `spec_path` to a workspace JSON file) stores a task profile and "
-            "named dimensions with the revision; `mask` stores a reference silhouette. "
-            "Optional `route` stores the decision from the route tool (its record field) "
-            "so every later build can report whether the geometry still matches it. "
-            "WRITES files: confirm must be exactly 'WRITE <name>' for a new asset or "
-            "'WRITE <asset_id>' to append. Then call model_build."
+            "Store a build123d script as a new asset revision; nothing executes here. "
+            "The script follows Print3D's contract (from build123d import *, "
+            "build_part() returns one solid, PARAMS in mm, base on z=0) and must pass "
+            "the static safety check. Use asset_id to append or name to create. "
+            "Optional reference (one concept image) or images (2-4 views: front, left, "
+            "back, right; front required) record the request; spec/spec_path stores a "
+            "task profile and named dimensions; mask stores a reference silhouette; "
+            "route stores the decision from route so later builds report route_check. "
+            "WRITES files: confirm must be 'WRITE <name>' or 'WRITE <asset_id>'. "
+            "Then call model_build."
         ),
     )
     def model_write(
@@ -596,19 +598,14 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_build",
         description=(
-            "Execute a stored asset revision in Print3D's sandboxed build123d "
-            "interpreter (CPU/time/file limits, no API keys in the environment) and "
-            "attach the result to that revision. Returns real geometry checks "
-            "(watertight, boundary/non-manifold edges, bbox, volume) and stores "
-            "model.stl/model.step plus a self-contained interactive viewer.html. "
-            "Pass `input` with a .step/.stp path to import an existing part: the "
-            "file is copied into the revision as input.step and its absolute path "
-            "is exposed to the script as the module global INPUT_STEP, so a script "
-            "can do `part = import_step(INPUT_STEP)` and edit or re-validate it "
-            "without redrawing geometry. This is the feedback step of the closed "
-            "loop: read the checks, fix the script, call model_write again, and call "
-            "`present` with viewer_file so the user can open the 3D preview. WRITES "
-            "files: confirm must be exactly 'BUILD <asset_id>'."
+            "Execute a stored asset revision in the sandboxed build123d interpreter "
+            "(CPU/time/file limits, no API keys) and attach the result to that revision. "
+            "Returns geometry checks (watertight, boundary/non-manifold edges, bbox, "
+            "volume) and stores model.stl/model.step plus viewer.html. Pass input= with "
+            "a .step/.stp path to import an existing part: it is copied as input.step "
+            "and exposed to the script as INPUT_STEP, so `part = import_step(INPUT_STEP)` "
+            "can edit or re-validate it. Read the checks, fix the script, call "
+            "model_write again. WRITES files: confirm must be exactly 'BUILD <asset_id>'."
         ),
     )
     def model_build(
@@ -725,6 +722,10 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                     "error": str(exc),
                     "hint": "The stored spec could not be evaluated; fix it and call model_validate.",
                 }
+        if result.ok and validation:
+            # A checkpoint is evidence, not the build: never fail a good build for it.
+            with contextlib.suppress(OSError, Print3DError):
+                assets.record_validation(asset_id, target, report=validation)
 
         viewer: dict[str, Any] = {}
         print_gate: dict[str, Any] | None = None
@@ -920,8 +921,10 @@ def _register_model_preview(server: FastMCP, rt: Runtime) -> None:
             "quality='render' for a Cycles studio render (slower, needs Blender "
             "4.2+); the default 'raster' path is an instant software render. The "
             "response names the engine so a raster preview is never mistaken for a "
-            "final render. Read-only for assets: previews are cached under "
-            "cache/previews/."
+            "final render. attach='iso' (default) inlines one view, 'all' adds every "
+            "rendered view and the concept reference, and 'none' returns paths only; "
+            "the files are always written. Read-only for assets: previews are cached "
+            "under cache/previews/."
         ),
     )
     def model_preview(
@@ -931,6 +934,7 @@ def _register_model_preview(server: FastMCP, rt: Runtime) -> None:
         width: int = 900,
         height: int = 700,
         quality: str = "raster",
+        attach: str = "iso",
     ) -> Any:
         return render_model_preview(
             rt,
@@ -940,6 +944,7 @@ def _register_model_preview(server: FastMCP, rt: Runtime) -> None:
             width=width,
             height=height,
             quality=quality,
+            attach=attach,
         )
 
 

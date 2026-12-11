@@ -18,7 +18,7 @@ from .capabilities import build_capabilities
 from .jobs import JobStore, validate_job_id
 from .runtime import Runtime
 
-MAX_ASSETS = 100
+MAX_ASSETS = 20
 
 
 def _dumps(payload: Any) -> str:

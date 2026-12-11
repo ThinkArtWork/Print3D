@@ -75,10 +75,22 @@ def estimate_wall_thickness(
 ) -> dict[str, Any]:
     """Cast rays inward/outward from sampled faces to estimate wall thickness."""
     if len(triangles) == 0:
-        return {"min_wall_mm": None, "thin_wall_fraction": None, "samples": 0}
+        return {
+            "min_wall_mm": None,
+            "p50_mm": None,
+            "max_mm": None,
+            "thin_wall_fraction": None,
+            "samples": 0,
+        }
     usable = np.flatnonzero(areas > 0.0)
     if usable.size == 0:
-        return {"min_wall_mm": None, "thin_wall_fraction": None, "samples": 0}
+        return {
+            "min_wall_mm": None,
+            "p50_mm": None,
+            "max_mm": None,
+            "thin_wall_fraction": None,
+            "samples": 0,
+        }
     count = min(samples, usable.size)
     rng = np.random.default_rng(0)
     weights = areas[usable]
@@ -95,10 +107,18 @@ def estimate_wall_thickness(
         if hits:
             values.append(min(hits))
     if not values:
-        return {"min_wall_mm": None, "thin_wall_fraction": None, "samples": 0}
+        return {
+            "min_wall_mm": None,
+            "p50_mm": None,
+            "max_mm": None,
+            "thin_wall_fraction": None,
+            "samples": 0,
+        }
     data = np.asarray(values)
     return {
         "min_wall_mm": round(float(np.percentile(data, 5)), 2),
+        "p50_mm": round(float(np.percentile(data, 50)), 2),
+        "max_mm": round(float(data.max()), 2),
         "thin_wall_fraction": round(float((data < threshold_mm).mean()), 3),
         "samples": len(values),
     }
@@ -314,4 +334,8 @@ def printability_report(
         "bed_mm": list(bed) if bed else None,
         "issues": issues,
         "suggestions": [item["hint"] for item in issues],
+        "honest_limits": [
+            "wall thickness is sampled with rays; two large parallel faces can read high",
+            "overhang uses face normals and a 45-degree cone; it estimates support, not the slicer's plan",
+        ],
     }

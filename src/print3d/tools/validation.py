@@ -28,7 +28,7 @@ from ..jobs import sha256_file
 from ..likeness import LIKENESS_VIEWS, compare, derive_mask
 from ..runtime import Runtime, tool_error
 from ..workspace import atomic_write_bytes
-from .common import _image_result, resolve_revision
+from .common import _image_result, _select_images, resolve_revision
 
 
 def _load_stored_spec(assets: AssetStore, asset_id: str, revision: str) -> dict[str, Any] | None:
@@ -234,7 +234,8 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
             "plus an overlay PNG. With mm_per_px it preserves physical scale; without it "
             "the result is explicitly shape-only. better_pose is a diagnostic (90° "
             "rotations and mirror). Likeness is view-level evidence, not 3D truth, and "
-            "never blocks slicing automatically."
+            "never blocks slicing automatically. attach='all' (default) inlines every "
+            "overlay; 'iso' only the iso view, 'none' paths only."
         ),
     )
     def model_likeness(
@@ -245,6 +246,7 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
         mm_per_px: float = 0.0,
         image: str = "",
         masks: dict[str, str] | None = None,
+        attach: str = "all",
     ) -> Any:
         try:
             validate_asset_id(asset_id)
@@ -349,12 +351,14 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                         entry["mask_source"] = "derived from the revision's reference views"
                 worst = min(entries, key=lambda item: item["iou"])
                 mean = sum(item["iou"] for item in entries) / len(entries)
+                images = _select_images(images, attach)
                 return _image_result(
                     {
                         "ok": True,
                         "writes_performed": False,
                         "asset_id": asset_id,
                         "revision": target,
+                        "images_attached": len(images),
                         "views": entries,
                         "mean_iou": round(mean, 4),
                         "worst_view": worst["view"],
@@ -464,10 +468,12 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                     )
                 )
             images.append((overlay, "image/png", f"Likeness overlay, view {chosen_view}:"))
+            images = _select_images(images, attach)
 
             payload = {
                 "ok": True,
                 "writes_performed": False,
+                "images_attached": len(images),
                 "asset_id": asset_id,
                 "revision": target,
                 "mask": rt.workspace.rel(mask_path),

@@ -12,7 +12,7 @@ from mcp.server.fastmcp import FastMCP
 
 from ..assets import AssetStore, validate_asset_id
 from ..config import TargetSettings
-from ..errors import AdapterUnavailable, InvalidArgument, NotFound, Print3DError
+from ..errors import AdapterUnavailable, ErrorCode, InvalidArgument, NotFound, Print3DError
 from ..jobs import sha256_file
 from ..mesh import stats_for_stl
 from ..runner import JobRunner
@@ -78,6 +78,7 @@ def prepare_slice(
     slot: int = -1,
     options: dict[str, Any] | None = None,
     allow_open: bool = False,
+    require_checkpoint: bool = False,
     action: str,
     requested_options: dict[str, Any] | None = None,
 ) -> SliceRequest:
@@ -94,10 +95,30 @@ def prepare_slice(
             hint=f"Call model_build first, then {action}.",
         )
     gate = _require_printable(stl, allow_open=allow_open, action=action)
+    checkpoint = assets.validation_state(asset_id, rev)
+    if require_checkpoint:
+        state = checkpoint.get("checkpoint")
+        status = str((state or {}).get("status") or "")
+        if checkpoint.get("stale") or status not in {"pass", "warn"}:
+            reason = checkpoint.get("reason") or (f"validation status is {status or 'missing'}")
+            raise Print3DError(
+                f"{action} refused: {reason}",
+                code=ErrorCode.NOT_PRINTABLE,
+                hint=(
+                    "Build the revision with a stored spec to create a validation "
+                    "checkpoint, then fix any failing dimensions before slicing."
+                ),
+                details={"validation": checkpoint},
+            )
     source = {
         "stl_sha256": sha256_file(stl),
         "allow_open": allow_open,
         "watertight": bool(gate["watertight"]),
+        "validation": {
+            "status": (checkpoint.get("checkpoint") or {}).get("status"),
+            "stale": bool(checkpoint.get("stale")),
+            "reason": checkpoint.get("reason") or "",
+        },
         "checked_at": datetime.now(UTC).isoformat(),
     }
 
@@ -460,6 +481,7 @@ def dispatch(
     slice_id: str = "",
     revision: str = "",
     options: dict[str, Any] | None = None,
+    require_checkpoint: bool = False,
 ) -> dict[str, Any]:
     if action == "capabilities":
         return slice_capabilities(rt)
@@ -483,6 +505,9 @@ def dispatch(
         allow_open = pool.pop("allow_open", False)
         if not isinstance(allow_open, bool):
             raise InvalidArgument("invalid slice options: allow_open must be a boolean")
+        require_checkpoint = pool.pop("require_checkpoint", require_checkpoint)
+        if not isinstance(require_checkpoint, bool):
+            raise InvalidArgument("invalid slice options: require_checkpoint must be a boolean")
         timeout = _control_timeout(pool.pop("timeout_s", 0))
     except (TypeError, ValueError, OverflowError) as exc:
         raise InvalidArgument(f"invalid slice options: {exc}") from None
@@ -497,6 +522,7 @@ def dispatch(
         slot=slot_number,
         options=pool or None,
         allow_open=allow_open,
+        require_checkpoint=require_checkpoint,
         action=f"slice_{action}",
         requested_options=options,
     )
@@ -519,8 +545,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
             "asset_id, target and options={material, layer_height, infill, "
             "infill_density, walls, top_shells, bottom_shells, strength, bed_temp, "
             "nozzle_temp, flow_ratio, pressure_advance, line_width, arc_fitting, "
-            "fan_speed, build_plate, printer, slot, ...}; run also needs confirm="
-            "'SLICE <asset_id> <target>'. run returns a job_id (poll job_status)."
+            "fan_speed, build_plate, printer, slot, ...}; require_checkpoint=True "
+            "refuses a revision without a fresh passing validation checkpoint; run "
+            "also needs confirm='SLICE <asset_id> <target>'. run returns a job_id (poll job_status)."
         ),
     )
     def slice_tool(
@@ -531,6 +558,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         slice_id: str = "",
         revision: str = "",
         options: dict[str, Any] | None = None,
+        require_checkpoint: bool = False,
     ) -> dict[str, Any]:
         return dispatch(
             rt,
@@ -541,6 +569,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             slice_id=slice_id,
             revision=revision,
             options=options,
+            require_checkpoint=require_checkpoint,
         )
 
 

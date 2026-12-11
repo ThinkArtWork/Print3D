@@ -84,6 +84,25 @@ def confirm_or_raise(confirm: str, expected: str, *, hint: str | None = None) ->
     )
 
 
+ATTACH_MODES = ("iso", "all", "none")
+
+
+def _select_images(
+    images: list[tuple[bytes, str, str | None]], attach: str
+) -> list[tuple[bytes, str, str | None]]:
+    """Keep only the images the caller asked to inline; paths stay in the payload."""
+
+    mode = (attach or "all").strip().lower()
+    if mode not in ATTACH_MODES:
+        raise InvalidArgument("attach must be 'iso', 'all' or 'none'")
+    if mode == "all":
+        return images
+    if mode == "none":
+        return []
+    selected = [item for item in images if "iso" in (item[2] or "").lower()]
+    return selected or images[:1]
+
+
 def _image_result(
     payload: dict[str, Any], images: list[tuple[bytes, str, str | None]]
 ) -> CallToolResult:

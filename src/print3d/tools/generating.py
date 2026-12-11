@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import secrets
@@ -19,6 +20,7 @@ from ..assets import AssetStore, validate_asset_id, validate_name
 from ..blender import run_blender
 from ..blender_ops import catalog as op_catalog
 from ..blender_ops import compile_program
+from ..blender_ops import usage as op_usage
 from ..blender_policy import check_blender_script
 from ..cloud import build_provider, download_model, multiview_slots, to_stl
 from ..errors import (
@@ -673,6 +675,18 @@ def scene_attach(rt: Runtime, script: str, port: int, *, confirm: str = "") -> d
             "action": "attach",
             "writes_performed": False,
         }
+    snapshot = rt.workspace.safe_path(
+        f"cache/blender_attach/{secrets.token_hex(4)}.blend", create_parents=True
+    )
+    snapshot_script = (
+        "import bpy as _p3d_bpy\n"
+        "try:\n"
+        f"    _p3d_bpy.ops.wm.save_as_mainfile(filepath={str(snapshot)!r}, copy=True)\n"
+        "except Exception as _p3d_exc:\n"
+        "    print('print3d snapshot failed:', _p3d_exc)\n"
+    )
+    with contextlib.suppress(Print3DError):
+        blender_attach.execute(snapshot_script, port=port, timeout=15)
     shot = rt.workspace.safe_path(
         f"cache/blender_attach/{secrets.token_hex(4)}.png", create_parents=True
     )
@@ -685,6 +699,7 @@ def scene_attach(rt: Runtime, script: str, port: int, *, confirm: str = "") -> d
         "version": reply.get("version"),
         "result": reply.get("result"),
         "objects": reply.get("objects") or [],
+        "snapshot": rt.workspace.rel(snapshot) if snapshot.is_file() else "",
         "screenshot": (
             str(Path(screenshot).relative_to(rt.workspace.root))
             if screenshot and Path(screenshot).is_relative_to(rt.workspace.root)
@@ -721,6 +736,12 @@ def scene_inspect(rt: Runtime, asset_id: str, revision: str) -> dict[str, Any]:
         (item for item in manifest.get("revisions", []) if item.get("revision") == target),
         {},
     )
+    validation_state: dict[str, Any] = {}
+    if target:
+        try:
+            validation_state = assets.validation_state(asset_id, target)
+        except (OSError, Print3DError):
+            validation_state = {}
     return {
         "ok": True,
         "writes_performed": False,
@@ -734,21 +755,43 @@ def scene_inspect(rt: Runtime, asset_id: str, revision: str) -> dict[str, Any]:
         "render": (record.get("build") or {}).get("render"),
         "artifacts": record.get("artifacts") or {},
         "spec": record.get("spec"),
+        "validation": validation_state.get("checkpoint"),
+        "validation_stale": bool(validation_state.get("stale", True)),
+        "validation_reason": validation_state.get("reason", ""),
         "viewer_file": record.get("viewer"),
     }
 
 
-def scene_ops() -> dict[str, Any]:
+def scene_ops(op: str = "") -> dict[str, Any]:
     verbs = op_catalog()
+    if op:
+        entry = next((item for item in verbs if item["verb"] == op), None)
+        if entry is None:
+            return {
+                "ok": False,
+                "writes_performed": False,
+                "action": "ops",
+                "error": f"unknown verb {op!r}",
+                "known": sorted(item["verb"] for item in verbs),
+            }
+        return {
+            "ok": True,
+            "writes_performed": False,
+            "action": "ops",
+            "op": entry,
+            "usage": op_usage(op),
+            "hint": "Pass this object as ops=[...] to action='build' or action='attach'.",
+        }
+    summary = [{"verb": item["verb"], "summary": item["summary"]} for item in verbs]
     return {
         "ok": True,
         "writes_performed": False,
         "action": "ops",
-        "count": len(verbs),
-        "ops": verbs,
+        "count": len(summary),
+        "ops": summary,
         "hint": (
-            "Pass these objects as ops=[...] to action='build' or action='attach'. "
-            "Units are millimetres; each verb takes the keys listed."
+            "Pass op='<verb>' for that verb's keys and an example. "
+            "Units are millimetres; pass the objects as ops=[...] to action='build' or 'attach'."
         ),
     }
 
@@ -858,6 +901,7 @@ def scene_dispatch(
     action: str = "build",
     script: str = "",
     ops: list[dict[str, Any]] | None = None,
+    op: str = "",
     name: str = "",
     asset_id: str = "",
     confirm: str = "",
@@ -877,7 +921,7 @@ def scene_dispatch(
     if images and action != "build":
         raise InvalidArgument("images only apply to action=build")
     if action == "ops":
-        return scene_ops()
+        return scene_ops(op)
     if action == "cancel":
         if not job_id:
             raise InvalidArgument("action=cancel needs job_id")
@@ -1180,29 +1224,21 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
         name="blender_scene",
         description=(
             "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build "
-            "is the headless pipeline (script/confirm/spec/render/save_blend arguments); "
-            "background=True submits it as a job and returns job_id, and action='cancel' "
-            "with confirm='CANCEL <job_id>' stops that job's process. Pass "
-            "script= for raw bpy, or ops=[{...}, ...] for a reviewed operation program "
-            "that compiles to the same bpy script; action='ops' lists the verbs, their "
-            "keys and examples. attach pings the optional GUI bridge on "
-            "127.0.0.1:9876 (install blender_addon.py in Blender); without a "
-            "script it is a read-only probe, with script/ops it runs in the live "
-            "session and needs confirm='ATTACH <port>'. rollback re-opens an "
-            "earlier revision and closes later built ones; confirm must be "
-            "'ROLLBACK <asset_id>'. inspect returns a revision's facts, checks "
-            "and render evidence without doing work. Optional route= stores the "
-            "decision from the route tool and the result then reports a "
-            "route_check against the built scene. Optional images= attaches 2-4 "
-            "reference views (front, left, back, right; front required): each is "
-            "stored on the revision and added to the scene as a viewport-only image "
-            "empty, never as geometry."
+            "runs bpy headless (script= or ops=[...]), exports STL/GLB, repairs open "
+            "geometry, renders views and records scene facts; background=True returns a "
+            "job_id, and action='cancel' with confirm='CANCEL <job_id>' stops it. "
+            "action='ops' lists verbs; op='bevel' returns one verb's keys and example. "
+            "action='attach' drives a GUI running the bridge (confirm='ATTACH <port>'); "
+            "rollback re-opens an earlier revision (confirm='ROLLBACK <asset_id>'); "
+            "inspect reads facts, checks and validation without work. spec= adds "
+            "evidence; images= attaches 2-4 reference views (front required)."
         ),
     )
     def blender_scene(
         action: str = "build",
         script: str = "",
         ops: list[dict[str, Any]] | None = None,
+        op: str = "",
         name: str = "",
         asset_id: str = "",
         confirm: str = "",
@@ -1225,6 +1261,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
             action,
             script=script,
             ops=ops,
+            op=op,
             name=name,
             asset_id=asset_id,
             confirm=confirm,
