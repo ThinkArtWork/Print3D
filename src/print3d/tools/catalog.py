@@ -18,7 +18,7 @@ from ..runtime import Runtime, job_payload
 from ..viewer import (
     viewer_alias_path,
 )
-from .common import confirm_or_raise
+from .common import confirm_or_raise, load_asset, tool_payload, written_revision
 
 
 def asset_export(
@@ -32,17 +32,15 @@ def asset_export(
     validate_asset_id(asset_id)
     expected = f"EXPORT {asset_id}"
     confirm_or_raise(confirm, expected)
-    assets = AssetStore(rt.workspace)
-    manifest = assets.load(asset_id)
     # Scripts are diagnostics: a pending revision still has one.  Built files
     # are geometry and go through the stricter predicate.
-    target = revision or (
-        assets.latest_written(manifest)
-        if artifact == "script"
-        else assets.latest_revision(manifest)
+    assets, manifest, target = written_revision(
+        rt,
+        asset_id,
+        revision,
+        latest="written" if artifact == "script" else "usable",
+        no_revisions_hint=None,
     )
-    if not target:
-        raise InvalidArgument(f"Asset {asset_id} has no revisions")
     record = (
         assets.require_readable(manifest, target)
         if artifact == "script"
@@ -89,31 +87,26 @@ def asset_export(
         destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
     destination.chmod(0o644)
-    return {
-        "ok": True,
-        "writes_performed": True,
-        "asset_id": asset_id,
-        "revision": target,
-        "artifact": artifact,
-        "path": str(destination),
-        "bytes": destination.stat().st_size,
-        "sha256": sha256_file(destination),
-        "hint": (
+    return tool_payload(
+        writes=True,
+        asset_id=asset_id,
+        revision=target,
+        artifact=artifact,
+        path=str(destination),
+        bytes=destination.stat().st_size,
+        sha256=sha256_file(destination),
+        hint=(
             "Open the sheet in a browser (svg) or a CAD/drawing tool (dxf)."
             if artifact in {"svg", "dxf"}
             else "Open the file in a slicer, or import it into the printer's web UI."
         ),
-    }
+    )
 
 
 def asset_list(rt: Runtime, limit: int = 20) -> dict[str, Any]:
     if not 1 <= int(limit) <= 200:
         raise InvalidArgument("limit must be between 1 and 200")
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "assets": AssetStore(rt.workspace).list(limit=int(limit)),
-    }
+    return tool_payload(assets=AssetStore(rt.workspace).list(limit=int(limit)))
 
 
 def dispatch(
@@ -149,39 +142,55 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_show",
         description=(
-            "Return one asset's manifest, its revision history (prompt, model, "
-            "geometry summary, STEP input, drawing files, viewer availability) and "
-            "the source of a stored "
-            "revision (latest by default), so a client model can read, explain, "
-            "compare or repair it. Read-only."
+            "Return one asset's manifest, revision history (prompt, model, geometry summary,"
+            " STEP input, drawing files, viewer) and its stored script (latest by default)."
+            " Read-only."
         ),
     )
     def model_show(asset_id: str, revision: str = "") -> dict[str, Any]:
-        validate_asset_id(asset_id)
-        assets = AssetStore(rt.workspace)
-        manifest = assets.load(asset_id)
+        assets, manifest = load_asset(rt, asset_id)
         target = revision or assets.latest_revision(manifest)
         script = ""
         params: dict[str, Any] = {}
         if target:
             _, script = assets.read_script(asset_id, target)
             params_path = assets.revision_dir(asset_id, target) / "params.json"
-            if params_path.is_file():
-                params = json.loads(params_path.read_text(encoding="utf-8"))
+            try:
+                params = (
+                    json.loads(params_path.read_text(encoding="utf-8"))
+                    if params_path.is_file()
+                    else {}
+                )
+            except (OSError, json.JSONDecodeError) as exc:
+                raise InvalidArgument(f"Could not read {params_path.name}: {exc}") from exc
+            if not isinstance(params, dict):
+                raise InvalidArgument(f"{params_path.name} is not a JSON object")
         viewer_path = viewer_alias_path(
             assets.asset_dir(asset_id),
             name=str(manifest.get("name") or ""),
             asset_id=asset_id,
         )
         viewer_rel = rt.workspace.rel(viewer_path) if viewer_path.is_file() else None
-        return {
-            "ok": True,
-            "writes_performed": False,
-            "asset_id": asset_id,
-            "name": manifest.get("name"),
-            "revision": target,
-            "viewer": viewer_rel,
-            "revisions": [
+        reference = (params.get("reference") or {}).get("file")
+        params = {
+            key: value
+            for key, value in params.items()
+            if key not in ("asset_id", "revision", "prompt", "model", "modeler", "created_at", "checks")
+            and value != {}
+        }
+        build = params.get("build")
+        if isinstance(build, dict):
+            params["build"] = {
+                key: value
+                for key, value in build.items()
+                if not (key in ("stdout", "stderr", "hint", "error", "error_code") and not value)
+            }
+        return tool_payload(
+            asset_id=asset_id,
+            name=manifest.get("name"),
+            revision=target,
+            viewer=viewer_rel,
+            revisions=[
                 {
                     "revision": item.get("revision"),
                     "created_at": item.get("created_at"),
@@ -203,16 +212,16 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 }
                 for item in manifest.get("revisions", [])
             ],
-            "script": script,
-            "params": params,
-            "reference": (params.get("reference") or {}).get("file"),
-        }
+            script=script,
+            params=params,
+            reference=reference,
+        )
 
     @server.tool(
         name="job_status",
         description=(
-            "Look up one asynchronous job by id (j_<timestamp>_<hex>). Returns state, "
-            "progress, timestamps, result and artifacts. Read-only."
+            "Look up one async job id (j_<timestamp>_<hex>): state, progress, timestamps,"
+            " result, artifacts. Read-only."
         ),
     )
     def job_status(job_id: str) -> dict[str, Any]:
@@ -222,18 +231,14 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 hint="Use the id returned when the job was created.",
             )
         job = rt.store.load(job_id.strip())
-        return {
-            "ok": True,
-            "writes_performed": False,
-            "job": job_payload(job),
-        }
+        return tool_payload(job=job_payload(job))
 
     @server.tool(
         name="asset",
         description=(
-            "Asset entry point: action=list|export. list shows assets and revision "
-            "counts; export copies an artifact (stl/step/script/svg/dxf) inside the "
-            "workspace and needs confirm='EXPORT <asset_id>'. Read-only unless exporting."
+            "Asset entry point: action=list|export. list shows assets and revision counts;"
+            " export copies an artifact (stl/step/script/svg/dxf) inside the workspace,"
+            " confirm='EXPORT <asset_id>'. Read-only unless exporting."
         ),
     )
     def asset(

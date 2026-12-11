@@ -11,6 +11,20 @@ import numpy as np
 from .evaluation_spec import PROFILE_INFO, TRUSTED_SOURCES
 from .preview import load_stl
 
+_EMPTY_COUNTS = {"total": 0, "pass": 0, "fail": 0, "warn": 0, "needs_evidence": 0}
+_AXIS_MEASURES = {"bbox_x": 0, "bbox_y": 1, "bbox_z": 2}
+_RANGE_MEASURES = {"bbox_max": max, "bbox_min": min}
+
+
+def _round(value: float | None, digits: int = 3) -> float | None:
+    """Round a measurement and normalise -0.0 so JSON round-trips cleanly."""
+
+    return None if value is None else round(float(value), digits) + 0.0
+
+
+def _axis(values: Any) -> list[float]:
+    return [_round(value) for value in values]
+
 
 def measure_model(path: str | Path) -> dict[str, Any]:
     """Measure the built STL.  This is artifact truth, not script PARAMS truth."""
@@ -19,7 +33,6 @@ def measure_model(path: str | Path) -> dict[str, Any]:
     vertices = triangles.reshape(-1, 3)
     low = vertices.min(axis=0)
     high = vertices.max(axis=0)
-    extent = high - low
     volume_cm3: float | None = None
     try:
         signed = float((triangles[:, 0] * np.cross(triangles[:, 1], triangles[:, 2])).sum() / 6.0)
@@ -28,26 +41,21 @@ def measure_model(path: str | Path) -> dict[str, Any]:
     except (TypeError, ValueError):
         volume_cm3 = None
     return {
-        "bbox_mm": [round(float(value), 3) + 0.0 for value in extent],
-        "bbox_min_mm": [round(float(value), 3) + 0.0 for value in low],
-        "bbox_max_mm": [round(float(value), 3) + 0.0 for value in high],
-        "volume_cm3": (round(float(volume_cm3), 3) + 0.0 if volume_cm3 is not None else None),
+        "bbox_mm": _axis(high - low),
+        "bbox_min_mm": _axis(low),
+        "bbox_max_mm": _axis(high),
+        "volume_cm3": _round(volume_cm3),
         "triangles": int(len(triangles)),
     }
 
 
 def _actual_for(measure: str, actual: dict[str, Any]) -> float | None:
     bbox = actual.get("bbox_mm") or []
-    if measure == "bbox_x" and len(bbox) == 3:
-        return float(bbox[0])
-    if measure == "bbox_y" and len(bbox) == 3:
-        return float(bbox[1])
-    if measure == "bbox_z" and len(bbox) == 3:
-        return float(bbox[2])
-    if measure == "bbox_max" and len(bbox) == 3:
-        return max(float(item) for item in bbox)
-    if measure == "bbox_min" and len(bbox) == 3:
-        return min(float(item) for item in bbox)
+    if len(bbox) == 3:
+        if measure in _AXIS_MEASURES:
+            return float(bbox[_AXIS_MEASURES[measure]])
+        if measure in _RANGE_MEASURES:
+            return float(_RANGE_MEASURES[measure](bbox))
     if measure == "volume_cm3":
         value = actual.get("volume_cm3")
         return float(value) if value is not None else None
@@ -69,59 +77,44 @@ def dimension_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, 
         tolerance = float(dimension["tolerance_mm"])
         source = dimension["source"]
         if measured is None:
-            status = "needs_evidence"
-            error = None
-            relative_pct = None
+            status, error, relative_pct = "needs_evidence", None, None
         else:
             error = measured - nominal
-            relative_pct = (error / nominal * 100.0) if nominal else None
-            within = abs(error) <= tolerance + 1e-9
-            if within:
+            relative_pct = error / nominal * 100.0 if nominal else None
+            if abs(error) <= tolerance + 1e-9:
                 status = "pass"
             elif source in TRUSTED_SOURCES:
                 status = "fail"
             else:
                 status = "warn"
-        blocking = status == "fail" and dimension["required"]
         rows.append(
             {
                 "id": dimension["id"],
                 "measure": dimension["measure"],
                 "nominal_mm": nominal,
                 "tolerance_mm": tolerance,
-                "actual": round(measured, 3) + 0.0 if measured is not None else None,
-                "error_mm": round(error, 3) + 0.0 if error is not None else None,
-                "relative_error_pct": (
-                    round(relative_pct, 2) + 0.0 if relative_pct is not None else None
-                ),
+                "actual": _round(measured),
+                "error_mm": _round(error),
+                "relative_error_pct": _round(relative_pct, 2),
                 "source": source,
                 "trusted": source in TRUSTED_SOURCES,
                 "required": dimension["required"],
                 "status": status,
-                "blocking": blocking,
+                "blocking": status == "fail" and dimension["required"],
                 "note": dimension["note"],
             }
         )
 
     status, blocking, counts = _summarise_rows(rows, empty_status="pass")
-    return {
-        "status": status,
-        "blocking": blocking,
-        "counts": counts,
-        "dimensions": rows,
-    }
+    return {"status": status, "blocking": blocking, "counts": counts, "dimensions": rows}
 
 
 def _summarise_rows(
     rows: list[dict[str, Any]], *, empty_status: str = "pass"
 ) -> tuple[str, bool, dict[str, int]]:
-    counts = {
-        "total": len(rows),
-        "pass": sum(row["status"] == "pass" for row in rows),
-        "fail": sum(row["status"] == "fail" for row in rows),
-        "warn": sum(row["status"] == "warn" for row in rows),
-        "needs_evidence": sum(row["status"] == "needs_evidence" for row in rows),
-    }
+    counts = {"total": len(rows)}
+    for name in ("pass", "fail", "warn", "needs_evidence"):
+        counts[name] = sum(row["status"] == name for row in rows)
     blocking = any(row["blocking"] for row in rows)
     if blocking:
         status = "fail"
@@ -134,6 +127,15 @@ def _summarise_rows(
     return status, blocking, counts
 
 
+def _empty_report(rows_key: str) -> dict[str, Any]:
+    return {
+        "status": "not_applicable",
+        "blocking": False,
+        "counts": dict(_EMPTY_COUNTS),
+        rows_key: [],
+    }
+
+
 def _feature_row(feature: dict[str, Any], trusted: bool) -> dict[str, Any]:
     return {
         "id": feature["id"],
@@ -144,6 +146,11 @@ def _feature_row(feature: dict[str, Any], trusted: bool) -> dict[str, Any]:
         "tolerance_mm": feature["tolerance_mm"],
         "note": feature["note"],
     }
+
+
+def _finish(row: dict[str, Any], feature: dict[str, Any]) -> dict[str, Any]:
+    row["blocking"] = row["status"] == "fail" and feature["required"]
+    return row
 
 
 def _hole_feature_row(
@@ -164,36 +171,28 @@ def _hole_feature_row(
         for item in measured_holes
         if abs(float(item.get("diameter_mm", 0.0)) - nominal) <= feature["tolerance_mm"] + 1e-9
     ]
-    nearest = None
-    nearest_error = None
-    matched: list[dict[str, Any]] = []
-    actual_count: int | None
-    if not holes_available:
-        actual_count = None
-    elif position is not None:
+    # Nearest hole to the declared position, among holes with the right diameter.
+    nearest: dict[str, Any] | None = None
+    nearest_error: float | None = None
+    if holes_available and position is not None:
         for item in matches:
             point = item.get("position_mm")
             if not isinstance(point, (list, tuple)) or len(point) < 2:
                 continue
             error = math.hypot(
-                float(point[0]) - float(position[0]),
-                float(point[1]) - float(position[1]),
+                float(point[0]) - float(position[0]), float(point[1]) - float(position[1])
             )
             if nearest_error is None or error < nearest_error:
-                nearest = item
-                nearest_error = error
-        if (
-            nearest is not None
-            and nearest_error is not None
-            and nearest_error <= position_tolerance
-        ):
-            matched = [nearest]
-            actual_count = 1
-        else:
-            actual_count = 0
+                nearest, nearest_error = item, error
+    if not holes_available:
+        actual_count: int | None = None
+        matched: list[dict[str, Any]] = []
+    elif position is None:
+        actual_count, matched = len(matches), matches
+    elif nearest_error is not None and nearest_error <= position_tolerance:
+        actual_count, matched = 1, [nearest]
     else:
-        matched = matches
-        actual_count = len(matches)
+        actual_count, matched = 0, []
     row.update(
         {
             "nominal_mm": nominal,
@@ -203,10 +202,7 @@ def _hole_feature_row(
                 {round(float(item.get("diameter_mm", 0.0)), 3) for item in matched}
             ),
             "depth_mm": (
-                round(
-                    sum(float(item.get("depth_mm", 0.0)) for item in matched) / len(matched),
-                    3,
-                )
+                round(sum(float(item.get("depth_mm", 0.0)) for item in matched) / len(matched), 3)
                 if matched
                 else None
             ),
@@ -215,10 +211,10 @@ def _hole_feature_row(
     if position is not None:
         row["position_mm"] = [round(float(position[0]), 3), round(float(position[1]), 3)]
         row["position_tolerance_mm"] = round(position_tolerance, 3)
-        measured_point = nearest.get("position_mm") if nearest else None
+        point = nearest.get("position_mm") if nearest else None
         row["measured_position_mm"] = (
-            [round(float(measured_point[0]), 3), round(float(measured_point[1]), 3)]
-            if isinstance(measured_point, (list, tuple)) and len(measured_point) >= 2
+            [round(float(point[0]), 3), round(float(point[1]), 3)]
+            if isinstance(point, (list, tuple)) and len(point) >= 2
             else None
         )
         row["position_error_mm"] = (
@@ -262,8 +258,7 @@ def _hole_feature_row(
         else:
             row["status"] = "pass"
             row["detail"] = f"found {actual_count} hole(s) of {nominal:g} mm"
-    row["blocking"] = row["status"] == "fail" and feature["required"]
-    return row
+    return _finish(row, feature)
 
 
 def _wall_feature_row(
@@ -279,16 +274,15 @@ def _wall_feature_row(
         row["detail"] = "wall thickness measurement unavailable"
     else:
         value = float(measured)
-        row["actual"] = round(value, 3) + 0.0
-        row["error"] = round(value - minimum, 3) + 0.0
+        row["actual"] = _round(value)
+        row["error"] = _round(value - minimum)
         if value + 1e-9 >= minimum - feature["tolerance_mm"]:
             row["status"] = "pass"
             row["detail"] = f"p5 wall {value:.2f} mm >= {minimum:g} mm"
         else:
             row["status"] = "fail" if trusted else "warn"
             row["detail"] = f"p5 wall {value:.2f} mm < {minimum:g} mm"
-    row["blocking"] = row["status"] == "fail" and feature["required"]
-    return row
+    return _finish(row, feature)
 
 
 def feature_report(spec: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
@@ -328,36 +322,15 @@ def validation_report(
     """Full evidence package; dimensions and features are independent gates."""
 
     info = PROFILE_INFO[spec["profile"]]
-    if spec["dimensions"]:
-        dimensions = dimension_report(spec, actual)
-    else:
-        dimensions = {
-            "status": "not_applicable",
-            "blocking": False,
-            "counts": {"total": 0, "pass": 0, "fail": 0, "warn": 0, "needs_evidence": 0},
-            "dimensions": [],
-        }
-    if spec.get("features"):
-        features = feature_report(spec, actual)
-    else:
-        features = {
-            "status": "not_applicable",
-            "blocking": False,
-            "counts": {"total": 0, "pass": 0, "fail": 0, "warn": 0, "needs_evidence": 0},
-            "features": [],
-        }
+    dimensions = (
+        dimension_report(spec, actual) if spec["dimensions"] else _empty_report("dimensions")
+    )
+    features = feature_report(spec, actual) if spec.get("features") else _empty_report("features")
 
     statuses = {dimensions["status"], features["status"]}
-    if "fail" in statuses:
-        status = "fail"
-    elif "needs_evidence" in statuses:
-        status = "needs_evidence"
-    elif "warn" in statuses:
-        status = "warn"
-    elif statuses == {"not_applicable"}:
-        status = "not_applicable"
-    else:
-        status = "pass"
+    status = next((name for name in ("fail", "needs_evidence", "warn") if name in statuses), None)
+    if status is None:
+        status = "not_applicable" if statuses == {"not_applicable"} else "pass"
     blocking = dimensions["blocking"] or features["blocking"]
 
     visual_required = bool(spec["visual"].get("required"))
@@ -402,23 +375,26 @@ def validation_report(
     }
 
 
+_HINTS = {
+    "fail": (
+        "At least one trusted dimension is outside tolerance. Fix the model or "
+        "correct an unsupported nominal value; do not widen the tolerance without evidence."
+    ),
+    "needs_evidence": (
+        "The model is built, but some required dimensions or measurements are missing. "
+        "Use a supported bbox/volume measure or record the missing evidence explicitly."
+    ),
+    "warn": (
+        "Only advisory dimensions missed tolerance. Treat this as a warning, not proof "
+        "of accuracy; list/x/y values need independent measurement."
+    ),
+}
+
+
 def _validation_hint(spec: dict[str, Any], status: str, remaining: list[str]) -> str:
     info = PROFILE_INFO[spec["profile"]]
-    if status == "fail":
-        return (
-            "At least one trusted dimension is outside tolerance. Fix the model or "
-            "correct an unsupported nominal value; do not widen the tolerance without evidence."
-        )
-    if status == "needs_evidence":
-        return (
-            "The model is built, but some required dimensions or measurements are missing. "
-            "Use a supported bbox/volume measure or record the missing evidence explicitly."
-        )
-    if status == "warn":
-        return (
-            "Only advisory dimensions missed tolerance. Treat this as a warning, not proof "
-            "of accuracy; list/x/y values need independent measurement."
-        )
+    if status in _HINTS:
+        return _HINTS[status]
     if remaining:
         return f"Dimension gate satisfied. Still required: {', '.join(remaining)}. " + str(
             info["hint"]

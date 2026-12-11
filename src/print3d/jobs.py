@@ -22,10 +22,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ._infra import write_json
 from .errors import InvalidArgument, JobNotFound, JobStateError
 from .filelock import acquire, exclusive, release
 from .numbers import is_finite_number
-from .workspace import Workspace, atomic_write_text
+from .workspace import Workspace
 
 JOB_ID_RE = re.compile(r"^j_[A-Za-z0-9_]{4,64}$")
 JOB_FILE = "job.json"
@@ -217,11 +218,7 @@ class JobStore:
         job.updated_at = utcnow()
         directory = self.job_dir(job.id)
         directory.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(
-            directory / JOB_FILE,
-            json.dumps(job.to_dict(), indent=2, ensure_ascii=False) + "\n",
-            mode=0o600,
-        )
+        write_json(directory / JOB_FILE, job.to_dict())
         return job
 
     def _mutate(self, job_id: str, mutate: Callable[[Job], None]) -> Job:

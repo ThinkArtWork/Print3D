@@ -596,6 +596,7 @@ Configuration and caveats:
 - Cloud meshes usually carry no physical units; the default `scale` of 1000 only aligns with vendor export habits; **adjust it against the generated bbox**.
 - Each generation consumes provider quota; `usage` records fields such as `credits_consumed`.
 - The prompt and reference image leave your machine and go to the corresponding provider; do not use the cloud path for sensitive images.
+- Model downloads refuse loopback, private and link-local URLs by default; for a local or self-hosted provider set `providers.cloud.<id>.allow_private=true` explicitly.
 - On failure, check `job.error.message` and `task_id`; poll timeout is controlled by the provider's configured `timeout_s`.
 
 ### 5.6 Self-hosted models: any command that can write STL

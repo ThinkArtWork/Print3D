@@ -24,7 +24,6 @@ from .runtime import Runtime
 
 REPORT_NAME = "report.html"
 
-
 def _esc(value: Any) -> str:
     if value is None:
         return "—"
@@ -43,6 +42,12 @@ def _cell(value: Any) -> str:
     return _num(value)
 
 
+def _status_class(status: str | None) -> str:
+    return {"pass": "ok", "warn": "warn", "fail": "bad", "needs_evidence": "unknown"}.get(
+        status or "", "unknown"
+    )
+
+
 def _latest_slice(runtime: Runtime, asset_id: str, revision: str) -> dict[str, Any] | None:
     root = runtime.workspace.slices_dir
     if not root.is_dir():
@@ -59,12 +64,6 @@ def _latest_slice(runtime: Runtime, asset_id: str, revision: str) -> dict[str, A
     if not candidates:
         return None
     return max(candidates, key=lambda item: item[0])[1]
-
-
-def _status_class(status: str | None) -> str:
-    return {"pass": "ok", "warn": "warn", "fail": "bad", "needs_evidence": "unknown"}.get(
-        status or "", "unknown"
-    )
 
 
 def _verdict(validation: dict[str, Any] | None, printable: dict[str, Any]) -> tuple[str, str]:
@@ -135,9 +134,10 @@ def _feature_rows(validation: dict[str, Any] | None) -> str:
 def _issue_rows(printable: dict[str, Any]) -> str:
     rows = []
     for item in printable.get("issues", []):
+        severity_class = "bad" if item.get("severity") == "error" else "warn"
         rows.append(
             "<tr>"
-            f'<td class="{"bad" if item.get("severity") == "error" else "warn"}">{_esc(item.get("severity"))}</td>'
+            f'<td class="{severity_class}">{_esc(item.get("severity"))}</td>'
             f"<td>{_esc(item.get('code'))}</td>"
             f"<td>{_esc(item.get('message'))}</td>"
             f"<td>{_esc(item.get('hint'))}</td>"
@@ -159,8 +159,8 @@ def _slice_section(record: dict[str, Any] | None) -> str:
         "<tbody>"
         f"<tr><th>Slice ID</th><td><code>{_esc(record.get('slice_id'))}</code></td></tr>"
         f"<tr><th>Target</th><td>{_esc(record.get('target'))}</td></tr>"
-        f"<tr><th>G-code</th><td>{_num((stats or {}).get('gcode_bytes'))} bytes</td></tr>"
-        f"<tr><th>Layers</th><td>{_num((stats or {}).get('layer_count'))}</td></tr>"
+        f"<tr><th>G-code</th><td>{_num(stats.get('gcode_bytes'))} bytes</td></tr>"
+        f"<tr><th>Layers</th><td>{_num(stats.get('layer_count'))}</td></tr>"
         f"<tr><th>Warnings</th><td>{_esc('; '.join(warnings)) if warnings else 'none'}</td></tr>"
         "</tbody></table>"
     )
@@ -193,7 +193,9 @@ def _printable(stl: str | Path) -> dict[str, Any]:
 def _compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """Before/after metrics that are cheap to measure from the built STL."""
 
-    def row(actual: dict[str, Any], printable: dict[str, Any]) -> dict[str, Any]:
+    def row(source: dict[str, Any]) -> dict[str, Any]:
+        actual = source["actual"]
+        printable = source["printable"]
         walls = actual.get("walls") or {}
         return {
             "bbox_mm": actual.get("bbox_mm"),
@@ -204,10 +206,7 @@ def _compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "watertight": printable.get("watertight"),
         }
 
-    first, last = (
-        row(before["actual"], before["printable"]),
-        row(after["actual"], after["printable"]),
-    )
+    first, last = row(before), row(after)
     delta: dict[str, Any] = {}
     for key in ("volume_cm3", "triangles", "p5_wall_mm", "printability_score"):
         if isinstance(first[key], (int, float)) and isinstance(last[key], (int, float)):
@@ -223,6 +222,7 @@ def _review_html(note: str, comparison: dict[str, Any] | None) -> str:
         )
     if comparison:
         before, after, delta = comparison["before"], comparison["after"], comparison["delta"]
+        body = []
         rows = (
             ("Bounding box (mm)", "bbox_mm"),
             ("Volume (cm³)", "volume_cm3"),
@@ -231,9 +231,8 @@ def _review_html(note: str, comparison: dict[str, Any] | None) -> str:
             ("Printability", "printability_score"),
             ("Watertight", "watertight"),
         )
-        body = []
         for label, key in rows:
-            change = delta.get(key, "—") if key != "bbox_mm" and key != "watertight" else "—"
+            change = "—" if key in {"bbox_mm", "watertight"} else delta.get(key, "—")
             body.append(
                 f"<tr><th>{label}</th><td>{_cell(before.get(key))}</td>"
                 f"<td>{_cell(after.get(key))}</td><td>{_num(change)}</td></tr>"
@@ -365,8 +364,7 @@ def build_report(
     if compare_revision:
         if compare_revision == chosen:
             raise InvalidArgument("compare_revision must differ from the reported revision")
-        before_dir = store.revision_dir(asset_id, compare_revision)
-        before_stl = before_dir / "model.stl"
+        before_stl = store.revision_dir(asset_id, compare_revision) / "model.stl"
         if not before_stl.is_file():
             raise InvalidArgument(
                 f"revision {compare_revision!r} has no model.stl to compare against",
@@ -383,14 +381,12 @@ def build_report(
     spec = load_spec_file(spec_path) if spec_path.is_file() else None
     validation = validation_report(spec, actual, actual_source="measured") if spec else None
     printable = _printable(stl)
-    comparison = (
-        {
+    comparison = None
+    if before:
+        comparison = {
             "revision": compare_revision,
             **_compare(before, {"actual": actual, "printable": printable}),
         }
-        if before
-        else None
-    )
     slice_record = _latest_slice(runtime, asset_id, chosen)
     document = _html(
         asset_id=asset_id,

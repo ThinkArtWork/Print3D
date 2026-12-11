@@ -102,26 +102,17 @@ def _targets_check(loaded: LoadedConfig, caps: dict[str, Any]) -> list[dict[str,
                 "`print3d init --force`.",
             )
         ]
-    checks = []
-    for item in slicers:
-        if item["available"]:
-            checks.append(
-                _check(
-                    f"target:{item['target']}",
-                    PASS,
-                    f"{item['slicer']} for {item['printer_model']}",
-                )
-            )
-        else:
-            checks.append(
-                _check(
-                    f"target:{item['target']}",
-                    FAIL,
-                    "; ".join(item["problems"]) or "target is not usable",
-                    fix="Fix slicer_path/profiles_root, or install OrcaSlicer.",
-                )
-            )
-    return checks
+    return [
+        _check(
+            f"target:{item['target']}",
+            PASS if item["available"] else FAIL,
+            f"{item['slicer']} for {item['printer_model']}"
+            if item["available"]
+            else ("; ".join(item["problems"]) or "target is not usable"),
+            fix=None if item["available"] else "Fix slicer_path/profiles_root, or install OrcaSlicer.",
+        )
+        for item in slicers
+    ]
 
 
 def _printers_check(caps: dict[str, Any]) -> list[dict[str, Any]]:
@@ -135,26 +126,19 @@ def _printers_check(caps: dict[str, Any]) -> list[dict[str, Any]]:
                 fix="Call printer(action='save') or add printers[] to config.json.",
             )
         ]
-    checks = []
-    for item in printers:
-        if item["adapter_known"]:
-            checks.append(
-                _check(
-                    f"printer:{item['id']}",
-                    PASS,
-                    f"{item['adapter']} at {item['base_url']}",
-                )
-            )
-        else:
-            checks.append(
-                _check(
-                    f"printer:{item['id']}",
-                    FAIL,
-                    f"unknown adapter {item['adapter']!r}",
-                    fix="Use one of: moonraker, octoprint, bambu_lan, prusalink, http.",
-                )
-            )
-    return checks
+    return [
+        _check(
+            f"printer:{item['id']}",
+            PASS if item["adapter_known"] else FAIL,
+            f"{item['adapter']} at {item['base_url']}"
+            if item["adapter_known"]
+            else f"unknown adapter {item['adapter']!r}",
+            fix=None
+            if item["adapter_known"]
+            else "Use one of: moonraker, octoprint, bambu_lan, prusalink, http.",
+        )
+        for item in printers
+    ]
 
 
 def _config_check(loaded: LoadedConfig) -> dict[str, Any]:
@@ -185,32 +169,29 @@ def run_doctor(
     """Return a JSON report; ``ok`` is false only when a check hard-fails."""
 
     caps = build_capabilities(loaded, secrets, registry)
-    checks: list[dict[str, Any]] = []
-
     python_ok = sys.version_info >= (3, 11)
-    checks.append(
+    workspace_ok = os.access(workspace.root, os.W_OK)
+    checks: list[dict[str, Any]] = [
         _check(
             "python",
             PASS if python_ok else FAIL,
             f"Python {sys.version.split()[0]} ({sys.executable})",
             fix=None if python_ok else "Install Python 3.11 or newer.",
-        )
-    )
-    checks.append(_check("version", PASS, f"Print3D {__version__}"))
-    checks.append(
+        ),
+        _check("version", PASS, f"Print3D {__version__}"),
         _check(
             "workspace",
-            PASS if os.access(workspace.root, os.W_OK) else FAIL,
+            PASS if workspace_ok else FAIL,
             str(workspace.root),
             fix=None
-            if os.access(workspace.root, os.W_OK)
+            if workspace_ok
             else "Fix permissions on the workspace directory.",
-        )
-    )
-    checks.append(_config_check(loaded))
-    checks.append(_secrets_check(secrets))
-    checks.append(_cad_check(caps["cad"]))
-    checks.append(_render_check(caps["render"]))
+        ),
+        _config_check(loaded),
+        _secrets_check(secrets),
+        _cad_check(caps["cad"]),
+        _render_check(caps["render"]),
+    ]
     checks.extend(_targets_check(loaded, caps))
     checks.extend(_printers_check(caps))
 

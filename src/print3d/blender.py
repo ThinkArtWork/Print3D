@@ -389,56 +389,68 @@ def run_blender(
         )
     if bounded.start_error is not None:
         return BlenderResult(ok=False, error=f"Could not start Blender: {bounded.start_error}")
-    if bounded.cancelled:
-        return BlenderResult(
-            ok=False,
-            exit_code=None,
-            duration_s=bounded.duration_s,
-            stdout=bounded.stdout[-max_output_chars:],
-            stderr=bounded.stderr[-max_output_chars:],
-            cancelled=True,
-            ops=ops,
-            error="Blender build cancelled by request",
-            hint="Re-run blender_scene(action='build', ...) when you are ready; nothing was kept.",
-        )
-    if bounded.timed_out:
-        return BlenderResult(
-            ok=False,
-            exit_code=None,
-            duration_s=bounded.duration_s,
-            stdout=bounded.stdout[-max_output_chars:],
-            stderr=bounded.stderr[-max_output_chars:],
-            timed_out=True,
-            ops=ops,
-            error=f"Blender exceeded the {timeout_s:g}s budget",
-            hint=(
-                f"Stopped during op {ops[-1]['index']}/{ops[-1]['total']} ({ops[-1]['verb']}). "
-                if ops
-                else ""
-            )
-            + "Reduce subdivision/modifier counts or the render size, or raise render.timeout_s.",
-        )
     elapsed = bounded.duration_s
     exit_code = bounded.exit_code
     stdout = bounded.stdout[-max_output_chars:]
     stderr = bounded.stderr[-max_output_chars:]
+
+    def failure(
+        message: str,
+        *,
+        hint: str | None = None,
+        code: str | None = None,
+        exit_code_value: int | None = exit_code,
+        **extra: Any,
+    ) -> BlenderResult:
+        """A failed run sharing this run's timing and output tails."""
+
+        return BlenderResult(
+            ok=False,
+            exit_code=exit_code_value,
+            duration_s=elapsed,
+            stdout=stdout,
+            stderr=stderr,
+            error=message,
+            hint=hint,
+            error_code=code,
+            **extra,
+        )
+
+    if bounded.cancelled:
+        return failure(
+            "Blender build cancelled by request",
+            hint="Re-run blender_scene(action='build', ...) when you are ready; nothing was kept.",
+            exit_code_value=None,
+            cancelled=True,
+            ops=ops,
+        )
+    if bounded.timed_out:
+        prefix = (
+            f"Stopped during op {ops[-1]['index']}/{ops[-1]['total']} ({ops[-1]['verb']}). "
+            if ops
+            else ""
+        )
+        return failure(
+            f"Blender exceeded the {timeout_s:g}s budget",
+            hint=prefix
+            + "Reduce subdivision/modifier counts or the render size, or raise render.timeout_s.",
+            exit_code_value=None,
+            timed_out=True,
+            ops=ops,
+        )
+
     unsupported = parse_unsupported(stdout)
     if unsupported:
         found = str(unsupported.get("version") or "unknown")
         required = str(unsupported.get("required") or "4.2")
-        return BlenderResult(
-            ok=False,
-            exit_code=exit_code,
-            duration_s=elapsed,
-            stdout=stdout,
-            stderr=stderr,
-            version=found,
-            error=f"Blender {found} is not supported (need {required}+)",
+        return failure(
+            f"Blender {found} is not supported (need {required}+)",
             hint=(
                 "Upgrade Blender, or point render.blender_path at a 4.2+ install; "
                 "`print3d doctor` reports the version it finds."
             ),
-            error_code=ErrorCode.BLENDER_TOO_OLD.value,
+            code=ErrorCode.BLENDER_TOO_OLD.value,
+            version=found,
         )
 
     payload = parse_result(stdout) or {}
@@ -447,46 +459,31 @@ def run_blender(
 
     if exit_code != 0:
         detail = str(payload.get("error") or "").strip()
-        return BlenderResult(
-            ok=False,
-            exit_code=exit_code,
-            duration_s=elapsed,
-            stdout=stdout,
-            stderr=stderr,
+        return failure(
+            f"Blender exited with code {exit_code}" + (f": {detail}" if detail else ""),
+            hint="Read stderr_tail; the bpy script raised before exporting.",
             version=version,
             warnings=warnings,
-            error=f"Blender exited with code {exit_code}" + (f": {detail}" if detail else ""),
-            hint="Read stderr_tail; the bpy script raised before exporting.",
         )
 
     stl_path = directory / "model.stl"
     if not stl_path.is_file() or stl_path.stat().st_size <= 84:
-        return BlenderResult(
-            ok=False,
-            exit_code=exit_code,
-            duration_s=elapsed,
-            stdout=stdout,
-            stderr=stderr,
+        return failure(
+            "Blender finished without exporting a mesh",
+            hint="The script must leave at least one MESH object in the scene.",
             version=version,
             warnings=warnings,
-            error="Blender finished without exporting a mesh",
-            hint="The script must leave at least one MESH object in the scene.",
         )
 
     artifacts = _artifacts(directory, spec)
     try:
         checks = stats_for_stl(stl_path)
     except (OSError, ValueError) as exc:
-        return BlenderResult(
-            ok=False,
-            exit_code=exit_code,
-            duration_s=elapsed,
-            stdout=stdout,
-            stderr=stderr,
+        return failure(
+            f"Exported STL could not be inspected: {exc}",
             artifacts=artifacts,
             version=version,
             warnings=warnings,
-            error=f"Exported STL could not be inspected: {exc}",
         )
     checks["engine"] = "blender"
     if version:

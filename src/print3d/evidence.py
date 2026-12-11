@@ -75,12 +75,7 @@ def printability_verdict(
         thin_wall_mm=thin_wall_mm,
     )
     issues = report["issues"]
-    if any(item["severity"] == "error" for item in issues):
-        verdict = "fail"
-    elif issues:
-        verdict = "warn"
-    else:
-        verdict = "pass"
+    verdict = "fail" if any(item["severity"] == "error" for item in issues) else "warn" if issues else "pass"
     return {
         "verdict": verdict,
         "score": report["score"],
@@ -130,30 +125,24 @@ def evidence(
     return pkg
 
 
+def _size_dimension(dimension_id: str, measure: str, value: float) -> dict[str, Any]:
+    return {
+        "id": dimension_id,
+        "measure": measure,
+        "nominal_mm": float(value),
+        "tolerance_mm": 0.5,
+        "source": "user",
+    }
+
+
 def size_spec(exact: list[float] | None, uniform_mm: float = 0.0) -> dict | None:
     """Turn a requested fit size into a normalised spec for the accuracy gate."""
-    dimensions: list[dict] = []
-    if exact:
-        for axis, value in zip(("x", "y", "z"), exact, strict=False):
-            dimensions.append(
-                {
-                    "id": axis,
-                    "measure": f"bbox_{axis}",
-                    "nominal_mm": float(value),
-                    "tolerance_mm": 0.5,
-                    "source": "user",
-                }
-            )
-    elif uniform_mm:
-        dimensions.append(
-            {
-                "id": "max",
-                "measure": "bbox_max",
-                "nominal_mm": float(uniform_mm),
-                "tolerance_mm": 0.5,
-                "source": "user",
-            }
-        )
+    dimensions = [
+        _size_dimension(axis, f"bbox_{axis}", value)
+        for axis, value in zip(("x", "y", "z"), exact or [], strict=False)
+    ]
+    if not dimensions and uniform_mm:
+        dimensions.append(_size_dimension("max", "bbox_max", uniform_mm))
     if not dimensions:
         return None
     return normalise_spec({"profile": "parametric_part", "dimensions": dimensions})

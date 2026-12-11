@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..assets import AssetStore, validate_asset_id
+from ..assets import AssetStore
 from ..errors import InvalidArgument, NotFound
 from ..evaluation import (
     SPEC_FILE,
@@ -28,7 +27,15 @@ from ..jobs import sha256_file
 from ..likeness import LIKENESS_VIEWS, compare, derive_mask
 from ..runtime import Runtime, tool_error
 from ..workspace import atomic_write_bytes
-from .common import _image_result, _select_images, resolve_revision
+from .common import (
+    _image_result,
+    _read_json,
+    _select_images,
+    _trim_validation_report,
+    load_revision,
+    revision_row,
+    tool_payload,
+)
 
 
 def _load_stored_spec(assets: AssetStore, asset_id: str, revision: str) -> dict[str, Any] | None:
@@ -112,13 +119,8 @@ def _stored_views(directory: Path, manifest_record: dict[str, Any]) -> dict[str,
 
 def _reference_image(directory: Path) -> Path | None:
     params_path = directory / "params.json"
-    name = ""
-    if params_path.is_file():
-        try:
-            params = json.loads(params_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            params = {}
-        name = str((params.get("reference") or {}).get("file") or "")
+    params = _read_json(params_path) if params_path.is_file() else {}
+    name = str((params.get("reference") or {}).get("file") or "")
     if name and (directory / name).is_file():
         return directory / name
     candidates = sorted(directory.glob("reference.*"))
@@ -137,13 +139,9 @@ def _register_model_validate(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_validate",
         description=(
-            "Read-only named-dimension validation for a built revision. The revision "
-            "may carry a spec (written by model_write) or receive one inline. Measures "
-            "the real STL, compares bbox_x/bbox_y/bbox_z/bbox_max/bbox_min/volume_cm3 "
-            "with declared nominal values and tolerances, and reports pass/fail/warn/"
-            "needs_evidence per dimension. Only measured/user sources can block; "
-            "listing/assumed values are advisory. This is not a hole, wall-thickness or "
-            "assembly-fit check, and it does not make a model printable by itself."
+            "Read-only validation of declared dimensions against the measured STL (bbox/volume;"
+            " pass/fail/warn/needs_evidence) from the stored spec or an inline one. Only"
+            " measured/user sources block; not a hole, wall or fit check."
         ),
     )
     def model_validate(
@@ -153,72 +151,57 @@ def _register_model_validate(server: FastMCP, rt: Runtime) -> None:
         spec_path: str = "",
     ) -> dict[str, Any]:
         try:
-            validate_asset_id(asset_id)
-            assets = AssetStore(rt.workspace)
-            manifest, target, directory = resolve_revision(assets, asset_id, revision)
+            assets, manifest, target, directory = load_revision(rt, asset_id, revision)
             stl = directory / "model.stl"
-            if not stl.is_file():
-                raise NotFound(
-                    f"Revision {target} has no built model yet",
-                    hint=f"Call model_build with asset_id {asset_id!r} first.",
-                )
             resolved, source = _resolve_spec(rt, assets, asset_id, target, spec, spec_path)
             actual = measure_model(stl)
             feature_spec = resolved.get("features") if resolved else None
             if feature_spec:
                 actual.update(_measure_features(rt, asset_id, target, directory, stl))
             if resolved is None:
-                return {
-                    "ok": True,
-                    "writes_performed": False,
-                    "asset_id": asset_id,
-                    "revision": target,
-                    "profile": None,
-                    "status": "needs_evidence",
-                    "blocking": False,
-                    "complete": False,
-                    "summary": {
+                return tool_payload(
+                    asset_id=asset_id,
+                    revision=target,
+                    profile=None,
+                    status="needs_evidence",
+                    blocking=False,
+                    complete=False,
+                    summary={
                         "total": 0,
                         "pass": 0,
                         "fail": 0,
                         "warn": 0,
                         "needs_evidence": 0,
                     },
-                    "dimensions": [],
-                    "visual_required": False,
-                    "remaining_evidence": ["spec"],
-                    "evidence": {
+                    dimensions=[],
+                    visual_required=False,
+                    remaining_evidence=["spec"],
+                    evidence={
                         "actual_source": "model.stl",
                         "bbox_mm": actual["bbox_mm"],
                         "volume_cm3": actual["volume_cm3"],
                         "triangles": actual["triangles"],
                     },
-                    "hint": (
-                        "No dimension contract on this revision. Pass spec inline, or "
-                        "attach one with model_write(..., spec={...}); measure_model() "
-                        "still returned the STL bbox above."
+                    hint=(
+                        "No dimension contract on this revision. Pass spec inline or "
+                        "attach one with model_write(..., spec={...}); the STL bbox above "
+                        "still came back."
                     ),
-                }
+                )
             report = validation_report(resolved, actual, actual_source="model.stl")
-            record = next(
-                (item for item in manifest.get("revisions", []) if item.get("revision") == target),
-                {},
-            )
-            stored_spec = record.get("spec") or {}
-            return {
-                "ok": True,
-                "writes_performed": False,
-                "asset_id": asset_id,
-                "revision": target,
-                **report,
-                "spec": {
+            stored_spec = revision_row(manifest, target).get("spec") or {}
+            return tool_payload(
+                asset_id=asset_id,
+                revision=target,
+                **_trim_validation_report(report),
+                spec={
                     "source": source,
                     "sha256": spec_sha256(resolved),
                     "stored_sha256": stored_spec.get("sha256"),
                     "profile": resolved["profile"],
                     "schema_version": resolved["schema_version"],
                 },
-            }
+            )
         except ValueError as exc:
             return tool_error(InvalidArgument(f"Could not validate the model: {exc}"))
 
@@ -227,15 +210,9 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_likeness",
         description=(
-            "Read-only advisory 2D silhouette comparison for one declared view. Uses a "
-            "reference mask (stored on the revision, passed as a workspace path, or "
-            "derived from the revision's reference image when the picture has a plain "
-            "background), renders the built STL in that orthographic view and returns IoU "
-            "plus an overlay PNG. With mm_per_px it preserves physical scale; without it "
-            "the result is explicitly shape-only. better_pose is a diagnostic (90° "
-            "rotations and mirror). Likeness is view-level evidence, not 3D truth, and "
-            "never blocks slicing automatically. attach='all' (default) inlines every "
-            "overlay; 'iso' only the iso view, 'none' paths only."
+            "Read-only 2D silhouette IoU + overlay PNG for one view, from a stored/passed mask"
+            " or the reference image. mm_per_px preserves scale; attach='all'|'iso'|'none'."
+            " Never blocks slicing."
         ),
     )
     def model_likeness(
@@ -249,26 +226,10 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
         attach: str = "all",
     ) -> Any:
         try:
-            validate_asset_id(asset_id)
-            assets = AssetStore(rt.workspace)
-            manifest, target, directory = resolve_revision(assets, asset_id, revision)
+            _, manifest, target, directory = load_revision(rt, asset_id, revision)
             stl = directory / "model.stl"
-            if not stl.is_file():
-                raise NotFound(
-                    f"Revision {target} has no built model yet",
-                    hint=f"Call model_build with asset_id {asset_id!r} first.",
-                )
-            record = next(
-                (item for item in manifest.get("revisions", []) if item.get("revision") == target),
-                {},
-            )
-            stored_spec: dict[str, Any] = {}
-            spec_path = directory / SPEC_FILE
-            if spec_path.is_file():
-                try:
-                    stored_spec = json.loads(spec_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    stored_spec = {}
+            record = revision_row(manifest, target)
+            stored_spec = _read_json(directory / SPEC_FILE)
             visual = stored_spec.get("visual") or {}
             chosen_view = view or str(visual.get("view") or "front")
             selected_mm = float(mm_per_px) if mm_per_px else float(visual.get("mm_per_px") or 0.0)
@@ -353,22 +314,20 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                 mean = sum(item["iou"] for item in entries) / len(entries)
                 images = _select_images(images, attach)
                 return _image_result(
-                    {
-                        "ok": True,
-                        "writes_performed": False,
-                        "asset_id": asset_id,
-                        "revision": target,
-                        "images_attached": len(images),
-                        "views": entries,
-                        "mean_iou": round(mean, 4),
-                        "worst_view": worst["view"],
-                        "worst_iou": worst["iou"],
-                        "mm_per_px": selected_mm or None,
-                        "hint": (
+                    tool_payload(
+                        asset_id=asset_id,
+                        revision=target,
+                        images_attached=len(images),
+                        views=entries,
+                        mean_iou=round(mean, 4),
+                        worst_view=worst["view"],
+                        worst_iou=worst["iou"],
+                        mm_per_px=selected_mm or None,
+                        hint=(
                             "Per-view advisory evidence; the worst view is the one to fix. "
                             "Each view needs its own mask, and shape-only IoU is not a size check."
                         ),
-                    },
+                    ),
                     images,
                 )
 
@@ -470,9 +429,7 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
             images.append((overlay, "image/png", f"Likeness overlay, view {chosen_view}:"))
             images = _select_images(images, attach)
 
-            payload = {
-                "ok": True,
-                "writes_performed": False,
+            fields = {
                 "images_attached": len(images),
                 "asset_id": asset_id,
                 "revision": target,
@@ -491,6 +448,9 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                 "overlay_path": rt.workspace.rel(cache),
                 "cached": cached,
                 "overlay_reused": cached,
+                # ``compare`` returns a ``mask`` block that historically won
+                # over the workspace-relative path above; dict update keeps
+                # that same key order and value.
                 **result,
                 "hint": (
                     "Use this as advisory evidence. Check the mask and view first; "
@@ -498,6 +458,7 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
                     "declared view or orientation may be wrong."
                 ),
             }
+            payload = tool_payload(**fields)
             return _image_result(payload, images)
         except ValueError as exc:
             return tool_error(InvalidArgument(f"Could not compare likeness: {exc}"))

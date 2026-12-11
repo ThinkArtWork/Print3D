@@ -10,13 +10,13 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..assets import AssetStore, validate_asset_id
+from ..assets import validate_asset_id
 from ..config import TargetSettings
-from ..errors import AdapterUnavailable, ErrorCode, InvalidArgument, NotFound, Print3DError
+from ..errors import AdapterUnavailable, ErrorCode, InvalidArgument, Print3DError
 from ..jobs import sha256_file
-from ..mesh import stats_for_stl
 from ..runner import JobRunner
 from ..runtime import Runtime
+from ..slicer_execution import cached_mesh_stats
 from ..slicers import (
     BUILD_PLATES,
     PreparedProfiles,
@@ -38,7 +38,8 @@ from .common import (
     _require_printable,
     _slice_options_from,
     confirm_or_raise,
-    resolve_revision,
+    load_revision,
+    tool_payload,
 )
 
 
@@ -86,15 +87,9 @@ def prepare_slice(
 
     validate_asset_id(asset_id)
     target = rt.loaded.config.target(target_name)
-    assets = AssetStore(rt.workspace)
-    _, rev, directory = resolve_revision(assets, asset_id, revision, not_found=True)
+    assets, _, rev, directory = load_revision(rt, asset_id, revision, not_found=True)
     stl = directory / "model.stl"
-    if not stl.is_file():
-        raise NotFound(
-            f"Revision {rev} has no built model yet",
-            hint=f"Call model_build first, then {action}.",
-        )
-    gate = _require_printable(stl, allow_open=allow_open, action=action)
+    gate = _require_printable(stl, allow_open=allow_open, action=action, workspace=rt.workspace)
     checkpoint = assets.validation_state(asset_id, rev)
     if require_checkpoint:
         state = checkpoint.get("checkpoint")
@@ -150,7 +145,7 @@ def prepare_slice(
 def slice_capabilities(rt: Runtime) -> dict[str, Any]:
     targets: list[dict[str, Any]] = []
     default_binary = find_slicer()
-    default_info = probe_slicer(default_binary)
+    default_info = probe_slicer(default_binary, cache_root=rt.workspace.root)
     for name, configured in rt.loaded.config.targets.items():
         problems: list[str] = []
         adapter_name = normalise_slicer(configured.slicer)
@@ -162,7 +157,11 @@ def slice_capabilities(rt: Runtime) -> dict[str, Any]:
             problems.append(exc.message)
         if not adapter_known:
             problems.append(f"no slicer adapter registered for {configured.slicer!r}")
-        info = probe_slicer(binary, adapter=adapter_name) if binary is not None else None
+        info = (
+            probe_slicer(binary, adapter=adapter_name, cache_root=rt.workspace.root)
+            if binary is not None
+            else None
+        )
         if info is None:
             problems.append("no slicer binary found")
         else:
@@ -195,22 +194,20 @@ def slice_capabilities(rt: Runtime) -> dict[str, Any]:
                 "problems": problems,
             }
         )
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "slicer": default_info.to_dict(),
-        "targets": targets,
-        "configured": len(targets),
-        "ready": sum(1 for item in targets if item["ready"]),
-        "build_plates": [
+    return tool_payload(
+        slicer=default_info.to_dict(),
+        targets=targets,
+        configured=len(targets),
+        ready=sum(1 for item in targets if item["ready"]),
+        build_plates=[
             {"id": key, "label": value["label"], "bed_adjust_c": value["adjust"]}
             for key, value in BUILD_PLATES.items()
         ],
-        "hint": (
+        hint=(
             "Add targets.<name> in config.json with machine/process/filament "
             "preset paths; see README."
         ),
-    }
+    )
 
 
 def slice_plan(
@@ -231,14 +228,18 @@ def slice_plan(
         binary = adapter.find(configured.slicer_path)
     except Print3DError as exc:
         problems.append(exc.message)
-    info = adapter.probe(binary) if adapter is not None and binary is not None else None
+    info = (
+        adapter.probe(binary, cache_root=rt.workspace.root)
+        if adapter is not None and binary is not None
+        else None
+    )
     if binary is None:
         problems.append("no slicer binary found")
     elif info is not None:
         problems.extend(info.problems)
     machine, process, filaments = resolve_profiles(configured)
     bed = parse_machine_bed(machine)
-    checks = stats_for_stl(request.stl)
+    checks = cached_mesh_stats(request.stl)
     warnings: list[str] = []
     if adapter_name == "prusaslicer" and (
         configured.overrides or requests_process_material(chosen)
@@ -287,32 +288,30 @@ def slice_plan(
     )
     printer_cfg = _printer_entry(rt, printer) if printer else None
     calibration = dict(printer_cfg.flow_calibration or {}) if printer_cfg else {}
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "asset_id": request.asset_id,
-        "revision": request.revision,
-        "target": request.target_name,
-        "printer_model": configured.printer_model,
-        "slicer": info.to_dict() if info is not None else None,
-        "profiles": prepared.to_dict(),
-        "options": request.requested_options,
-        "effective_options": options_summary,
-        "slot": request.slot,
-        "flow_calibration": {
+    return tool_payload(
+        asset_id=request.asset_id,
+        revision=request.revision,
+        target=request.target_name,
+        printer_model=configured.printer_model,
+        slicer=info.to_dict() if info is not None else None,
+        profiles=prepared.to_dict(),
+        options=request.requested_options,
+        effective_options=options_summary,
+        slot=request.slot,
+        flow_calibration={
             "trim_unused_tools": bool(calibration.get("trim_unused_tools")),
             "tool_macros": list(calibration.get("tool_macros") or []),
         },
-        "profile_overrides": request.profile_overrides,
-        "bed_mm": list(bed) if bed else None,
-        "checks": checks,
-        "command": command,
-        "ready": not problems,
-        "problems": problems,
-        "warnings": warnings,
-        "confirm": f"SLICE {request.asset_id} {request.target_name}",
-        "hint": "Run slice(action='run') with the confirm string above; the job is async.",
-    }
+        profile_overrides=request.profile_overrides,
+        bed_mm=list(bed) if bed else None,
+        checks=checks,
+        command=command,
+        ready=not problems,
+        problems=problems,
+        warnings=warnings,
+        confirm=f"SLICE {request.asset_id} {request.target_name}",
+        hint="Run slice(action='run') with the confirm string above; the job is async.",
+    )
 
 
 def slice_run(
@@ -335,7 +334,7 @@ def slice_run(
             "No slicer found",
             hint="Install the configured slicer, or set targets.<name>.slicer_path.",
         )
-    info = probe_slicer(binary, adapter=adapter_name)
+    info = probe_slicer(binary, adapter=adapter_name, cache_root=rt.workspace.root)
     if not info.found:
         raise AdapterUnavailable(
             f"Slicer did not start: {binary}",
@@ -359,6 +358,8 @@ def slice_run(
             flow_calibration=printer_cfg.flow_calibration if printer_cfg else None,
             slots=printer_cfg.slots if printer_cfg else None,
             toolhead_count=printer_cfg.toolheads if printer_cfg else None,
+            cache_root=rt.workspace.root,
+            stl_sha256=str(request.source.get("stl_sha256") or ""),
         )
         store = SliceStore(rt.workspace)
         record = store.save_result(
@@ -391,6 +392,8 @@ def slice_run(
             "gcode": record.get("gcode"),
             "duration_s": round(result.duration_s, 2),
             "warnings": result.warnings,
+            "reused": bool(result.metadata.get("reused")),
+            "cache": "hit" if result.metadata.get("reused") else "miss",
         }
 
     runner = rt.runner or JobRunner(rt.store)
@@ -408,22 +411,21 @@ def slice_run(
         },
         provider=target_name,
     )
-    return {
-        "ok": True,
-        "writes_performed": True,
-        "job_id": job.id,
-        "slice_id": slice_id,
-        "target": target_name,
-        "printer_model": configured.printer_model,
-        "options": request.requested_options,
-        "effective_options": options_summary,
-        "slot": request.slot,
-        "timeout_s": budget,
-        "hint": (
+    return tool_payload(
+        writes=True,
+        job_id=job.id,
+        slice_id=slice_id,
+        target=target_name,
+        printer_model=configured.printer_model,
+        options=request.requested_options,
+        effective_options=options_summary,
+        slot=request.slot,
+        timeout_s=budget,
+        hint=(
             f"Poll job_status({job.id}); on success call "
             f'slice(action="inspect", slice_id={slice_id}) for the G-code metadata.'
         ),
-    }
+    )
 
 
 def slice_inspect(rt: Runtime, slice_id: str) -> dict[str, Any]:
@@ -437,13 +439,14 @@ def slice_inspect(rt: Runtime, slice_id: str) -> dict[str, Any]:
     if gcode is not None:
         gcode_payload["path"] = str(gcode)
         gcode_payload["present"] = gcode.is_file()
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "slice": record,
-        "directory": str(directory),
-        "gcode": gcode_payload or None,
-    }
+    reused = bool((record.get("metadata") or {}).get("reused"))
+    return tool_payload(
+        slice=record,
+        directory=str(directory),
+        gcode=gcode_payload or None,
+        reused=reused,
+        cache="hit" if reused else "miss",
+    )
 
 
 def _control_int(value: Any, name: str, default: int) -> int:
@@ -541,13 +544,11 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="slice",
         description=(
-            "Slicer entry point: action=capabilities|inspect|plan|run. plan/run take "
-            "asset_id, target and options={material, layer_height, infill, "
-            "infill_density, walls, top_shells, bottom_shells, strength, bed_temp, "
-            "nozzle_temp, flow_ratio, pressure_advance, line_width, arc_fitting, "
-            "fan_speed, build_plate, printer, slot, ...}; require_checkpoint=True "
-            "refuses a revision without a fresh passing validation checkpoint; run "
-            "also needs confirm='SLICE <asset_id> <target>'. run returns a job_id (poll job_status)."
+            "Slicer entry point: action=capabilities|inspect|plan|run. plan/run take asset_id,"
+            " target, options={material, layer_height, infill, infill_density, walls, bed_temp,"
+            " nozzle_temp, ...}; watertight-gated; require_checkpoint=True needs a fresh"
+            " passing validation. run needs confirm='SLICE <asset_id> <target>' and returns a"
+            " job_id (poll job_status)."
         ),
     )
     def slice_tool(

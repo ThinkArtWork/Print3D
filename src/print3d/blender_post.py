@@ -150,35 +150,21 @@ def repair_meshes(objects: list[Any]) -> list[dict]:
 # --- scene facts ------------------------------------------------------------
 
 
-def bounds(objects: list) -> tuple[Vector, Vector]:
-    """World-space bounding box over evaluated meshes (modifiers applied)."""
+def mesh_facts(objects: list[Any]) -> tuple[Vector, Vector, dict]:
+    """World-space bounds plus what the agent needs to reason about units.
 
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    points: list[Vector] = []
-    for obj in objects:
-        evaluated = obj.evaluated_get(depsgraph)
-        for corner in evaluated.bound_box:
-            points.append(evaluated.matrix_world @ Vector(corner))
-    if not points:
-        return Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 0.0))
-    low = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points)))
-    high = Vector((max(p.x for p in points), max(p.y for p in points), max(p.z for p in points)))
-    return low, high
-
-
-def scene_facts(objects: list[Any], low: Vector, high: Vector) -> dict:
-    """What the agent needs to reason about units, scale and object count.
-
-    Counts are taken from the evaluated mesh, i.e. after modifiers, because that
-    is what the STL export writes.
+    Bounds and counts both come from the evaluated meshes (modifiers applied),
+    because that is what the STL export writes; one pass evaluates the scene once.
     """
 
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
+    points: list[Vector] = []
     items: list[dict] = []
     vertices = polygons = 0
     for obj in objects:
         evaluated = obj.evaluated_get(depsgraph)
+        points.extend(evaluated.matrix_world @ Vector(corner) for corner in evaluated.bound_box)
         mesh = evaluated.to_mesh()
         try:
             verts, faces = len(mesh.vertices), len(mesh.polygons)
@@ -198,8 +184,13 @@ def scene_facts(objects: list[Any], low: Vector, high: Vector) -> dict:
                 "visible": not obj.hide_render,
             }
         )
+    if points:
+        low = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points)))
+        high = Vector((max(p.x for p in points), max(p.y for p in points), max(p.z for p in points)))
+    else:
+        low = high = Vector((0.0, 0.0, 0.0))
     size = high - low
-    return {
+    facts = {
         "objects": items,
         "object_count": len(items),
         "vertices": vertices,
@@ -212,6 +203,7 @@ def scene_facts(objects: list[Any], low: Vector, high: Vector) -> dict:
         "unit_scale": scene.unit_settings.scale_length,
         "unit_system": scene.unit_settings.system,
     }
+    return low, high, facts
 
 
 def scene_warnings(objects: list[Any], facts: dict) -> list[str]:
@@ -575,20 +567,21 @@ def main() -> None:
             repair_error = f"{type(exc).__name__}: {exc}"
 
     apply_clay(objects)
-    low, high = bounds(objects)
+    low, high, facts = mesh_facts(objects)
     center = (low + high) / 2.0
     radius = max((high - low).length / 2.0, 1e-3)
     corners = corners_of(low, high)
-    facts = scene_facts(objects, low, high)
     if repair_summary is not None:
         facts["repair"] = repair_summary
-        facts["geometry_state"] = "repaired"
-    elif repair_error is not None:
-        facts["geometry_state"] = "repair_failed"
-    elif imported:
-        facts["geometry_state"] = "imported"
-    else:
-        facts["geometry_state"] = "original"
+    facts["geometry_state"] = (
+        "repaired"
+        if repair_summary is not None
+        else "repair_failed"
+        if repair_error is not None
+        else "imported"
+        if imported
+        else "original"
+    )
     warnings = scene_warnings(objects, facts)
     if repair_summary is not None:
         if any(item["boundary_after"] or item["nonmanifold_after"] for item in repair_summary):

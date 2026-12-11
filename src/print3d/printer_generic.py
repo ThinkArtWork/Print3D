@@ -25,7 +25,7 @@ def _render_value(template: str, values: Mapping[str, str], *, label: str) -> st
             f"{label} references an unknown placeholder: {exc.args[0]}",
             hint=f"Available placeholders: {', '.join(sorted(values))}",
         ) from exc
-    except (IndexError, ValueError) as exc:
+    except (AttributeError, IndexError, TypeError, ValueError) as exc:
         raise InvalidArgument(f"{label} is not a valid template: {template!r}") from exc
 
 
@@ -126,12 +126,7 @@ def _dig(payload: Any, path: str | None, default: Any = None) -> Any:
     return value
 
 
-_HTTP_SECTIONS = {
-    "status": ("path",),
-    "upload": ("path",),
-    "start": ("path",),
-    "cancel": ("path",),
-}
+_HTTP_SECTIONS = ("status", "upload", "start", "cancel")
 
 
 def validate_http_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -147,18 +142,17 @@ def validate_http_config(config: dict[str, Any]) -> dict[str, Any]:
                 '"cancel": {"path": "/api/job/cancel"}}'
             ),
         )
-    for section, required in _HTTP_SECTIONS.items():
+    for section in _HTTP_SECTIONS:
         value = config.get(section)
         if not isinstance(value, dict):
             raise InvalidArgument(
                 f"The http adapter is missing the {section!r} section",
                 hint=f'Add "http"."{section}" with a path.',
             )
-        for key in required:
-            if not isinstance(value.get(key), str) or not value[key].strip():
-                raise InvalidArgument(
-                    f"The http adapter's {section!r} section needs a {key!r} string"
-                )
+        if not isinstance(value.get("path"), str) or not value["path"].strip():
+            raise InvalidArgument(
+                f"The http adapter's {section!r} section needs a 'path' string"
+            )
         method = value.get("method")
         if method is not None and not isinstance(method, str):
             raise InvalidArgument(f"The http adapter's {section!r} method must be a string")
@@ -236,6 +230,13 @@ class HttpPrinter(_HttpPrinter):
             )
         return {name: value}
 
+    def _client_auth(self) -> httpx.Auth | None:
+        if self._auth_kind == "basic":
+            return httpx.BasicAuth(self.username or "", self.password or "")
+        if self._auth_kind == "digest":
+            return httpx.DigestAuth(self.username or "", self.password or "")
+        return None
+
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         # Authentication is a transport concern: apply it to status, upload,
         # start and cancel alike, and let explicit auth win over section headers.
@@ -244,21 +245,6 @@ class HttpPrinter(_HttpPrinter):
         if headers:
             kwargs["headers"] = headers
         return super()._request(method, path, **kwargs)
-
-    def _client(self) -> httpx.Client:
-        auth: httpx.Auth | None = None
-        if self._auth_kind == "basic":
-            auth = httpx.BasicAuth(self.username or "", self.password or "")
-        elif self._auth_kind == "digest":
-            auth = httpx.DigestAuth(self.username or "", self.password or "")
-        return httpx.Client(
-            base_url=self.base_url,
-            timeout=self.timeout_s,
-            transport=self._transport,
-            headers=self._headers(),
-            auth=auth,
-            follow_redirects=False,
-        )
 
     def _values(self, **extra: str) -> dict[str, str]:
         values = {
@@ -271,41 +257,29 @@ class HttpPrinter(_HttpPrinter):
         values.update(extra)
         return values
 
-    def _section(self, name: str) -> dict[str, Any]:
-        return self.http[name]
+    def _op(
+        self, name: str, values: Mapping[str, str]
+    ) -> tuple[dict[str, Any], httpx.Response]:
+        section = self.http[name]
+        path = _render_path(str(section["path"]), values, label=f"http.{name}.path")
+        method = str(section.get("method") or ("GET" if name == "status" else "POST")).upper()
+        headers = _render_headers(section.get("headers"), values, label=f"http.{name}.headers")
+        kwargs: dict[str, Any] = {"headers": headers} if headers else {}
+        body = section.get("body")
+        if isinstance(body, dict) and name != "status":
+            kwargs["json"] = body
+        return section, self._request(method, path, **kwargs)
 
     def _call(self, name: str, *, filename: str | None = None) -> httpx.Response:
-        section = self._section(name)
         values = self._values(
             filename=quote(filename or "", safe=""),
             name=filename or "",
         )
-        path = _render_path(str(section["path"]), values, label=f"http.{name}.path")
-        method = str(section.get("method") or ("GET" if name == "status" else "POST")).upper()
-        headers = _render_headers(
-            section.get("headers"),
-            values,
-            label=f"http.{name}.headers",
-        )
-        kwargs: dict[str, Any] = {"headers": headers} if headers else {}
-        body = section.get("body")
-        if isinstance(body, dict):
-            kwargs["json"] = body
-        return self._request(method, path, **kwargs)
+        return self._op(name, values)[1]
 
     def status(self) -> PrinterState:
-        section = self._section("status")
-        values = self._values()
-        path = _render_path(str(section["path"]), values, label="http.status.path")
-        method = str(section.get("method") or "GET").upper()
-        headers = _render_headers(
-            section.get("headers"),
-            values,
-            label="http.status.headers",
-        )
-        payload = self._json(
-            self._request(method, path, **({"headers": headers} if headers else {}))
-        )
+        section, response = self._op("status", self._values())
+        payload = self._json(response)
         mapping = section.get("map") or {}
         states = {str(k).upper(): str(v) for k, v in (section.get("states") or {}).items()}
         raw_state = str(_dig(payload, mapping.get("state"), "unknown"))
@@ -331,7 +305,7 @@ class HttpPrinter(_HttpPrinter):
         )
 
     def upload(self, path: Path, *, name: str) -> str:
-        section = self._section("upload")
+        section = self.http["upload"]
         values = self._values(filename=quote(name, safe=""), name=name)
         target = _render_path(str(section["path"]), values, label="http.upload.path")
         method = str(section.get("method") or "PUT").upper()

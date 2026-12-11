@@ -20,6 +20,12 @@ def _num(value: Any) -> float:
     return round(float(value), 3) + 0.0
 
 
+def mesh_volume(triangles: np.ndarray) -> float:
+    """Volume magnitude of a triangle soup, in mm^3."""
+    v0, v1, v2 = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+    return abs(float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum()) / 6.0)
+
+
 def mesh_stats(triangles: np.ndarray) -> dict[str, Any]:
     """Summarise a triangle soup: bbox, volume, area and watertightness.
 
@@ -43,8 +49,8 @@ def mesh_stats(triangles: np.ndarray) -> dict[str, Any]:
     size = bbox_max - bbox_min
 
     # Signed volume of the tetrahedra spanned by each triangle and the origin.
+    volume = mesh_volume(tris)
     v0, v1, v2 = tris[:, 0], tris[:, 1], tris[:, 2]
-    volume = abs(float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum()) / 6.0)
     area = float(np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1).sum() / 2.0)
 
     # Manifoldness: merge vertices at 0.1 µm, count undirected edge uses.

@@ -42,17 +42,25 @@ BUILD_PLATES: dict[str, dict[str, object]] = {
         "label": "Textured PEI Plate",
         "key": "textured_plate_temp",
         "adjust": 0,
+        "aliases": ("pei", "textured"),
     },
     "smooth_pei": {
         "label": "High Temp Plate",
         "key": "hot_plate_temp",
         "adjust": 0,
+        "aliases": ("smooth", "hot"),
     },
-    "cool_plate": {"label": "Cool Plate", "key": "cool_plate_temp", "adjust": -15},
+    "cool_plate": {
+        "label": "Cool Plate",
+        "key": "cool_plate_temp",
+        "adjust": -15,
+        "aliases": ("cool",),
+    },
     "engineering_plate": {
         "label": "Engineering Plate",
         "key": "eng_plate_temp",
         "adjust": 10,
+        "aliases": ("engineering", "eng"),
     },
     "supertack": {
         "label": "Supertack Plate",
@@ -66,20 +74,11 @@ BUILD_PLATES: dict[str, dict[str, object]] = {
     },
 }
 
-BUILD_PLATE_ALIASES = {
-    "pei": "textured_pei",
-    "textured": "textured_pei",
-    "textured_pei": "textured_pei",
-    "smooth": "smooth_pei",
-    "smooth_pei": "smooth_pei",
-    "hot": "smooth_pei",
-    "cool": "cool_plate",
-    "cool_plate": "cool_plate",
-    "engineering": "engineering_plate",
-    "engineering_plate": "engineering_plate",
-    "eng": "engineering_plate",
-    "supertack": "supertack",
-    "textured_cool": "textured_cool",
+#: Accepted spellings per plate, including the canonical id itself.
+BUILD_PLATE_ALIASES: dict[str, str] = {
+    alias: plate
+    for plate, data in BUILD_PLATES.items()
+    for alias in (plate, *data.get("aliases", ()))
 }
 
 
@@ -101,6 +100,19 @@ STRENGTH_PRESETS: dict[str, tuple[int, int, int]] = {
     "normal": (3, 4, 3),
     "strong": (4, 5, 4),
 }
+
+_WIDTH_FIELDS = (
+    "line_width",
+    "outer_wall_line_width",
+    "inner_wall_line_width",
+    "top_surface_line_width",
+)
+
+
+def _check_range(value: Any, low: float, high: float, message: str, cast: type = float) -> None:
+    """Raise when *value* is set but outside ``[low, high]``."""
+    if value is not None and not low <= cast(value) <= high:
+        raise InvalidArgument(message)
 
 
 @dataclass(slots=True)
@@ -156,17 +168,13 @@ class SliceOptions:
                 bed = bed if bed is not None else pair[1]
                 if plate and self.bed_temp is None:
                     bed = max(0, bed + int(BUILD_PLATES[plate]["adjust"]))
-        if nozzle is not None and not 150 <= int(nozzle) <= 350:
-            raise InvalidArgument("nozzle_temp must be between 150 and 350 °C")
-        if bed is not None and not 0 <= int(bed) <= 150:
-            raise InvalidArgument("bed_temp must be between 0 and 150 °C")
+        _check_range(nozzle, 150, 350, "nozzle_temp must be between 150 and 350 °C", int)
+        _check_range(bed, 0, 150, "bed_temp must be between 0 and 150 °C", int)
 
         layer = self.layer_height
-        if layer is not None and not 0.05 <= float(layer) <= 1.0:
-            raise InvalidArgument("layer_height must be between 0.05 and 1.0 mm")
+        _check_range(layer, 0.05, 1.0, "layer_height must be between 0.05 and 1.0 mm")
         density = self.infill_density
-        if density is not None and not 0 <= float(density) <= 100:
-            raise InvalidArgument("infill_density must be between 0 and 100 percent")
+        _check_range(density, 0, 100, "infill_density must be between 0 and 100 percent")
         infill = self.infill.strip().lower()
         if infill and infill not in INFILL_PATTERNS:
             raise InvalidArgument(
@@ -188,34 +196,20 @@ class SliceOptions:
             walls = walls if walls is not None else preset[0]
             top = top if top is not None else preset[1]
             bottom = bottom if bottom is not None else preset[2]
-        if walls is not None and not 1 <= int(walls) <= 10:
-            raise InvalidArgument("walls must be between 1 and 10")
-        if top is not None and not 1 <= int(top) <= 20:
-            raise InvalidArgument("top_shells must be between 1 and 20")
-        if bottom is not None and not 1 <= int(bottom) <= 20:
-            raise InvalidArgument("bottom_shells must be between 1 and 20")
+        _check_range(walls, 1, 10, "walls must be between 1 and 10", int)
+        _check_range(top, 1, 20, "top_shells must be between 1 and 20", int)
+        _check_range(bottom, 1, 20, "bottom_shells must be between 1 and 20", int)
         flow_ratio = self.flow_ratio
-        if flow_ratio is not None and not 0.5 <= float(flow_ratio) <= 1.5:
-            raise InvalidArgument("flow_ratio must be between 0.5 and 1.5")
+        _check_range(flow_ratio, 0.5, 1.5, "flow_ratio must be between 0.5 and 1.5")
         pressure_advance = self.pressure_advance
-        if pressure_advance is not None and not 0.0 <= float(pressure_advance) <= 0.2:
-            raise InvalidArgument("pressure_advance must be between 0 and 0.2")
-        widths = {
-            "line_width": self.line_width,
-            "outer_wall_line_width": self.outer_wall_line_width,
-            "inner_wall_line_width": self.inner_wall_line_width,
-            "top_surface_line_width": self.top_surface_line_width,
-        }
+        _check_range(pressure_advance, 0.0, 0.2, "pressure_advance must be between 0 and 0.2")
+        widths = {name: getattr(self, name) for name in _WIDTH_FIELDS}
         for name, value in widths.items():
-            if value is not None and not 0.2 <= float(value) <= 1.0:
-                raise InvalidArgument(f"{name} must be between 0.2 and 1.0 mm")
+            _check_range(value, 0.2, 1.0, f"{name} must be between 0.2 and 1.0 mm")
         for name, value in (("fan_speed", self.fan_speed), ("aux_fan_speed", self.aux_fan_speed)):
-            if value is not None and not 0 <= int(value) <= 100:
-                raise InvalidArgument(f"{name} must be between 0 and 100 percent")
-        if self.fan_first_layers is not None and not 0 <= int(self.fan_first_layers) <= 10:
-            raise InvalidArgument("fan_first_layers must be between 0 and 10")
-        if not 0 <= int(self.toolhead) <= 8:
-            raise InvalidArgument("toolhead must be between 0 and 8")
+            _check_range(value, 0, 100, f"{name} must be between 0 and 100 percent", int)
+        _check_range(self.fan_first_layers, 0, 10, "fan_first_layers must be between 0 and 10", int)
+        _check_range(self.toolhead, 0, 8, "toolhead must be between 0 and 8", int)
 
         return {
             "material": material or None,
@@ -261,12 +255,7 @@ class SliceOptions:
             overrides["bottom_shell_layers"] = str(data["bottom_shells"])
         if data["build_plate"]:
             overrides["curr_bed_type"] = BUILD_PLATES[data["build_plate"]]["label"]
-        for name in (
-            "line_width",
-            "outer_wall_line_width",
-            "inner_wall_line_width",
-            "top_surface_line_width",
-        ):
+        for name in _WIDTH_FIELDS:
             if data.get(name) is not None:
                 overrides[name] = f"{data[name]:g}"
         if data.get("arc_fitting"):
@@ -282,14 +271,13 @@ class SliceOptions:
             nozzle = str(data["nozzle_temp"])
             # OrcaSlicer reads the nozzle_temperature_* keys; the Bambu-style
             # temperature keys are kept for forks that still use them.
-            overrides.update(
-                {
-                    "nozzle_temperature": nozzle,
-                    "nozzle_temperature_initial_layer": nozzle,
-                    "temperature": nozzle,
-                    "first_layer_temperature": nozzle,
-                }
-            )
+            for key in (
+                "nozzle_temperature",
+                "nozzle_temperature_initial_layer",
+                "temperature",
+                "first_layer_temperature",
+            ):
+                overrides[key] = nozzle
         if data["flow_ratio"] is not None:
             overrides["filament_flow_ratio"] = f"{data['flow_ratio']:.3f}".rstrip("0").rstrip(".")
         if data["pressure_advance"] is not None:
@@ -299,12 +287,8 @@ class SliceOptions:
             )
         if data["bed_temp"] is not None:
             bed = str(data["bed_temp"])
-            overrides.update(
-                {
-                    "bed_temperature": bed,
-                    "first_layer_bed_temperature": bed,
-                }
-            )
+            overrides["bed_temperature"] = bed
+            overrides["first_layer_bed_temperature"] = bed
             if data["build_plate"]:
                 key = str(BUILD_PLATES[data["build_plate"]]["key"])
                 overrides[key] = bed

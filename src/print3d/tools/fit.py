@@ -12,7 +12,7 @@ from ..assets import AssetStore
 from ..errors import InvalidArgument
 from ..fit import run_fit
 from ..runtime import Runtime
-from .common import resolve_revision
+from .common import number_value, resolve_revision, tool_payload
 
 CHECK_TYPES = {"clearance", "interference", "hole_shaft"}
 DEFAULT_CHECKS: list[dict[str, Any]] = [
@@ -22,13 +22,7 @@ DEFAULT_CHECKS: list[dict[str, Any]] = [
 
 
 def _number(check: dict[str, Any], key: str, default: float, *, minimum: float = 0.0) -> float:
-    value = check.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise InvalidArgument(f"check {check.get('id', '?')}: {key} must be a number")
-    value = float(value)
-    if not math.isfinite(value) or value < minimum:
-        raise InvalidArgument(f"check {check.get('id', '?')}: {key} must be >= {minimum:g}")
-    return value
+    return number_value(check.get(key, default), f"check {check.get('id', '?')}: {key}", minimum=minimum)
 
 
 def _parse_checks(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -119,18 +113,17 @@ def _measurement_error(payload: dict[str, Any], key: str) -> str:
     return f" ({error})" if error else ""
 
 
+def _needs_evidence(spec: dict[str, Any], detail: Any) -> dict[str, Any]:
+    return _check(spec, status="needs_evidence", measured=None, expected=spec, detail=detail)
+
+
 def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     kind = spec["type"]
     if kind == "clearance":
         measured = _measurement(payload, "min_distance_mm")
         if measured is None:
-            return _check(
-                spec,
-                status="needs_evidence",
-                measured=None,
-                expected=spec,
-                detail="minimum distance is unavailable"
-                + _measurement_error(payload, "min_distance_mm"),
+            return _needs_evidence(
+                spec, "minimum distance is unavailable" + _measurement_error(payload, "min_distance_mm")
             )
         nominal = float(spec["nominal_mm"])
         tolerance = float(spec["tolerance_mm"])
@@ -151,13 +144,9 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     if kind == "interference":
         measured = _measurement(payload, "interference_volume_mm3")
         if measured is None:
-            return _check(
+            return _needs_evidence(
                 spec,
-                status="needs_evidence",
-                measured=None,
-                expected=spec,
-                detail="interference volume is unavailable"
-                + _measurement_error(payload, "interference_volume_mm3"),
+                "interference volume is unavailable" + _measurement_error(payload, "interference_volume_mm3"),
             )
         limit = float(spec["max_volume_mm3"])
         if measured > limit:
@@ -176,12 +165,8 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
 
     pairs = payload.get("pairs") or []
     if not pairs:
-        return _check(
-            spec,
-            status="needs_evidence",
-            measured=None,
-            expected=spec,
-            detail="no parallel hole/shaft pair was found; place both parts in the same assembly frame",
+        return _needs_evidence(
+            spec, "no parallel hole/shaft pair was found; place both parts in the same assembly frame"
         )
     pair = min(
         pairs, key=lambda item: (item.get("axis_offset_mm", 0.0), -item.get("clearance_mm", 0.0))
@@ -192,13 +177,7 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     except (KeyError, TypeError, ValueError):
         clearance = offset = float("nan")
     if not math.isfinite(clearance) or not math.isfinite(offset):
-        return _check(
-            spec,
-            status="needs_evidence",
-            measured=None,
-            expected=spec,
-            detail="hole/shaft clearance is unavailable",
-        )
+        return _needs_evidence(spec, "hole/shaft clearance is unavailable")
     nominal = float(spec["nominal_clearance_mm"])
     tolerance = float(spec["tolerance_mm"])
     max_offset = float(spec["max_offset_mm"])
@@ -233,10 +212,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_fit",
         description=(
-            "Measure fit between two built revisions that share one coordinate frame: "
-            "minimum surface distance, interference volume, and parallel hole/shaft "
-            "clearance with axis offset. Checks are advisory evidence for functional "
-            "parts; this is not an assembly kinematics or tolerance certificate."
+            "Read-only fit of two built revisions in one frame: minimum surface distance,"
+            " interference volume, parallel hole/shaft clearance. Advisory."
         ),
     )
     def model_fit(
@@ -251,34 +228,27 @@ def register(server: FastMCP, rt: Runtime) -> None:
         store = AssetStore(rt.workspace)
         rev_a, dir_a = _revision(store, asset_a, revision_a)
         rev_b, dir_b = _revision(store, asset_b, revision_b)
+        assets = {
+            "a": {"asset_id": asset_a, "revision": rev_a},
+            "b": {"asset_id": asset_b, "revision": rev_b},
+        }
         step_a = dir_a / "model.step"
         step_b = dir_b / "model.step"
         missing = [f"{asset_a}@{rev_a}" for path in (step_a,) if not path.is_file()]
         missing += [f"{asset_b}@{rev_b}" for path in (step_b,) if not path.is_file()]
         if missing:
             results = [
-                _check(
-                    spec,
-                    status="needs_evidence",
-                    measured=None,
-                    expected=spec,
-                    detail="model.step is missing; fit needs B-rep geometry",
-                )
+                _needs_evidence(spec, "model.step is missing; fit needs B-rep geometry")
                 for spec in specs
             ]
-            return {
-                "ok": True,
-                "writes_performed": False,
-                "status": "needs_evidence",
-                "blocking": False,
-                "assets": {
-                    "a": {"asset_id": asset_a, "revision": rev_a},
-                    "b": {"asset_id": asset_b, "revision": rev_b},
-                },
-                "checks": results,
-                "summary": {"pass": 0, "warn": 0, "fail": 0, "needs_evidence": len(results)},
-                "hint": "Export STEP from model_build; STL-only revisions cannot be fitted.",
-            }
+            return tool_payload(
+                status="needs_evidence",
+                blocking=False,
+                assets=assets,
+                checks=results,
+                summary={"pass": 0, "warn": 0, "fail": 0, "needs_evidence": len(results)},
+                hint="Export STEP from model_build; STL-only revisions cannot be fitted.",
+            )
         workdir = rt.workspace.root / "cache" / "fit" / f"{asset_a}_{rev_a}__{asset_b}_{rev_b}"
         result = run_fit(
             step_a,
@@ -288,17 +258,13 @@ def register(server: FastMCP, rt: Runtime) -> None:
             python=getattr(rt.loaded.config.cad, "python", None),
         )
         if not result.ok:
-            return {
-                "ok": False,
-                "writes_performed": False,
-                "error": result.error or "fit measurement failed",
-                "hint": result.hint,
-                "error_code": result.payload.get("code") if result.payload else None,
-                "assets": {
-                    "a": {"asset_id": asset_a, "revision": rev_a},
-                    "b": {"asset_id": asset_b, "revision": rev_b},
-                },
-            }
+            return tool_payload(
+                ok=False,
+                error=result.error or "fit measurement failed",
+                hint=result.hint,
+                error_code=result.payload.get("code") if result.payload else None,
+                assets=assets,
+            )
         payload = result.payload
         results = [_evaluate(spec, payload) for spec in specs]
         summary = {
@@ -313,34 +279,29 @@ def register(server: FastMCP, rt: Runtime) -> None:
             status = "warn"
         else:
             status = "pass"
-        return {
-            "ok": True,
-            "writes_performed": False,
-            "status": status,
-            "blocking": any(item["blocking"] for item in results),
-            "assets": {
-                "a": {"asset_id": asset_a, "revision": rev_a},
-                "b": {"asset_id": asset_b, "revision": rev_b},
-            },
-            "checks": results,
-            "summary": summary,
-            "measurements_complete": payload.get("complete"),
-            "measurements": {
+        return tool_payload(
+            status=status,
+            blocking=any(item["blocking"] for item in results),
+            assets=assets,
+            checks=results,
+            summary=summary,
+            measurements_complete=payload.get("complete"),
+            measurements={
                 "min_distance_mm": payload.get("min_distance_mm"),
                 "interference_volume_mm3": payload.get("interference_volume_mm3"),
                 "hole_shaft_pairs": payload.get("pairs", [])[:10],
                 "holes": payload.get("holes", [])[:20],
                 "shafts": payload.get("shafts", [])[:20],
             },
-            "bbox_a_mm": payload.get("bbox_a_mm"),
-            "bbox_b_mm": payload.get("bbox_b_mm"),
-            "duration_s": round(result.duration_s, 3),
-            "hint": (
+            bbox_a_mm=payload.get("bbox_a_mm"),
+            bbox_b_mm=payload.get("bbox_b_mm"),
+            duration_s=round(result.duration_s, 3),
+            hint=(
                 "Positions are in the authored STEP coordinates; place both parts in "
                 "one assembly frame before fitting. Use hole_shaft for clearance/offset, "
                 "interference for overlap and clearance for closest approach."
             ),
-        }
+        )
 
 
 __all__ = ["register", "CHECK_TYPES"]

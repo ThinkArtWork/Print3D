@@ -19,10 +19,13 @@ import base64
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -115,6 +118,123 @@ def envelope_data(payload: Any, *, provider: str) -> dict[str, Any]:
     return data
 
 
+def _required_task_id(value: Any, *, error: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise AdapterUnavailable(error)
+    return value
+
+
+def post_json(
+    client: httpx.Client,
+    path: str,
+    *,
+    provider: str,
+    unwrap: Callable[[Any], dict[str, Any]],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """POST one endpoint and unwrap its JSON envelope with shared error text."""
+
+    response = client.post(path, **kwargs)
+    if response.status_code >= 400:
+        raise _http_error(provider, response)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise AdapterUnavailable(f"{provider} returned non-JSON output") from exc
+    return unwrap(payload)
+
+
+_HUNYUAN_STATUS = {"WAIT": "queued", "RUN": "running", "DONE": "success", "FAIL": "failed"}
+_HUNYUAN_MODEL_TYPES = {"STL": 0, "GLB": 1, "OBJ": 2, "FBX": 3}
+
+
+def _hunyuan_job_id(data: dict[str, Any]) -> str:
+    return _required_task_id(
+        data.get("JobId") or data.get("job_id"), error="Hunyuan 3D did not return a JobId"
+    )
+
+
+def _hunyuan_payload(
+    *, model: str, prompt: str | None, image: bytes | None, face_count: int | None = None
+) -> dict[str, Any]:
+    """Common submit body: exactly one of prompt/image, plus the optional face budget."""
+
+    payload: dict[str, Any] = {"Model": model, "ResultFormat": "STL", "GenerateType": "Normal"}
+    if image is not None:
+        payload["ImageBase64"] = base64.b64encode(image).decode("ascii")
+    elif prompt:
+        payload["Prompt"] = prompt
+    else:
+        raise InvalidArgument("Hunyuan 3D needs a prompt or an image")
+    if face_count is not None:
+        payload["FaceCount"] = face_count
+    return payload
+
+
+def _hunyuan_multiview_payload(
+    *, model: str, views: list[tuple[str, bytes, str]], face_count: int | None = None
+) -> dict[str, Any]:
+    """Common multi-view body: one ``ViewImage`` per named view in slot order."""
+
+    images = []
+    for view, data, _mime in views:
+        if view not in MULTIVIEW_SLOTS:
+            raise InvalidArgument(
+                f"Hunyuan 3D has no {view!r} view", details={"views": list(MULTIVIEW_SLOTS)}
+            )
+        images.append(
+            {"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")}
+        )
+    payload: dict[str, Any] = {
+        "Model": model,
+        "ResultFormat": "STL",
+        "GenerateType": "Normal",
+        "MultiViewImages": images,
+    }
+    if face_count is not None:
+        payload["FaceCount"] = face_count
+    return payload
+
+
+def _hunyuan_task(task_id: str, data: dict[str, Any], *, ranked: bool) -> CloudTask:
+    """Parse one Hunyuan query body into a provider-neutral task snapshot."""
+
+    status_raw = str(data.get("Status") or "WAIT").upper()
+    status = _HUNYUAN_STATUS.get(status_raw, status_raw.lower())
+    preview_url = None
+    model_url = None
+    best: tuple[int, str] | None = None
+    for item in data.get("ResultFile3Ds") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("PreviewImageUrl") and not preview_url:
+            preview_url = item["PreviewImageUrl"]
+        url = item.get("Url")
+        kind = str(item.get("Type") or "").upper()
+        if not url:
+            continue
+        if ranked:
+            if kind in _HUNYUAN_MODEL_TYPES:
+                candidate = (_HUNYUAN_MODEL_TYPES[kind], str(url))
+                if best is None or candidate[0] < best[0]:
+                    best = candidate
+        elif kind in {"STL", "OBJ", "GLB", "FBX"} and not model_url:
+            model_url = url
+    if best is not None:
+        model_url = best[1]
+    credits = data.get("ResultCreditConsumed")
+    return CloudTask(
+        task_id=task_id,
+        status=status,
+        progress=100 if status == SUCCESS else 50 if status == "running" else 0,
+        model_url=model_url,
+        preview_url=preview_url,
+        error=data.get("ErrorMessage") or data.get("ErrorMsg") or None,
+        credits=float(credits) if ranked and isinstance(credits, (int, float)) else None,
+        raw=data,
+    )
+
+
 class TripoCloud:
     """Tripo V3: upload → /generation/{text,image}-to-model → /tasks/{id}."""
 
@@ -146,14 +266,8 @@ class TripoCloud:
         self._client.close()
 
     def _post(self, path: str, **kwargs: Any) -> dict[str, Any]:
-        response = self._client.post(path, **kwargs)
-        if response.status_code >= 400:
-            raise _http_error("Tripo", response)
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise AdapterUnavailable("Tripo returned non-JSON output") from exc
-        return envelope_data(payload, provider="Tripo")
+        unwrap = partial(envelope_data, provider="Tripo")
+        return post_json(self._client, path, provider="Tripo", unwrap=unwrap, **kwargs)
 
     def upload(self, data: bytes, mime: str = "image/png") -> str:
         suffix = {".png": "png", ".jpg": "jpg", ".webp": "webp"}.get(_suffix_for_mime(mime), "png")
@@ -174,11 +288,9 @@ class TripoCloud:
             path = "/generation/text-to-model"
         else:
             raise InvalidArgument("Tripo needs a prompt or an image")
-        data = self._post(path, json=payload)
-        task_id = data.get("task_id")
-        if not isinstance(task_id, str) or not task_id:
-            raise AdapterUnavailable("Tripo did not return a task_id")
-        return task_id
+        return _required_task_id(
+            self._post(path, json=payload).get("task_id"), error="Tripo did not return a task_id"
+        )
 
     def submit_multiview(self, *, views: list[tuple[str, bytes, str]]) -> str:
         """Tripo multi-view: upload every view, then one ``inputs`` object per view.
@@ -197,11 +309,10 @@ class TripoCloud:
                 )
             inputs.append({view: self.upload(data, mime)})
         payload: dict[str, Any] = {"model": self.model, "inputs": inputs}
-        data = self._post("/generation/multiview-to-model", json=payload)
-        task_id = data.get("task_id")
-        if not isinstance(task_id, str) or not task_id:
-            raise AdapterUnavailable("Tripo did not return a task_id")
-        return task_id
+        return _required_task_id(
+            self._post("/generation/multiview-to-model", json=payload).get("task_id"),
+            error="Tripo did not return a task_id",
+        )
 
     def poll(self, task_id: str) -> CloudTask:
         response = self._client.get(f"/tasks/{task_id}")
@@ -342,22 +453,8 @@ class HunyuanCloud:
         image: bytes | None = None,
         timeout_hint: str = "",
     ) -> str:
-        payload: dict[str, Any] = {
-            "Model": self.model,
-            "ResultFormat": "STL",
-            "GenerateType": "Normal",
-        }
-        if image is not None:
-            payload["ImageBase64"] = base64.b64encode(image).decode("ascii")
-        elif prompt:
-            payload["Prompt"] = prompt
-        else:
-            raise InvalidArgument("Hunyuan 3D needs a prompt or an image")
-        data = self._call("SubmitHunyuanTo3DProJob", payload)
-        job_id = data.get("JobId")
-        if not isinstance(job_id, str) or not job_id:
-            raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
-        return job_id
+        payload = _hunyuan_payload(model=self.model, prompt=prompt, image=image)
+        return _hunyuan_job_id(self._call("SubmitHunyuanTo3DProJob", payload))
 
     def submit_multiview(self, *, views: list[tuple[str, bytes, str]]) -> str:
         """Hunyuan 3D Pro: ``MultiViewImages`` with one ``ViewImage`` per view.
@@ -366,54 +463,12 @@ class HunyuanCloud:
         rejects a request that also carries ``Prompt``/``ImageBase64``.
         """
 
-        images = []
-        for view, data, _mime in views:
-            if view not in MULTIVIEW_SLOTS:
-                raise InvalidArgument(
-                    f"Hunyuan 3D has no {view!r} view",
-                    details={"views": list(MULTIVIEW_SLOTS)},
-                )
-            images.append(
-                {"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")}
-            )
-        payload: dict[str, Any] = {
-            "Model": self.model,
-            "ResultFormat": "STL",
-            "GenerateType": "Normal",
-            "MultiViewImages": images,
-        }
-        data = self._call("SubmitHunyuanTo3DProJob", payload)
-        job_id = data.get("JobId")
-        if not isinstance(job_id, str) or not job_id:
-            raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
-        return job_id
+        payload = _hunyuan_multiview_payload(model=self.model, views=views)
+        return _hunyuan_job_id(self._call("SubmitHunyuanTo3DProJob", payload))
 
     def poll(self, task_id: str) -> CloudTask:
-        data = self._call("QueryHunyuanTo3DProJob", {"JobId": task_id})
-        status_raw = str(data.get("Status") or "WAIT").upper()
-        status = {"WAIT": "queued", "RUN": "running", "DONE": "success", "FAIL": "failed"}.get(
-            status_raw, status_raw.lower()
-        )
-        files = data.get("ResultFile3Ds") or []
-        model_url = None
-        preview_url = None
-        for item in files:
-            if not isinstance(item, dict):
-                continue
-            if item.get("PreviewImageUrl") and not preview_url:
-                preview_url = item["PreviewImageUrl"]
-            url = item.get("Url")
-            kind = str(item.get("Type") or "").upper()
-            if url and kind in {"STL", "OBJ", "GLB", "FBX"} and not model_url:
-                model_url = url
-        return CloudTask(
-            task_id=task_id,
-            status=status,
-            progress=100 if status == SUCCESS else 50 if status == "running" else 0,
-            model_url=model_url,
-            preview_url=preview_url,
-            error=data.get("ErrorMessage") or None,
-            raw=data,
+        return _hunyuan_task(
+            task_id, self._call("QueryHunyuanTo3DProJob", {"JobId": task_id}), ranked=False
         )
 
 
@@ -488,93 +543,31 @@ class HunyuanOpenAICloud:
         self._client.close()
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        response = self._client.post(path, json=payload)
-        if response.status_code >= 400:
-            raise _http_error("Hunyuan 3D", response)
-        try:
-            return _hunyuan_openai_data(response.json())
-        except ValueError as exc:
-            raise AdapterUnavailable("Hunyuan 3D returned non-JSON output") from exc
+        return post_json(
+            self._client,
+            path,
+            provider="Hunyuan 3D",
+            unwrap=_hunyuan_openai_data,
+            json=payload,
+        )
 
     def submit(self, *, prompt: str | None = None, image: bytes | None = None) -> str:
-        payload: dict[str, Any] = {
-            "Model": self.model,
-            "GenerateType": "Normal",
-            "ResultFormat": "STL",
-        }
-        if image is not None:
-            payload["ImageBase64"] = base64.b64encode(image).decode("ascii")
-        elif prompt:
-            payload["Prompt"] = prompt
-        else:
-            raise InvalidArgument("Hunyuan 3D needs a prompt or an image")
-        if self.face_count is not None:
-            payload["FaceCount"] = self.face_count
-        data = self._post("/v1/ai3d/submit", payload)
-        job_id = data.get("JobId") or data.get("job_id")
-        if not isinstance(job_id, str) or not job_id:
-            raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
-        return job_id
+        payload = _hunyuan_payload(
+            model=self.model, prompt=prompt, image=image, face_count=self.face_count
+        )
+        return _hunyuan_job_id(self._post("/v1/ai3d/submit", payload))
 
     def submit_multiview(self, *, views: list[tuple[str, bytes, str]]) -> str:
         """Hunyuan: the TC3 ``MultiViewImages`` schema on the compatible endpoint."""
 
-        images = []
-        for view, data, _mime in views:
-            if view not in MULTIVIEW_SLOTS:
-                raise InvalidArgument(
-                    f"Hunyuan 3D has no {view!r} view",
-                    details={"views": list(MULTIVIEW_SLOTS)},
-                )
-            images.append(
-                {"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")}
-            )
-        payload: dict[str, Any] = {
-            "Model": self.model,
-            "ResultFormat": "STL",
-            "GenerateType": "Normal",
-            "MultiViewImages": images,
-        }
-        if self.face_count is not None:
-            payload["FaceCount"] = self.face_count
-        data = self._post("/v1/ai3d/submit", payload)
-        job_id = data.get("JobId") or data.get("job_id")
-        if not isinstance(job_id, str) or not job_id:
-            raise AdapterUnavailable("Hunyuan 3D did not return a JobId")
-        return job_id
+        payload = _hunyuan_multiview_payload(
+            model=self.model, views=views, face_count=self.face_count
+        )
+        return _hunyuan_job_id(self._post("/v1/ai3d/submit", payload))
 
     def poll(self, task_id: str) -> CloudTask:
-        data = self._post("/v1/ai3d/query", {"JobId": task_id})
-        status_raw = str(data.get("Status") or "WAIT").upper()
-        status = {"WAIT": "queued", "RUN": "running", "DONE": "success", "FAIL": "failed"}.get(
-            status_raw, status_raw.lower()
-        )
-        files = data.get("ResultFile3Ds") or []
-        best: tuple[int, str, str] | None = None
-        preview_url = None
-        preference = {"STL": 0, "GLB": 1, "OBJ": 2, "FBX": 3}
-        for item in files:
-            if not isinstance(item, dict):
-                continue
-            if item.get("PreviewImageUrl") and not preview_url:
-                preview_url = item["PreviewImageUrl"]
-            url = item.get("Url")
-            kind = str(item.get("Type") or "").upper()
-            if not url or kind not in preference:
-                continue
-            candidate = (preference[kind], str(url), kind)
-            if best is None or candidate[0] < best[0]:
-                best = candidate
-        credits = data.get("ResultCreditConsumed")
-        return CloudTask(
-            task_id=task_id,
-            status=status,
-            progress=100 if status == SUCCESS else 50 if status == "running" else 0,
-            model_url=best[1] if best else None,
-            preview_url=preview_url,
-            error=data.get("ErrorMessage") or data.get("ErrorMsg") or None,
-            credits=float(credits) if isinstance(credits, (int, float)) else None,
-            raw=data,
+        return _hunyuan_task(
+            task_id, self._post("/v1/ai3d/query", {"JobId": task_id}), ranked=True
         )
 
 
@@ -637,7 +630,29 @@ def build_provider(
     )
 
 
-def _checked_url(url: str) -> str:
+def _is_private_host(host: str) -> bool:
+    """Whether a literal host points at a loopback, private or link-local address."""
+
+    name = host.strip().strip("[]").split("%", 1)[0].lower()
+    if name in {"localhost", "localhost.localdomain"}:
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return any(
+        (
+            address.is_private,
+            address.is_loopback,
+            address.is_link_local,
+            address.is_reserved,
+            address.is_multicast,
+            address.is_unspecified,
+        )
+    )
+
+
+def _checked_url(url: str, *, allow_private: bool = False) -> str:
     """Reject anything that is not a plain http(s) URL with a host."""
 
     parsed = urlparse(url)
@@ -645,6 +660,16 @@ def _checked_url(url: str) -> str:
         raise InvalidArgument(
             "The provider returned a model URL that is not http(s)",
             details={"scheme": parsed.scheme},
+        )
+    host = parsed.hostname or ""
+    if not allow_private and _is_private_host(host):
+        raise InvalidArgument(
+            "The provider returned a private or loopback model URL",
+            hint=(
+                "Use a public model URL, or set providers.cloud.<id>.allow_private=true "
+                "for a local provider."
+            ),
+            details={"host": host},
         )
     return url
 
@@ -654,6 +679,7 @@ def download_model(
     *,
     transport: httpx.BaseTransport | None = None,
     max_bytes: int = MAX_MODEL_BYTES,
+    allow_private: bool = False,
 ) -> tuple[bytes, str]:
     """Download a generated model; returns ``(bytes, suffix)``.
 
@@ -664,7 +690,7 @@ def download_model(
 
     if not url:
         raise InvalidArgument("The provider did not return a model URL")
-    current = _checked_url(url)
+    current = _checked_url(url, allow_private=allow_private)
     content_type = ""
     data = b""
     with httpx.Client(timeout=120.0, transport=transport, follow_redirects=False) as client:
@@ -676,7 +702,9 @@ def download_model(
                         raise AdapterUnavailable(
                             "The provider redirect did not include a Location header"
                         )
-                    current = _checked_url(urljoin(str(response.url), location))
+                    current = _checked_url(
+                        urljoin(str(response.url), location), allow_private=allow_private
+                    )
                     continue
                 if response.status_code >= 400:
                     raise AdapterUnavailable(

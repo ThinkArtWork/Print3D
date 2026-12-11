@@ -1,12 +1,58 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import httpx
 
 from .errors import AdapterUnavailable, InvalidArgument
-from .printer_state import DEFAULT_TIMEOUT_S, PrinterState
+from .printer_state import DEFAULT_TIMEOUT_S
+
+
+def _octoprint_state(
+    printer: dict[str, Any],
+    job: dict[str, Any],
+    *,
+    ready: str,
+    legacy: bool = False,
+) -> dict[str, Any]:
+    """Map the OctoPrint ``/api/printer`` + ``/api/job`` payloads to state fields.
+
+    OctoPrint calls a ready printer ``operational``; the legacy PrusaLink
+    firmware shim calls it ``idle`` and keeps the raw ``text`` as ``detail``.
+    """
+
+    state_payload = printer.get("state") or {}
+    flags = state_payload.get("flags") or {}
+    text = state_payload.get("text")
+    if flags.get("printing"):
+        state = "printing"
+    elif flags.get("paused"):
+        state = "paused"
+    elif flags.get("error") or flags.get("closedOrError"):
+        state = "error"
+    elif flags.get("operational"):
+        state = ready
+    elif legacy:
+        state = str(text or "unknown").lower()
+    else:
+        state = str(text or "").lower() or "unknown"
+    completion = (job.get("progress") or {}).get("completion")
+    temps = printer.get("temperature") or {}
+    file_payload = (job.get("job") or {}).get("file") or {}
+    return {
+        "online": True,
+        "state": state,
+        "detail": text if legacy else str(text or "") or None,
+        "filename": file_payload.get("name") if legacy else file_payload.get("name") or None,
+        "progress": float(completion) / 100.0 if isinstance(completion, (int, float)) else None,
+        "bed_temp": (temps.get("bed") or {}).get("actual"),
+        "nozzle_temp": (temps.get("tool0") or {}).get("actual"),
+        "raw": (
+            {"printer": printer, "job": job, "legacy": True}
+            if legacy
+            else {"flags": flags, "job": job.get("job") or {}}
+        ),
+    }
 
 
 class _HttpPrinter:
@@ -34,18 +80,21 @@ class _HttpPrinter:
         self.plate_keys = list(plate_keys or [])
 
     # -- plumbing ---------------------------------------------------------
-    def _headers(self) -> dict[str, str]:
+    def _client_auth(self) -> httpx.Auth | None:
+        """HTTP authentication applied to every request (Basic/Digest)."""
+
+        return None
+
+    def _client(self) -> httpx.Client:
         headers = {"Accept": "application/json"}
         if self.api_key:
             headers["X-Api-Key"] = self.api_key
-        return headers
-
-    def _client(self) -> httpx.Client:
         return httpx.Client(
             base_url=self.base_url,
             timeout=self.timeout_s,
             transport=self._transport,
-            headers=self._headers(),
+            headers=headers,
+            auth=self._client_auth(),
             follow_redirects=False,
         )
 
@@ -96,15 +145,12 @@ class _HttpPrinter:
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    # -- interface --------------------------------------------------------
-    def status(self) -> PrinterState:  # pragma: no cover - overridden
-        raise NotImplementedError
-
-    def upload(self, path: Path, *, name: str) -> str:  # pragma: no cover - overridden
-        raise NotImplementedError
-
-    def start(self, filename: str) -> None:  # pragma: no cover - overridden
-        raise NotImplementedError
+    def _upload_multipart(
+        self, url: str, name: str, data: bytes, *, form: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """POST one file as multipart/form-data and decode the JSON reply."""
+        files = {"file": (name, data, "application/octet-stream")}
+        return self._json(self._request("POST", url, files=files, data=form))
 
     # -- calibration ------------------------------------------------------
     def run_gcode(self, script: str) -> None:
@@ -173,6 +219,3 @@ class _HttpPrinter:
                 "Moonraker/Klipper printers can report it."
             ),
         )
-
-    def cancel(self) -> None:  # pragma: no cover - overridden
-        raise NotImplementedError
