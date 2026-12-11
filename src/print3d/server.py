@@ -7,6 +7,7 @@ without speaking MCP.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -51,18 +52,43 @@ class Print3DFastMCP(FastMCP):
 
     async def list_tools(self) -> list[Any]:
         tools = await super().list_tools()
+        # Two pure-metadata savings with no behavioural meaning: FastMCP derives a
+        # generic ``{toolName}DictOutput`` output schema for every tool although
+        # every tool returns dict[str, Any], and per-property "title" strings just
+        # restate the parameter name.  Dropping both keeps name/type/default/required
+        # intact and saves ~2.4k chars per tool listing on the wire.
         return [
-            tool.model_copy(update={"inputSchema": _strip_schema_titles(tool.inputSchema)})
+            tool.model_copy(
+                update={
+                    "inputSchema": _strip_schema_titles(tool.inputSchema),
+                    "outputSchema": None,
+                }
+            )
             for tool in tools
         ]
 
 
 def build_server(
-    runtime: Runtime | None = None, *, name: str = "print3d", tier: str | None = None
+    runtime: Runtime | None = None,
+    *,
+    name: str = "print3d",
+    tier: str | None = None,
+    prefetch_cad: bool = True,
 ) -> FastMCP:
-    """Create the FastMCP application with the requested tool tier registered."""
+    """Create the FastMCP application with the requested tool tier registered.
+
+    ``prefetch_cad`` is on for the long-lived server (``print3d serve``): importing
+    build123d costs ~2 s and paying it in a background thread keeps the first
+    ``model_build`` warm.  Short-lived CLI commands that only need the tool
+    surface pass ``False`` so they neither spawn a zygote nor wait for one.
+    """
 
     rt = runtime or Runtime.create(recover_jobs=True)
+    if prefetch_cad:
+        with contextlib.suppress(Exception):
+            from .cad import prefetch as _prefetch_cad
+
+            _prefetch_cad(rt.loaded.config.cad.python)
     host = rt.loaded.config.server.host
     port = rt.loaded.config.server.port
     resolved_tier = normalise_tier(tier or rt.loaded.config.server.tool_tier)

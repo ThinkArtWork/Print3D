@@ -2,30 +2,42 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import processes
+from .cache import DEFAULT_MAX_BYTES, Cache, content_key, file_sha256
 from .cad import clean_env
 from .config import TargetSettings
-from .errors import AdapterUnavailable, NotFound
+from .errors import AdapterUnavailable, InvalidArgument, NotFound
 from .gcode import parse_gcode, trim_unused_tool_macros
 from .mesh import mesh_stats
 from .preview import load_stl
 from .slicer_discovery import (
     SLICER_ADAPTERS,
     SlicerInfo,
+    binary_identity,
+    file_digest,
     find_slicer,
     install_hint,
     normalise_slicer,
+    open_slicer_cache,
     probe_slicer,
 )
 from .slicer_options import SliceOptions
-from .slicer_profiles import PreparedProfiles, parse_machine_bed, prepare_profiles
+from .slicer_profiles import (
+    PreparedProfiles,
+    parse_machine_bed,
+    prepare_profiles,
+    preset_chain,
+    preset_chain_complete,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .registry import Registry
@@ -37,6 +49,25 @@ MAX_OUTPUT_CHARS = 6000
 
 STATISTICS_RE = re.compile(r".*\.statistics\.json$")
 
+# Parsing the STL is a pure function of the file bytes.  The gate, the plan and
+# the slice all want the same mesh statistics; memoizing by path+mtime_ns+size
+# means a plan followed by a run parses the model once instead of once per
+# stage.  The LRU is bounded so a long-lived server cannot grow it forever.
+_MESH_STATS_MEMO_SIZE = 8
+
+
+@functools.lru_cache(maxsize=_MESH_STATS_MEMO_SIZE)
+def _stamped_mesh_stats(resolved: str, mtime_ns: int, size: int) -> dict[str, Any]:
+    del mtime_ns, size  # part of the cache key only
+    return mesh_stats(load_stl(resolved))
+
+
+def cached_mesh_stats(stl: str | Path) -> dict[str, Any]:
+    """``stats_for_stl`` memoized by (resolved path, mtime_ns, size)."""
+    path = Path(stl)
+    file_stat = path.stat()
+    return dict(_stamped_mesh_stats(str(path.resolve()), file_stat.st_mtime_ns, file_stat.st_size))
+
 
 @dataclass(frozen=True)
 class SlicerAdapter:
@@ -47,8 +78,13 @@ class SlicerAdapter:
     def find(self, explicit: str | None = None) -> Path | None:
         return find_slicer(explicit, adapter=self.name)
 
-    def probe(self, path: Path | str | None) -> SlicerInfo:
-        return probe_slicer(path, adapter=self.name)
+    def probe(
+        self,
+        path: Path | str | None,
+        *,
+        cache_root: str | Path | None = None,
+    ) -> SlicerInfo:
+        return probe_slicer(path, adapter=self.name, cache_root=cache_root)
 
     def slice(
         self,
@@ -152,6 +188,215 @@ def _gcode_outputs(outdir: Path) -> list[Path]:
     return sorted(outdir.glob("*.gcode"), key=lambda item: item.stat().st_mtime)
 
 
+#: Workspace cache namespace and schema version for reusable slice results.
+SLICE_CACHE_NAMESPACE = "slices"
+SLICE_CACHE_SCHEMA = "slice-result-v2"
+SLICE_CACHE_MAX_BYTES = DEFAULT_MAX_BYTES
+
+#: Modules that turn (STL, presets, options) into a cached result.  A change to
+#: any of them invalidates existing slices; the per-slice schema above is the
+#: manual escape hatch for a change this list does not see.
+_SLICE_CODE_FILES = (
+    "slicer_execution.py",
+    "slicer_discovery.py",
+    "slicer_options.py",
+    "slicer_profiles.py",
+    "gcode.py",
+    "mesh.py",
+    "preview.py",
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _slice_code_fingerprint() -> str:
+    """Hash the code that turns a slice request into G-code."""
+    package_dir = Path(__file__).resolve().parent
+    parts = [f"{name}:{file_digest(package_dir / name, '?')}" for name in _SLICE_CODE_FILES]
+    return content_key("slice-code", *parts)
+
+
+def _stable(value: Any) -> str:
+    """Deterministic JSON for a cache-key component (dict order must not matter)."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _preset_parts(prepared: PreparedProfiles) -> str:
+    """Content of every preset file the slicer reads, including parents."""
+    roles = [("machine", prepared.machine), ("process", prepared.process)]
+    roles += [("filament", item) for item in prepared.filament]
+    parts: list[tuple[str, str, str]] = []
+    for role, preset in roles:
+        for item in preset_chain(Path(preset)):
+            digest = file_digest(item, "unreadable") if item.is_file() else "missing"
+            parts.append((role, str(item.resolve()), digest))
+    return _stable(parts)
+
+
+def _open_slice_cache(cache_root: str | Path | None) -> Cache | None:
+    return open_slicer_cache(cache_root, SLICE_CACHE_NAMESPACE, SLICE_CACHE_SCHEMA)
+
+
+def _presets_cacheable(prepared: PreparedProfiles) -> bool:
+    """Whether every preset the slicer reads can be hashed from local files."""
+
+    return all(
+        preset_chain_complete(Path(item))
+        for item in (prepared.machine, prepared.process, *prepared.filament)
+    )
+
+
+def _slice_cache_key(
+    *,
+    stl: Path,
+    stl_sha256: str,
+    adapter_name: str,
+    binary: Path,
+    info: SlicerInfo,
+    prepared: PreparedProfiles,
+    target: TargetSettings,
+    flow_calibration: dict[str, Any] | None,
+    slots: list[dict[str, Any]] | None,
+    toolhead_count: int | None,
+) -> str:
+    """Every input that can change the G-code this request produces."""
+    identity = binary_identity(binary) or (str(binary), 0, 0)
+    return content_key(
+        SLICE_CACHE_SCHEMA,
+        adapter_name,
+        stl_sha256 or file_sha256(stl),
+        stl.name,
+        *identity,
+        bool(info.supports_statistics),
+        bool(info.help_text_verified),
+        target.printer_model or "",
+        _preset_parts(prepared),
+        int(prepared.toolhead),
+        _stable(prepared.overrides),
+        _stable(prepared.filament_overrides),
+        _stable(prepared.options),
+        _stable(flow_calibration),
+        _stable(slots),
+        toolhead_count,
+        _slice_code_fingerprint(),
+    )
+
+
+def _load_cached_slice(
+    cache: Cache,
+    key: str,
+    *,
+    binary: Path,
+    prepared: PreparedProfiles,
+    stl: Path,
+    outdir: Path,
+    adapter_name: str,
+) -> SliceResult | None:
+    """Materialize a stored slice into *outdir*, or ``None`` when unusable."""
+    data = cache.get_json(key, "result.json")
+    if not isinstance(data, dict):
+        return None
+    gcode_name = data.get("gcode_name")
+    if not isinstance(gcode_name, str) or not gcode_name or "/" in gcode_name or "\\" in gcode_name:
+        return None
+    metadata, statistics = data.get("metadata"), data.get("statistics")
+    checks, warnings = data.get("checks"), data.get("warnings")
+    if not (
+        isinstance(metadata, dict)
+        and isinstance(statistics, dict)
+        and isinstance(checks, dict)
+        and isinstance(warnings, list)
+    ):
+        return None
+    started = time.monotonic()
+    gcode = outdir / gcode_name
+    if not cache.materialize(key, gcode_name, gcode):
+        return None
+    if data.get("gcode_bytes") != gcode.stat().st_size:
+        return None
+    statistics_name = data.get("statistics_name")
+    if isinstance(statistics_name, str) and statistics_name:
+        cache.materialize(key, statistics_name, outdir / statistics_name)
+    attempt_statistics = bool(data.get("attempt_statistics"))
+    retried = bool(data.get("retried"))
+    command = build_command(
+        binary,
+        prepared,
+        stl=stl,
+        outdir=outdir,
+        supports_statistics=attempt_statistics and not retried,
+        adapter=adapter_name,
+    )
+    return SliceResult(
+        ok=True,
+        exit_code=int(data.get("exit_code") or 0),
+        duration_s=time.monotonic() - started,
+        stdout=str(data.get("stdout") or ""),
+        stderr=str(data.get("stderr") or ""),
+        gcode=gcode,
+        statistics=dict(statistics),
+        metadata={
+            **metadata,
+            "reused": True,
+            "cache": "hit",
+            "cached_duration_s": float(data.get("duration_s") or 0.0),
+        },
+        checks=dict(checks),
+        command=command,
+        warnings=[str(item) for item in warnings],
+        prepared=prepared,
+    )
+
+
+def _store_cached_slice(
+    cache: Cache | None,
+    key: str,
+    result: SliceResult,
+    *,
+    scratch: Path,
+    attempt_statistics: bool,
+    retried: bool,
+) -> None:
+    """Publish a successful slice under *key*; failures and timeouts never cache."""
+    if cache is None or not key or not result.ok or result.gcode is None:
+        return
+    gcode = result.gcode
+    if not gcode.is_file():
+        return
+    try:
+        stats_name = gcode.stem + ".statistics.json"
+        stats_path = gcode.with_name(stats_name)
+        files: dict[str, Path] = {gcode.name: gcode}
+        entry: dict[str, Any] = {
+            "gcode_name": gcode.name,
+            "gcode_bytes": gcode.stat().st_size,
+            "exit_code": int(result.exit_code or 0),
+            "duration_s": round(float(result.duration_s), 3),
+            "metadata": dict(result.metadata),
+            "statistics": dict(result.statistics),
+            "checks": dict(result.checks),
+            "warnings": list(result.warnings),
+            "stdout": result.stdout[-MAX_OUTPUT_CHARS:],
+            "stderr": result.stderr[-MAX_OUTPUT_CHARS:],
+            "attempt_statistics": bool(attempt_statistics),
+            "retried": bool(retried),
+        }
+        if stats_path.is_file():
+            entry["statistics_name"] = stats_name
+            files[stats_name] = stats_path
+        scratch_dir = scratch / ".cache-entry"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        meta = scratch_dir / "result.json"
+        meta.write_text(json.dumps(entry), encoding="utf-8")
+        files["result.json"] = meta
+        try:
+            cache.put_files(key, files)
+            cache.prune(max_bytes=SLICE_CACHE_MAX_BYTES)
+        finally:
+            shutil.rmtree(scratch_dir, ignore_errors=True)
+    except (OSError, ValueError):
+        return
+
+
 def slice_stl(
     stl: Path,
     target: TargetSettings,
@@ -164,8 +409,19 @@ def slice_stl(
     slots: list[dict[str, Any]] | None = None,
     toolhead_count: int | None = None,
     adapter: str | None = None,
+    cache_root: str | Path | None = None,
+    stl_sha256: str = "",
 ) -> SliceResult:
-    """Slice ``stl`` with ``target`` and return G-code plus real statistics."""
+    """Slice ``stl`` with ``target`` and return G-code plus real statistics.
+
+    When *cache_root* (a workspace root) is given, a successful slice is stored
+    in the workspace ``slices`` cache and an identical request copies the G-code
+    back instead of launching the slicer again (10x+ faster).  The key covers
+    the STL, every preset the slicer reads (including inherited parents), the
+    resolved options/overrides, slicer binary identity, flow-calibration/slot
+    inputs and the slice code; a change to any of them misses.  Targets with a
+    vendor ``datadir`` are not cached because that tree is not content-hashed.
+    """
     stl = Path(stl)
     if not stl.is_file():
         raise NotFound(f"Model not found: {stl}", hint="Build the revision first (model_build).")
@@ -174,7 +430,7 @@ def slice_stl(
     binary = find_slicer(slicer_path or target.slicer_path, adapter=adapter_name)
     if binary is None:
         raise AdapterUnavailable("No slicer found", hint=install_hint(adapter_name))
-    info = probe_slicer(binary, adapter=adapter_name)
+    info = probe_slicer(binary, adapter=adapter_name, cache_root=cache_root)
     if not info.found:
         raise AdapterUnavailable(
             f"Slicer did not start: {binary}",
@@ -187,9 +443,59 @@ def slice_stl(
         )
 
     workdir.mkdir(parents=True, exist_ok=True)
+    actual_sha256 = ""
+    if stl_sha256:
+        actual_sha256 = file_sha256(stl)
+        if actual_sha256 != stl_sha256:
+            raise InvalidArgument(
+                "The model changed after this slice was prepared; refusing to slice stale geometry",
+                hint="Call slice(action='run') again so the G-code matches the current revision.",
+            )
+
     prepared = prepare_profiles(target, workdir, options)
     outdir = workdir / "output"
     outdir.mkdir(parents=True, exist_ok=True)
+
+    cache = _open_slice_cache(cache_root)
+    cache_key = ""
+    cached: SliceResult | None = None
+    cacheable = False
+    if cache is not None and prepared.datadir is None:
+        # A parent outside the leaf directory cannot be hashed reliably, so a
+        # conservative miss is better than serving G-code from a partial key.
+        try:
+            cacheable = _presets_cacheable(prepared)
+        except (OSError, ValueError, TypeError):
+            cacheable = False
+    if cacheable:
+        # A cache that cannot be read or keyed must never fail a real slice.
+        try:
+            cache_key = _slice_cache_key(
+                stl=stl,
+                stl_sha256=actual_sha256,
+                adapter_name=adapter_name,
+                binary=binary,
+                info=info,
+                prepared=prepared,
+                target=target,
+                flow_calibration=flow_calibration,
+                slots=slots,
+                toolhead_count=toolhead_count,
+            )
+            cached = _load_cached_slice(
+                cache,
+                cache_key,
+                binary=binary,
+                prepared=prepared,
+                stl=stl,
+                outdir=outdir,
+                adapter_name=adapter_name,
+            )
+        except (OSError, ValueError, TypeError):
+            cache_key = ""
+        if cached is not None:
+            return cached
+
     budget = float(timeout_s or target.timeout_s or DEFAULT_TIMEOUT_S)
     # A slicer can support a flag without being able to say so: OrcaSlicer on
     # Windows exits 0 with no --help output.  When the flags are unverified, ask
@@ -214,14 +520,7 @@ def slice_stl(
             "the slicer did not accept --export-statistics (no G-code); "
             "it was sliced again without the flag"
         )
-        command = build_command(
-            binary,
-            prepared,
-            stl=stl,
-            outdir=outdir,
-            supports_statistics=False,
-            adapter=adapter_name,
-        )
+        command = [item for item in command if item != "--export-statistics"]
         exit_code, stdout, stderr, timed_out = _run_slicer(command, outdir=outdir, budget=budget)
     elapsed = time.monotonic() - started
 
@@ -292,7 +591,7 @@ def slice_stl(
     if metadata.get("filament_cm3") is None and summary.get("volume"):
         metadata["filament_cm3"] = round(float(summary["volume"]) / 1000.0, 3)
     result.warnings.extend(metadata.get("warnings", []))
-    model_stats = mesh_stats(load_stl(stl))
+    model_stats = cached_mesh_stats(stl)
     bed = prepared.bed_mm or parse_machine_bed(prepared.machine)
     if bed is None and metadata.get("bed_mm"):
         bed = tuple(metadata["bed_mm"])
@@ -334,4 +633,13 @@ def slice_stl(
     if not result.ok:
         result.error = f"slicer exited with code {exit_code}"
         result.hint = (stderr or stdout)[-1200:].strip() or None
+    else:
+        _store_cached_slice(
+            cache,
+            cache_key,
+            result,
+            scratch=workdir,
+            attempt_statistics=attempt_statistics,
+            retried=retry_note is not None,
+        )
     return result

@@ -9,7 +9,9 @@ core install deliberately does not depend on.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from . import processes
+from .cache import content_key, file_sha256, open_cache
 from .cad import clean_env, read_result, tail
 from .errors import InvalidArgument, NotFound, Print3DError
 from .jobs import sha256_file
@@ -411,6 +414,20 @@ def run_step_features(
     )
 
 
+def _feature_fingerprint() -> str:
+    """Content hash of the measuring code, so a code edit invalidates cached results."""
+
+    from . import mesh, preview, printability
+
+    return content_key(
+        file_sha256(Path(__file__)),
+        file_sha256(WORKER),
+        file_sha256(Path(printability.__file__)),
+        file_sha256(Path(preview.__file__)),
+        file_sha256(Path(mesh.__file__)),
+    )
+
+
 def measure_features(
     directory: Path,
     stl: Path,
@@ -418,19 +435,40 @@ def measure_features(
     cache_dir: Path,
     python: str | None = None,
 ) -> dict[str, Any]:
-    """Best-effort STEP holes/gaps plus the ray-cast wall distribution."""
+    """Best-effort STEP holes/gaps plus the ray-cast wall distribution.
+
+    The result is a pure function of the STEP bytes, the STL bytes, the measuring
+    code and the CAD interpreter, but the STEP half pays a full OCP import per
+    call (~1 s).  Successful results are therefore cached by content hash; a
+    failed probe is never cached so a transient error is retried normally.
+    """
+
+    step = Path(directory) / "model.step"
+    stl_path = Path(stl)
+    cache = open_cache(Path(cache_dir).parent.parent, "features")
+    key = content_key(
+        sha256_file(step) if step.is_file() else "",
+        sha256_file(stl_path) if stl_path.is_file() else "",
+        _feature_fingerprint(),
+        python or "",
+    )
+    cached = cache.get_json(key)
+    if cached is not None:
+        return cached
 
     missing_step_holes = "this revision has no model.step; holes fall back to STL sections"
     missing_step_gaps = "this revision has no model.step; planar gaps need STEP"
     holes: dict[str, Any] = {"available": False, "reason": missing_step_holes}
     gaps: dict[str, Any] = {"available": False, "reason": missing_step_gaps}
-    step = Path(directory) / "model.step"
     step_error = ""
     if step.is_file():
         token = sha256_file(step)[:12]
         workdir = Path(cache_dir) / f"{Path(directory).parent.name}_{Path(directory).name}_{token}"
         workdir.mkdir(parents=True, exist_ok=True)
-        result = run_step_features(step, workdir=workdir, python=python)
+        try:
+            result = run_step_features(step, workdir=workdir, python=python)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
         if result.ok:
             holes = {
                 "available": True,
@@ -463,4 +501,12 @@ def measure_features(
         walls["available"] = True
     except Print3DError as exc:
         walls = {"available": False, "reason": str(exc)}
-    return {"holes": holes, "gaps": gaps, "walls": walls}
+    measured = {"holes": holes, "gaps": gaps, "walls": walls}
+    # A STEP probe failure is transient; caching it would hide recovery for the
+    # whole freshness window.  Cache writes are best-effort and must never turn
+    # a completed measurement into a tool error.
+    if holes.get("available") and walls.get("available") and not step_error:
+        with contextlib.suppress(OSError, ValueError):
+            cache.put_json(key, measured)
+            cache.maybe_prune()
+    return measured

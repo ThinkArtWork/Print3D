@@ -16,20 +16,15 @@ from ..errors import InvalidArgument, Print3DError
 from ..runtime import Runtime, tool_error
 from ..script_policy import check_script, summarise
 from ..split import normalise_cuts, part_script
-from .common import _asset_viewer, confirm_or_raise
+from .common import (
+    _asset_viewer,
+    confirm_or_raise,
+    contact_verdict,
+    tool_payload,
+)
 
 _COUNT = re.compile(r"SPLIT_COUNT=(\d+)")
 _DRILLED = re.compile(r"SPLIT_DRILLED=(\d+)")
-
-
-def _verdict(summary: dict[str, Any]) -> str:
-    if summary["unknown"]:
-        return "needs_evidence"
-    if summary["interference"]:
-        return "fail"
-    if summary["contact"]:
-        return "warn"
-    return "pass"
 
 
 def _model_split_impl(
@@ -49,36 +44,33 @@ def _model_split_impl(
     if timeout < 10.0 or timeout > 3600.0:
         raise InvalidArgument("timeout_s must be between 10 and 3600 seconds")
     store = AssetStore(rt.workspace)
-    try:
-        manifest = store.load(asset_id)
-        kind = manifest.get("kind", "build123d")
-        if kind != "build123d":
-            raise InvalidArgument(
-                f"Asset {asset_id} was produced by {kind} and cannot be split here",
-                hint=(
-                    "model_split cuts a stored STEP. Mesh assets need a Blender split "
-                    "(blender_scene with a reviewed script); build the part "
-                    "parametrically when assembly fits matter."
-                ),
-            )
-        target = revision or store.latest_written(manifest)
-        record = store.revision_record(manifest, target)
-        if record.get("status") != "built":
-            raise InvalidArgument(
-                f"Revision {target} of {asset_id} is not built",
-                hint="Build it first: model_build(asset_id=...).",
-            )
-        step = store.revision_dir(asset_id, target) / "model.step"
-        if not step.is_file():
-            raise InvalidArgument(
-                f"Revision {target} of {asset_id} has no model.step",
-                hint="Re-run model_build so the STEP is exported, then split.",
-            )
-        normalised = normalise_cuts(cuts, gap_mm=gap_mm, connector=connector)
-        raw_base = name or f"{manifest.get('name') or 'part'}-parts"
-        base_name = validate_name(raw_base[:37].strip("-_") or "part")
-    except Print3DError as exc:
-        return tool_error(exc)
+    manifest = store.load(asset_id)
+    kind = manifest.get("kind", "build123d")
+    if kind != "build123d":
+        raise InvalidArgument(
+            f"Asset {asset_id} was produced by {kind} and cannot be split here",
+            hint=(
+                "model_split cuts a stored STEP. Mesh assets need a Blender split "
+                "(blender_scene with a reviewed script); build the part "
+                "parametrically when assembly fits matter."
+            ),
+        )
+    target = revision or store.latest_written(manifest)
+    record = store.revision_record(manifest, target)
+    if record.get("status") != "built":
+        raise InvalidArgument(
+            f"Revision {target} of {asset_id} is not built",
+            hint="Build it first: model_build(asset_id=...).",
+        )
+    step = store.revision_dir(asset_id, target) / "model.step"
+    if not step.is_file():
+        raise InvalidArgument(
+            f"Revision {target} of {asset_id} has no model.step",
+            hint="Re-run model_build so the STEP is exported, then split.",
+        )
+    normalised = normalise_cuts(cuts, gap_mm=gap_mm, connector=connector)
+    raw_base = name or f"{manifest.get('name') or 'part'}-parts"
+    base_name = validate_name(raw_base[:37].strip("-_") or "part")
 
     def build_piece(index: int) -> dict[str, Any]:
         piece_name = validate_name(f"{base_name[:38]}-{index + 1}")
@@ -160,20 +152,20 @@ def _model_split_impl(
     except Print3DError as exc:
         return tool_error(exc)
     except Exception as exc:  # a broken build must not look like a crash
-        return {
-            "ok": False,
-            "writes_performed": True,
-            "error": str(exc) or exc.__class__.__name__,
-            "hint": "The first piece failed; read stderr from the build above.",
-        }
+        return tool_payload(
+            ok=False,
+            writes=True,
+            error=str(exc) or exc.__class__.__name__,
+            hint="The first piece failed; read stderr from the build above.",
+        )
     if not first["ok"]:
-        return {
-            "ok": False,
-            "writes_performed": True,
-            "parts": [first],
-            "error": first["error"],
-            "hint": "The first piece failed to build; check the cut planes and the STEP.",
-        }
+        return tool_payload(
+            ok=False,
+            writes=True,
+            parts=[first],
+            error=first["error"],
+            hint="The first piece failed to build; check the cut planes and the STEP.",
+        )
     pieces.append(first)
     total = int(first["piece_count"])
     for index in range(1, total):
@@ -189,21 +181,19 @@ def _model_split_impl(
     built = [piece for piece in pieces if piece["ok"]]
     if len(built) != total or any(not piece["ok"] for piece in pieces):
         failed = [piece for piece in pieces if not piece["ok"]]
-        return {
-            "ok": False,
-            "writes_performed": True,
-            "status": "needs_evidence",
-            "pieces_expected": total,
-            "pieces_built": len(built),
-            "parts": pieces,
-            "error": (failed[0].get("error") if failed else "")
-            or "; ".join(errors)
-            or "split incomplete",
-            "hint": (
+        return tool_payload(
+            ok=False,
+            writes=True,
+            status="needs_evidence",
+            pieces_expected=total,
+            pieces_built=len(built),
+            parts=pieces,
+            error=(failed[0].get("error") if failed else "") or "; ".join(errors) or "split incomplete",
+            hint=(
                 "The split is incomplete: earlier pieces stay as their own assets. "
                 "Read the failed piece's stderr, fix the cuts, then split the parent again."
             ),
-        }
+        )
 
     assembly: dict[str, Any] | None = None
     if len(built) >= 2:
@@ -222,7 +212,7 @@ def _model_split_impl(
                     timeout_s=timeout,
                 )
                 assembly = {
-                    "status": _verdict(graph["summary"]),
+                    "status": contact_verdict(graph["summary"]),
                     "method": "step-brep-distance",
                     "gap_mm": float(gap_mm),
                     **graph,
@@ -236,39 +226,33 @@ def _model_split_impl(
     status = "pass"
     if assembly and assembly.get("status") in {"fail", "needs_evidence"}:
         status = assembly["status"]
-    return {
-        "ok": True,
-        "writes_performed": True,
-        "status": status,
-        "parent": {"asset_id": asset_id, "revision": target},
-        "cuts": normalised,
-        "gap_mm": float(gap_mm),
-        "pieces_expected": total,
-        "pieces_built": len(built),
-        "parts": pieces,
-        "assembly": assembly,
-        "hint": (
+    return tool_payload(
+        writes=True,
+        status=status,
+        parent={"asset_id": asset_id, "revision": target},
+        cuts=normalised,
+        gap_mm=float(gap_mm),
+        pieces_expected=total,
+        pieces_built=len(built),
+        parts=pieces,
+        assembly=assembly,
+        hint=(
             "Each piece is its own asset (open its viewer_file). Read assembly for "
             "contact/interference; then slice the pieces individually. A pin hole is "
             "drilled on both sides at the same point; check the dowel diameter against "
             "the hole diameter printed in cuts[].connector."
         ),
-    }
+    )
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_split",
         description=(
-            "Split a built parametric revision into assembly pieces along 1-3 "
-            "planar cuts, back each piece with its own asset/revision, drill "
-            "matched dowel holes on the mating faces and return the assembly "
-            "contact graph. gap_mm pulls each piece back by half the gap so the "
-            "pieces assemble with clearance; connector={type:'dowel', diameter, "
-            "depth, clearance} adds one coaxial pin hole per cut face. Cuts are "
-            "physical: two parallel planes make three pieces. Only build123d "
-            "revisions with model.step can be split; mesh assets are refused. "
-            "WRITES assets: confirm must be exactly 'SPLIT <asset_id>'."
+            "Split a built build123d revision on 1-3 planar cuts into new assets with matched"
+            " dowel holes; gap_mm pulls pieces back for clearance;"
+            " connector={type:'dowel',diameter,depth,clearance}. WRITES assets: confirm='SPLIT"
+            " <asset_id>'."
         ),
     )
     def model_split(

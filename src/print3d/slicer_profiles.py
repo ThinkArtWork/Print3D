@@ -44,16 +44,11 @@ def resolve_profiles(target: TargetSettings) -> tuple[Path, Path, list[Path]]:
     return machine, process, filaments
 
 
-def _vendor_root(machine: Path) -> tuple[Path, Path]:
+def _vendor_root(machine: Path) -> tuple[Path, Path] | None:
     """Return ``.../system/<Vendor>`` and its ``<Vendor>.json`` bundle."""
     vendor_dir = machine.parent.parent
     bundle = vendor_dir.parent / f"{vendor_dir.name}.json"
-    if not bundle.is_file():
-        raise ConfigError(
-            f"Vendor bundle not found for {machine.name}: {bundle}",
-            hint="Keep presets inside OrcaSlicer's system/<Vendor>/ tree.",
-        )
-    return vendor_dir, bundle
+    return (vendor_dir, bundle) if bundle.is_file() else None
 
 
 def _coerce_override(value: Any) -> Any:
@@ -70,11 +65,10 @@ def requests_process_material(options: SliceOptions | None) -> bool:
     if options is None:
         return False
     return any(
-        getattr(options, item.name) is not None
-        and getattr(options, item.name) != ""
-        and getattr(options, item.name) is not False
+        value is not None and value != "" and value is not False
         for item in fields(options)
         if item.name != "toolhead"
+        for value in (getattr(options, item.name),)
     )
 
 
@@ -126,59 +120,6 @@ def _expand_filaments(filaments: list[Path], toolhead: int, folder: Path) -> lis
     return expanded
 
 
-def _prepare_standalone(
-    *,
-    machine: Path,
-    process: Path,
-    filaments: list[Path],
-    datadir: Path | None,
-    overrides: dict[str, Any],
-    filament_overrides: dict[str, str],
-    options: dict[str, Any] | None,
-    toolhead: int,
-    workdir: Path,
-    warnings: list[str],
-) -> PreparedProfiles:
-    """Patch flattened presets that are not inside a vendor bundle.
-
-    Snapmaker U1 profiles are exported as standalone JSON files, so there is
-    no ``system/<Vendor>`` tree to copy.  OrcaSlicer accepts these files
-    directly, so we only need private copies of the two we modify.
-    """
-    folder = workdir / "profiles"
-    folder.mkdir(parents=True, exist_ok=True)
-
-    def _copy_and_patch(source: Path, values: dict[str, Any]) -> Path:
-        target = folder / source.name
-        shutil.copyfile(source, target)
-        if values:
-            data = json.loads(target.read_text(encoding="utf-8-sig"))
-            data.update(values)
-            target.write_text(
-                json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-            )
-        return target
-
-    process_copy = _copy_and_patch(process, overrides)
-    filament_copy = [_copy_and_patch(item, filament_overrides) for item in filaments]
-    filament_copy = _expand_filaments(filament_copy, toolhead, folder)
-    warnings.append(
-        "process/material overrides were written to standalone copies under the slice "
-        "workdir; the installed presets stay untouched"
-    )
-    return PreparedProfiles(
-        machine=machine,
-        process=process_copy,
-        filament=filament_copy,
-        datadir=datadir,
-        overrides=overrides,
-        filament_overrides=filament_overrides,
-        options=options,
-        toolhead=toolhead,
-        warnings=warnings,
-    )
-
-
 _PROFILE_ASSET_SUFFIXES = (".stl", ".png", ".svg", ".3mf", ".gif", ".jpg", ".webp")
 
 
@@ -202,6 +143,15 @@ def _copy_profile_tree(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination, ignore=_ignore, ignore_dangling_symlinks=True)
 
 
+def _patch_json(path: Path, values: dict[str, Any]) -> Path:
+    """Merge *values* into an existing JSON preset in place (no-op when empty)."""
+    if values:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data.update(values)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return path
+
+
 def prepare_profiles(
     target: TargetSettings,
     workdir: Path,
@@ -219,8 +169,8 @@ def prepare_profiles(
     datadir = Path(target.datadir).expanduser() if target.datadir else None
     bed = parse_machine_bed(machine)
     overrides = {key: _coerce_override(value) for key, value in (target.overrides or {}).items()}
-    filament_overrides: dict[str, str] = {}
-    options_summary: dict[str, Any] | None = None
+    filament_overrides: dict[str, Any] = {}
+    options_summary = options.resolved() if options is not None else None
     warnings: list[str] = []
     toolhead = int(options.toolhead) if options is not None else 0
 
@@ -231,83 +181,64 @@ def prepare_profiles(
                 "overrides were not written to the JSON preset. Put the values in a "
                 "copied .ini profile."
             )
-        return PreparedProfiles(
-            machine=machine,
-            process=process,
-            filament=filaments,
-            datadir=datadir,
-            options=options.resolved() if options is not None else None,
-            toolhead=toolhead,
-            bed_mm=bed,
-            warnings=warnings,
-        )
-
-    if options is not None:
-        options_summary = options.resolved()
+    elif options is not None:
         overrides.update(options.process_overrides())
         filament_overrides = options.filament_overrides()
 
-    if not overrides and not filament_overrides and toolhead <= 0:
+    if adapter == "prusaslicer" or (not overrides and not filament_overrides and toolhead <= 0):
         return PreparedProfiles(
-            machine=machine,
-            process=process,
-            filament=filaments,
-            datadir=datadir,
+            machine,
+            process,
+            filaments,
+            datadir,
             options=options_summary,
             toolhead=toolhead,
             bed_mm=bed,
             warnings=warnings,
         )
 
-    try:
-        vendor_dir, _bundle = _vendor_root(machine)
-    except ConfigError:
-        prepared = _prepare_standalone(
-            machine=machine,
-            process=process,
-            filaments=filaments,
-            datadir=datadir,
-            overrides=overrides,
-            filament_overrides=filament_overrides,
-            options=options_summary,
-            toolhead=toolhead,
-            workdir=workdir,
-            warnings=warnings,
+    # vendor presets: patch the files inside a private copy of the preset tree;
+    # flattened presets: copy and patch only the files we actually touch.
+    vendor = _vendor_root(machine)
+    if vendor is None:
+        folder = workdir / "profiles"
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(process, folder / process.name)
+        for item in filaments:
+            shutil.copyfile(item, folder / item.name)
+        machine_copy = machine
+        datadir_copy = datadir
+        process_copy = folder / process.name
+        filament_copy = [folder / item.name for item in filaments]
+        warning = (
+            "process/material overrides were written to standalone copies under the slice "
+            "workdir; the installed presets stay untouched"
         )
-        prepared.bed_mm = bed
-        return prepared
-    source_root = datadir or vendor_dir.parent.parent
-    copy_root = workdir / "datadir"
-    system_copy = copy_root / "system"
-    if not system_copy.exists():
-        _copy_profile_tree(vendor_dir.parent, system_copy)
-
-    vendor_copy = system_copy / vendor_dir.name
-    machine_copy = vendor_copy / "machine" / machine.name
-    process_copy = vendor_copy / "process" / process.name
-    filament_copy = [vendor_copy / "filament" / item.name for item in filaments]
-
-    if overrides:
-        data = json.loads(process_copy.read_text(encoding="utf-8-sig"))
-        data.update(overrides)
-        process_copy.write_text(
-            json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+    else:
+        vendor_dir, _bundle = vendor
+        source_root = datadir or vendor_dir.parent.parent
+        datadir_copy = workdir / "datadir"
+        system_copy = datadir_copy / "system"
+        if not system_copy.exists():
+            _copy_profile_tree(vendor_dir.parent, system_copy)
+        vendor_copy = system_copy / vendor_dir.name
+        machine_copy = vendor_copy / "machine" / machine.name
+        process_copy = vendor_copy / "process" / process.name
+        filament_copy = [vendor_copy / "filament" / item.name for item in filaments]
+        warning = (
+            "process/material overrides were written to a private copy of the vendor profiles; "
+            f"the installed profiles stay untouched ({source_root})"
         )
-    if filament_overrides:
-        for item in filament_copy:
-            data = json.loads(item.read_text(encoding="utf-8-sig"))
-            data.update(filament_overrides)
-            item.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    filament_copy = _expand_filaments(filament_copy, toolhead, vendor_copy / "filament")
-    warnings.append(
-        "process/material overrides were written to a private copy of the vendor profiles; "
-        f"the installed profiles stay untouched ({source_root})"
-    )
+    _patch_json(process_copy, overrides)
+    for item in filament_copy:
+        _patch_json(item, filament_overrides)
+    filament_copy = _expand_filaments(filament_copy, toolhead, filament_copy[0].parent)
+    warnings.append(warning)
     return PreparedProfiles(
-        machine=machine_copy,
-        process=process_copy,
-        filament=filament_copy,
-        datadir=copy_root,
+        machine_copy,
+        process_copy,
+        filament_copy,
+        datadir_copy,
         overrides=overrides,
         filament_overrides=filament_overrides,
         options=options_summary,
@@ -330,6 +261,69 @@ def _merge_preset(base: dict[str, Any], child: dict[str, Any]) -> dict[str, Any]
     return merged
 
 
+def preset_chain(path: Path) -> list[Path]:
+    """The preset and its same-directory ``inherits`` parents, leaf first.
+
+    The slicer reads inherited parents too, so keying only the leaf preset would
+    serve stale G-code when e.g. a shared machine preset changes.
+    """
+    chain: list[Path] = []
+    seen: set[Path] = set()
+    current = Path(path)
+    while len(chain) < 33:
+        resolved = current.resolve()
+        if resolved in seen:
+            break
+        seen.add(resolved)
+        chain.append(current)
+        try:
+            data = json.loads(current.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            break
+        parent = data.get("inherits") if isinstance(data, dict) else None
+        if not isinstance(parent, str) or not parent:
+            break
+        current = current.parent / f"{parent}.json"
+    return chain
+
+
+def preset_chain_complete(path: Path) -> bool:
+    """Whether every JSON ``inherits`` parent is readable in the same directory.
+
+    OrcaSlicer can resolve a preset name across vendor and shared-library trees,
+    but the slice cache only hashes files it can see.  When a parent lives
+    outside the leaf's directory, the cache cannot prove it has read every input
+    and the caller must run the slicer instead.  PrusaSlicer ``.ini`` profiles
+    have no JSON inheritance and are safe to hash as a single file.
+    """
+
+    current = Path(path)
+    if current.suffix.lower() != ".json":
+        return True
+    seen: set[Path] = set()
+    for _ in range(33):
+        try:
+            resolved = current.resolve()
+        except (OSError, RuntimeError):
+            return False
+        if resolved in seen:
+            return False
+        seen.add(resolved)
+        try:
+            data = json.loads(current.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        parent = data.get("inherits")
+        if not isinstance(parent, str) or not parent.strip():
+            return True
+        current = current.parent / f"{parent}.json"
+        if not current.is_file():
+            return False
+    return False
+
+
 def load_preset(
     path: Path,
     *,
@@ -343,37 +337,24 @@ def load_preset(
     them, which is how a Bambu Lab A1 ended up reporting a 200 mm bed instead
     of its 256 mm one.  Missing parents are tolerated: the leaf still loads.
     """
-    if _depth > 32:
-        return {}
-    seen = set() if _seen is None else _seen
-    resolved = path.resolve()
-    if resolved in seen:
-        return {}
-    seen.add(resolved)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    parent_name = data.get("inherits")
-    if isinstance(parent_name, str) and parent_name:
-        parent = path.parent / f"{parent_name}.json"
-        if parent.is_file():
-            base = load_preset(parent, _seen=seen, _depth=_depth + 1)
-            if base:
-                data = _merge_preset(base, data)
-    data.pop("inherits", None)
-    return data
-
-
-def _parse_ini_bed(text: str) -> tuple[float, float] | None:
-    """Read PrusaSlicer's ``bed_shape = 0x0,250x0,...`` line."""
-    match = re.search(r"^\s*bed_shape\s*=\s*(.+)$", text, re.MULTILINE)
-    if not match:
-        return None
-    points: list[tuple[float, float]] = []
-    for item in match.group(1).split(","):
+    del _seen, _depth  # kept for compatibility with the old recursive walk
+    merged: dict[str, Any] = {}
+    for item in reversed(preset_chain(path)):
         try:
-            x_text, y_text = item.strip().split("x", 1)
+            data = json.loads(item.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            merged = _merge_preset(merged, data)
+    return merged
+
+
+def _bed_extent(raw: list[Any]) -> tuple[float, float] | None:
+    """Axis-aligned size of a ``"xXy"`` bed polygon; ``None`` when unusable."""
+    points: list[tuple[float, float]] = []
+    for item in raw:
+        try:
+            x_text, y_text = str(item).split("x", 1)
             points.append((float(x_text), float(y_text)))
         except (ValueError, TypeError):
             return None
@@ -382,6 +363,14 @@ def _parse_ini_bed(text: str) -> tuple[float, float] | None:
     xs = [point[0] for point in points]
     ys = [point[1] for point in points]
     return max(xs) - min(xs), max(ys) - min(ys)
+
+
+def _parse_ini_bed(text: str) -> tuple[float, float] | None:
+    """Read PrusaSlicer's ``bed_shape = 0x0,250x0,...`` line."""
+    match = re.search(r"^\s*bed_shape\s*=\s*(.+)$", text, re.MULTILINE)
+    if not match:
+        return None
+    return _bed_extent(match.group(1).split(","))
 
 
 def parse_machine_bed(machine: Path) -> tuple[float, float] | None:
@@ -398,15 +387,6 @@ def parse_machine_bed(machine: Path) -> tuple[float, float] | None:
             return None
     data = load_preset(machine)
     raw = data.get("printable_area")
-    if not isinstance(raw, list) or len(raw) < 3:
+    if not isinstance(raw, list):
         return None
-    points: list[tuple[float, float]] = []
-    for item in raw:
-        try:
-            x_text, y_text = str(item).split("x", 1)
-            points.append((float(x_text), float(y_text)))
-        except (ValueError, TypeError):
-            return None
-    xs = [point[0] for point in points]
-    ys = [point[1] for point in points]
-    return max(xs) - min(xs), max(ys) - min(ys)
+    return _bed_extent(raw)

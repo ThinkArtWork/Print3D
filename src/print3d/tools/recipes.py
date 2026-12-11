@@ -45,9 +45,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="recipe",
         description=(
-            "Recipe entry point: action=list|render (read-only). render returns a "
-            "script plus a suggested spec; override numbers via params. Both "
-            "build123d (engine='cad') and Blender (engine='blender') starting points."
+            "Recipe entry point: action=list|render (read-only). render returns a script plus"
+            " suggested spec (override with params); engine='cad' -> model_write or 'blender'"
+            " -> blender_scene."
         ),
     )
     def recipe(

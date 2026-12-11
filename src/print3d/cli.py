@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -191,7 +192,7 @@ def cmd_tools(args: argparse.Namespace) -> int:
     tier = (
         "all" if check else (getattr(args, "tier", None) or runtime.loaded.config.server.tool_tier)
     )
-    server = build_server(runtime, tier=tier)
+    server = build_server(runtime, tier=tier, prefetch_cad=False)
     tools = sorted(asyncio.run(server.list_tools()), key=lambda t: t.name)
     payload: dict[str, Any] = {
         "ok": True,
@@ -333,9 +334,11 @@ def cmd_image(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_preview(args: argparse.Namespace) -> int:
+def _built_revision(
+    args: argparse.Namespace,
+) -> tuple[Any, Any, dict[str, Any], str, Path]:
+    """Load the requested asset revision and its built model.stl."""
     from .assets import AssetStore
-    from .preview import DEFAULT_VIEWS, render_views
 
     ws, _, _ = _load(args)
     assets = AssetStore(ws)
@@ -351,6 +354,18 @@ def cmd_preview(args: argparse.Namespace) -> int:
             f"Revision {target} has no built model",
             hint="Call model_build (or `print3d cad run`) first.",
         )
+    return ws, assets, manifest, target, stl
+
+
+def _asset_payload(args: argparse.Namespace, revision: str, **fields: Any) -> dict[str, Any]:
+    """Common head of an asset command result (ok, asset_id, revision)."""
+    return {"ok": True, "asset_id": args.asset_id, "revision": revision, **fields}
+
+
+def cmd_preview(args: argparse.Namespace) -> int:
+    from .preview import DEFAULT_VIEWS, render_views
+
+    ws, _, manifest, target, stl = _built_revision(args)
     views = tuple(item.strip().lower() for item in (args.views or "").split(",") if item.strip())
     png = render_views(
         stl,
@@ -367,13 +382,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(png)
     _print_json(
-        {
-            "ok": True,
-            "asset_id": args.asset_id,
-            "revision": target,
-            "image_path": str(out),
-            "bytes": len(png),
-        }
+        _asset_payload(args, target, image_path=str(out), bytes=len(png))
     )
     return 0
 
@@ -391,7 +400,6 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_view(args: argparse.Namespace) -> int:
     import webbrowser
 
-    from .assets import AssetStore
     from .viewer import (
         VIEWER_FILE,
         collection_html,
@@ -399,20 +407,7 @@ def cmd_view(args: argparse.Namespace) -> int:
         write_legacy_redirect,
     )
 
-    ws, _, _ = _load(args)
-    assets = AssetStore(ws)
-    manifest = assets.load(args.asset_id)
-    target = args.revision or assets.latest_revision(manifest)
-    if not target:
-        raise Print3DError(
-            f"Asset {args.asset_id} has no revisions", hint="Call model_write first."
-        )
-    stl = assets.revision_dir(args.asset_id, target) / "model.stl"
-    if not stl.is_file():
-        raise Print3DError(
-            f"Revision {target} has no built model",
-            hint="Call model_build (or `print3d cad run`) first.",
-        )
+    ws, assets, manifest, target, _ = _built_revision(args)
     name = str(manifest.get("name") or args.asset_id)
     entries = []
     for item in manifest.get("revisions", []):
@@ -464,16 +459,15 @@ def cmd_view(args: argparse.Namespace) -> int:
     if args.open:
         webbrowser.open(path.as_uri())
     _print_json(
-        {
-            "ok": True,
-            "asset_id": args.asset_id,
-            "revision": target,
-            "viewer_path": str(path),
-            "bytes": result["bytes"],
-            "triangles": result["triangles"],
-            "revisions": result["revisions"],
-            "opened": bool(args.open),
-        }
+        _asset_payload(
+            args,
+            target,
+            viewer_path=str(path),
+            bytes=result["bytes"],
+            triangles=result["triangles"],
+            revisions=result["revisions"],
+            opened=bool(args.open),
+        )
     )
     return 0
 
@@ -484,6 +478,20 @@ def cmd_version(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+
+
+def _command(
+    group: Any,
+    name: str,
+    help_text: str,
+    func: Callable[[argparse.Namespace], int] | None = None,
+    parents: list[argparse.ArgumentParser] | None = None,
+) -> argparse.ArgumentParser:
+    """Add one subcommand parser and optionally bind its handler function."""
+    parser = group.add_parser(name, parents=parents or [], help=help_text)
+    if func is not None:
+        parser.set_defaults(func=func)
+    return parser
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -501,27 +509,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("init", parents=[common], help="create workspace and default config")
+    p = _command(sub, "init", "create workspace and default config", cmd_init, [common])
     p.add_argument("--force", action="store_true")
-    p.set_defaults(func=cmd_init)
 
-    p = sub.add_parser("capabilities", parents=[common], help="print capability report (JSON)")
-    p.set_defaults(func=cmd_capabilities)
+    p = _command(sub, "capabilities", "print capability report (JSON)", cmd_capabilities, [common])
 
-    p = sub.add_parser("status", parents=[common], help="print system status (JSON)")
-    p.set_defaults(func=cmd_status)
+    p = _command(sub, "status", "print system status (JSON)", cmd_status, [common])
 
-    p = sub.add_parser(
-        "doctor",
-        parents=[common],
-        help="check Python, workspace, CAD, Blender, slicer and printers",
+    p = _command(
+        sub, "doctor", "check Python, workspace, CAD, Blender, slicer and printers",
+        cmd_doctor, [common],
     )
-    p.set_defaults(func=cmd_doctor)
 
-    p = sub.add_parser(
-        "install-mcp",
-        parents=[common],
-        help="show or write this server into common agent client configs",
+    p = _command(
+        sub, "install-mcp", "show or write this server into common agent client configs",
+        cmd_install_mcp, [common],
     )
     p.add_argument(
         "--client",
@@ -532,41 +534,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--write", action="store_true", help="apply the change (default: dry run)")
     p.add_argument("--remove", action="store_true", help="remove the print3d entry")
     p.add_argument("--force", action="store_true", help="replace a different existing entry")
-    p.set_defaults(func=cmd_install_mcp)
 
-    p = sub.add_parser("bundle", parents=[common], help="build a .mcpb archive")
+    p = _command(sub, "bundle", "build a .mcpb archive", cmd_bundle, [common])
     p.add_argument("-o", "--out", default=None)
-    p.set_defaults(func=cmd_bundle)
 
-    p = sub.add_parser("recipe", parents=[common], help="list, show or render built-in recipes")
+    p = _command(sub, "recipe", "list, show or render built-in recipes", None, [common])
     rsub = p.add_subparsers(dest="recipe_command", required=True)
-    rp = rsub.add_parser("list", help="list recipes")
-    rp.set_defaults(func=cmd_recipe)
-    rp = rsub.add_parser("show", help="show one recipe")
+    rp = _command(rsub, "list", "list recipes", cmd_recipe)
+    rp = _command(rsub, "show", "show one recipe", cmd_recipe)
     rp.add_argument("name")
-    rp.set_defaults(func=cmd_recipe)
-    rp = rsub.add_parser("render", help="render a recipe to a script (cad or blender) plus a spec")
+    rp = _command(
+        rsub, "render", "render a recipe to a script (cad or blender) plus a spec",
+        cmd_recipe,
+    )
     rp.add_argument("name")
     rp.add_argument("--params", default=None, help="JSON object of overrides")
-    rp.set_defaults(func=cmd_recipe)
 
-    p = sub.add_parser("skill", parents=[common], help="show or install the bundled agent skill")
+    p = _command(sub, "skill", "show or install the bundled agent skill", None, [common])
     ssub = p.add_subparsers(dest="skill_command", required=True)
-    sp = ssub.add_parser("list", help="list bundled skills")
-    sp.set_defaults(func=cmd_skill)
-    sp = ssub.add_parser("show", help="print a skill")
+    sp = _command(ssub, "list", "list bundled skills", cmd_skill)
+    sp = _command(ssub, "show", "print a skill", cmd_skill)
     sp.add_argument("name")
-    sp.set_defaults(func=cmd_skill)
-    sp = ssub.add_parser("install", help="copy a skill into an agent skills directory")
+    sp = _command(ssub, "install", "copy a skill into an agent skills directory", cmd_skill)
     sp.add_argument("name")
     sp.add_argument("--dest", default=None)
     sp.add_argument("--force", action="store_true")
-    sp.set_defaults(func=cmd_skill)
 
-    p = sub.add_parser("config", parents=[common], help="print resolved config (keys redacted)")
-    p.set_defaults(func=cmd_config)
+    p = _command(sub, "config", "print resolved config (keys redacted)", cmd_config, [common])
 
-    p = sub.add_parser("tools", parents=[common], help="print registered MCP tools (JSON)")
+    p = _command(sub, "tools", "print registered MCP tools (JSON)", cmd_tools, [common])
     p.add_argument(
         "--check",
         action="store_true",
@@ -576,66 +572,56 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--tier", default=None, help="core / standard / all (default: config)")
-    p.set_defaults(func=cmd_tools)
 
-    p = sub.add_parser("serve", parents=[common], help="run the MCP server")
+    p = _command(sub, "serve", "run the MCP server", cmd_serve, [common])
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--stdio", action="store_true", help="stdio transport (default)")
     mode.add_argument("--http", action="store_true", help="streamable HTTP transport")
     p.add_argument("--host", default=None)
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--tier", default=None, help="core / standard / all (default: config)")
-    p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("job", parents=[common], help="inspect jobs")
+    p = _command(sub, "job", "inspect jobs", None, [common])
     jsub = p.add_subparsers(dest="job_command", required=True)
-    jp = jsub.add_parser("list", help="list recent jobs")
+    jp = _command(jsub, "list", "list recent jobs", cmd_job)
     jp.add_argument("--limit", type=int, default=20)
-    jp.set_defaults(func=cmd_job)
-    jp = jsub.add_parser("show", help="show one job")
+    jp = _command(jsub, "show", "show one job", cmd_job)
     jp.add_argument("job_id")
-    jp.set_defaults(func=cmd_job)
 
-    p = sub.add_parser("cad", parents=[common], help="run CAD scripts locally")
+    p = _command(sub, "cad", "run CAD scripts locally", None, [common])
     csub = p.add_subparsers(dest="cad_command", required=True)
-    cp = csub.add_parser("run", help="execute a build123d model.py in the sandbox")
+    cp = _command(csub, "run", "execute a build123d model.py in the sandbox", cmd_cad)
     cp.add_argument("script", help="path to model.py")
     cp.add_argument("--workdir", default=None, help="output directory (default: script's dir)")
     cp.add_argument("--timeout", type=float, default=None, help="wall-clock seconds")
     cp.add_argument("--python", default=None, help="CAD interpreter (default: config.cad.python)")
-    cp.set_defaults(func=cmd_cad)
 
-    p = sub.add_parser("image", parents=[common], help="generate a concept image (text -> image)")
+    p = _command(sub, "image", "generate a concept image (text -> image)", cmd_image, [common])
     p.add_argument("prompt", help="what the image should show")
     p.add_argument("--name", required=True, help="asset-style name, e.g. cable-clip")
     p.add_argument("--provider", default=None, help="image provider id (default: first enabled)")
     p.add_argument("--size", default=None, help="e.g. 1024x1024")
     p.add_argument("--out", default=None, help="copy the PNG to this path")
-    p.set_defaults(func=cmd_image)
 
-    p = sub.add_parser("report", parents=[common], help="write report.html for a built revision")
+    p = _command(sub, "report", "write report.html for a built revision", cmd_report, [common])
     p.add_argument("asset_id")
     p.add_argument("--revision", default="")
-    p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("preview", parents=[common], help="render a built model to PNG")
+    p = _command(sub, "preview", "render a built model to PNG", cmd_preview, [common])
     p.add_argument("asset_id")
     p.add_argument("--revision", default="")
     p.add_argument("--views", default="", help="comma list: iso,front,top,right")
     p.add_argument("--width", type=int, default=900)
     p.add_argument("--height", type=int, default=700)
     p.add_argument("--out", default=None, help="output PNG (default: cache/previews/)")
-    p.set_defaults(func=cmd_preview)
 
-    p = sub.add_parser("view", parents=[common], help="write an interactive 3D HTML viewer")
+    p = _command(sub, "view", "write an interactive 3D HTML viewer", cmd_view, [common])
     p.add_argument("asset_id")
     p.add_argument("--revision", default="")
     p.add_argument("--out", default=None, help="output HTML (default: next to model.stl)")
     p.add_argument("--open", action="store_true", help="open the viewer in the default browser")
-    p.set_defaults(func=cmd_view)
 
-    p = sub.add_parser("version", parents=[common], help="print version")
-    p.set_defaults(func=cmd_version)
+    p = _command(sub, "version", "print version", cmd_version, [common])
 
     return parser
 

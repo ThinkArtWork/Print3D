@@ -9,7 +9,7 @@ Blender's render API.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -56,28 +56,19 @@ class RenderSpec:
     def options(self) -> dict[str, Any]:
         """The JSON body handed to the in-Blender pass."""
 
-        return {
-            "mode": self.mode,
-            "views": list(self.views),
-            "width": self.width,
-            "height": self.height,
-            "samples": self.samples,
-            "engine": self.engine,
-            "turntable_frames": self.turntable_frames,
-        }
+        payload = asdict(self)
+        payload["views"] = list(self.views)
+        return payload
 
     def summary(self) -> dict[str, Any]:
         """Compact description for the tool result (no file paths, no noise)."""
 
-        return {
-            "mode": self.mode,
-            "views": list(self.views),
-            "width": self.width,
-            "height": self.height,
-            "samples": self.samples,
-            "engine": self.engine.lower(),
-            **({"frames": self.turntable_frames} if self.mode == "turntable" else {}),
-        }
+        payload = self.options()
+        payload.pop("turntable_frames")
+        payload["engine"] = self.engine.lower()
+        if self.mode == "turntable":
+            payload["frames"] = self.turntable_frames
+        return payload
 
 
 def render_spec(
@@ -160,6 +151,21 @@ def post_options(
     }
 
 
+#: Marks a marker line whose payload was not valid JSON.
+_BAD = object()
+
+
+def _scan_marker(stdout: str, prefix: str, *, reverse: bool = False) -> tuple[bool, Any]:
+    lines = reversed(stdout.splitlines()) if reverse else stdout.splitlines()
+    for line in lines:
+        if line.startswith(prefix):
+            try:
+                return True, json.loads(line[len(prefix) :])
+            except json.JSONDecodeError:
+                return True, _BAD
+    return False, None
+
+
 def parse_result(stdout: str) -> dict[str, Any] | None:
     """Return the last ``PRINT3D_BLENDER_RESULT`` object in ``stdout``, or None.
 
@@ -167,40 +173,28 @@ def parse_result(stdout: str) -> dict[str, Any] | None:
     back to the exported STL in that case rather than failing the build.
     """
 
-    for line in reversed(stdout.splitlines()):
-        if line.startswith(RESULT_PREFIX):
-            try:
-                payload = json.loads(line[len(RESULT_PREFIX) :])
-            except json.JSONDecodeError:
-                return None
-            return payload if isinstance(payload, dict) else None
-    return None
+    found, payload = _scan_marker(stdout, RESULT_PREFIX, reverse=True)
+    return payload if found and isinstance(payload, dict) else None
 
 
 def parse_version(stdout: str) -> str:
     """The Blender version reported by the preflight pass (``""`` if absent)."""
 
-    for line in stdout.splitlines():
-        if line.startswith(VERSION_PREFIX):
-            try:
-                payload = json.loads(line[len(VERSION_PREFIX) :])
-            except json.JSONDecodeError:
-                return ""
-            return str(payload.get("version") or "")
-    return ""
+    found, payload = _scan_marker(stdout, VERSION_PREFIX)
+    if not found or payload is _BAD:
+        return ""
+    return str(payload.get("version") or "")
 
 
 def parse_unsupported(stdout: str) -> dict[str, Any] | None:
     """The preflight refusal payload, when the running Blender is too old."""
 
-    for line in stdout.splitlines():
-        if line.startswith(UNSUPPORTED_PREFIX):
-            try:
-                payload = json.loads(line[len(UNSUPPORTED_PREFIX) :])
-            except json.JSONDecodeError:
-                return {"version": "", "required": "4.2", "missing": []}
-            return payload if isinstance(payload, dict) else None
-    return None
+    found, payload = _scan_marker(stdout, UNSUPPORTED_PREFIX)
+    if not found:
+        return None
+    if payload is _BAD:
+        return {"version": "", "required": "4.2", "missing": []}
+    return payload if isinstance(payload, dict) else None
 
 
 def version_tuple(text: str) -> tuple[int, int, int]:

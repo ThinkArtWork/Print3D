@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 from mcp.server.fastmcp import FastMCP
 
-from ..assets import AssetStore, validate_asset_id
-from ..errors import (
-    InvalidArgument,
-    NotFound,
-)
+from .. import printability as printability_module
+from ..assets import validate_asset_id
+from ..errors import InvalidArgument
 from ..printability import (
     THIN_WALL_MM,
     candidate_orientations,
@@ -20,60 +21,67 @@ from ..printability import (
     printability_report,
 )
 from ..runtime import Runtime, tool_error
-from .common import _bed_for_target, resolve_revision
+from .common import _bed_for_target, load_revision, tool_payload
 
 
 def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="printability_check",
         description=(
-            "Read-only geometric printability report for a built revision: watertightness, "
-            "boundary/non-manifold edges, overhang area, estimated support volume, bed "
-            "contact, thin-wall estimate, bed fit, a 0-100 score and actionable issues. "
-            "Pass target to include its bed size."
+            "Read-only printability report: watertightness, boundary/non-manifold edges,"
+            " overhang area, support volume, bed contact, thin walls, bed fit, score and"
+            " issues."
         ),
     )
     def printability_check(asset_id: str, target: str = "", revision: str = "") -> dict[str, Any]:
         try:
-            validate_asset_id(asset_id)
-            assets = AssetStore(rt.workspace)
-            _, rev, directory = resolve_revision(
-                assets,
-                asset_id,
-                revision,
-                not_found=True,
-            )
+            _, _, rev, directory = load_revision(rt, asset_id, revision, not_found=True)
             stl = directory / "model.stl"
-            if not stl.is_file():
-                raise NotFound(
-                    f"Revision {rev} has no built model yet",
-                    hint="Call model_build first, then printability_check.",
-                )
             bed = _bed_for_target(rt, target)
-            triangles, normals, areas = mesh_from_stl(stl)
-            report = printability_report(triangles, normals, areas, bed=bed)
-            return {
-                "ok": True,
-                "writes_performed": False,
-                "asset_id": asset_id,
-                "revision": rev,
-                "target": target or None,
-                "thin_wall_mm": THIN_WALL_MM,
+            # The report is a pure function of the mesh bytes, the bed size and
+            # this module's code; parsing the mesh again for the same STL is the
+            # only expensive part, so cache the verdict (not the per-asset keys).
+            report: dict[str, Any] | None = None
+            cache = None
+            cache_key = ""
+            try:
+                from ..cache import content_key, file_sha256, open_cache
+
+                cache = open_cache(rt.workspace.root, "printability")
+                cache_key = content_key(
+                    file_sha256(stl),
+                    json.dumps(bed, sort_keys=True, default=str),
+                    file_sha256(Path(printability_module.__file__)),
+                )
+                report = cache.get_json(cache_key)
+            except (OSError, ValueError):
+                cache = None
+            if report is None:
+                triangles, normals, areas = mesh_from_stl(stl)
+                report = printability_report(triangles, normals, areas, bed=bed)
+                if cache is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        cache.put_json(cache_key, report)
+                        cache.maybe_prune()
+            return tool_payload(
+                asset_id=asset_id,
+                revision=rev,
+                target=target or None,
+                thin_wall_mm=THIN_WALL_MM,
                 **report,
-                "hint": (
-                    "Fix error/warning issues before slicing. If overhang dominates, "
-                    "call orientation_plan for ranked build orientations."
+                hint=(
+                    "Fix error/warning issues before slicing; if overhang dominates, "
+                    "call orientation_plan."
                 ),
-            }
+            )
         except ValueError as exc:
             return tool_error(InvalidArgument(f"Could not inspect the mesh: {exc}"))
 
     @server.tool(
         name="orientation_plan",
         description=(
-            "Read-only build-orientation ranking: evaluates 24 axis-aligned rotations "
-            "(6 down axes x 4 spins), compares overhang area, estimated support volume, "
-            "height and bed contact, and returns the best rotations with metrics."
+            "Read-only ranking of 24 build orientations by overhang area, support volume,"
+            " height and bed contact."
         ),
     )
     def orientation_plan(
@@ -83,19 +91,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
             validate_asset_id(asset_id)
             if not 1 <= int(limit) <= 24:
                 raise InvalidArgument("limit must be between 1 and 24")
-            assets = AssetStore(rt.workspace)
-            _, rev, directory = resolve_revision(
-                assets,
-                asset_id,
-                revision,
-                not_found=True,
-            )
+            _, _, rev, directory = load_revision(rt, asset_id, revision, not_found=True)
             stl = directory / "model.stl"
-            if not stl.is_file():
-                raise NotFound(
-                    f"Revision {rev} has no built model yet",
-                    hint="Call model_build first, then orientation_plan.",
-                )
             bed = _bed_for_target(rt, target)
             triangles, normals, areas = mesh_from_stl(stl)
             current = evaluate_orientation(triangles, normals, areas, np.eye(3), bed=bed)
@@ -117,25 +114,23 @@ def register(server: FastMCP, rt: Runtime) -> None:
             for index, row in enumerate(top, start=1):
                 row["rank"] = index
             best = top[0]
-            return {
-                "ok": True,
-                "writes_performed": False,
-                "asset_id": asset_id,
-                "revision": rev,
-                "target": target or None,
-                "bed_mm": list(bed) if bed else None,
-                "current": {
+            return tool_payload(
+                asset_id=asset_id,
+                revision=rev,
+                target=target or None,
+                bed_mm=list(bed) if bed else None,
+                current={
                     "score": current["score"],
                     "fits_bed": current["fits_bed"],
                     "metrics": current["metrics"],
                 },
-                "recommended": best,
-                "candidates": top,
-                "hint": (
+                recommended=best,
+                candidates=top,
+                hint=(
                     "Rotate the part so the chosen down_axis becomes -Z (rotation is "
                     "applied as vertices @ rotation.T). Re-run printability_check after "
                     "reorienting; supports still need slicer settings."
                 ),
-            }
+            )
         except ValueError as exc:
             return tool_error(InvalidArgument(f"Could not inspect the mesh: {exc}"))

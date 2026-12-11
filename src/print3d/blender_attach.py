@@ -42,6 +42,12 @@ def read_token() -> str | None:
     return token or None
 
 
+def _unavailable(base: dict[str, Any], reason: str, error: str, hint: str | None) -> dict[str, Any]:
+    """A probe answer for a bridge that cannot be used, keeping the paths."""
+
+    return {**base, "available": False, "reason": reason, "error": error, "hint": hint}
+
+
 def _request(payload: dict[str, Any], *, port: int, timeout: float) -> dict[str, Any]:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
@@ -75,25 +81,18 @@ def probe(*, port: int = DEFAULT_PORT, timeout: float = 1.5) -> dict[str, Any]:
     try:
         reply = _request({"action": "ping"}, port=port, timeout=timeout)
     except AdapterUnavailable as exc:
-        return {
-            **base,
-            "available": False,
-            "reason": "unreachable",
-            "error": exc.message,
-            "hint": exc.hint,
-        }
+        return _unavailable(base, "unreachable", exc.message, exc.hint)
     if reply.get("addon") != ADDON_ID:
-        return {
-            **base,
-            "available": False,
-            "reason": "foreign_bridge",
-            "error": (f"Port {port} is answered by another bridge, not the Print3D addon"),
-            "hint": (
+        return _unavailable(
+            base,
+            "foreign_bridge",
+            f"Port {port} is answered by another bridge, not the Print3D addon",
+            (
                 "Close that Blender bridge, or set PRINT3D_BLENDER_PORT / "
                 "blender_scene(port=...) to a free port. Headless "
                 "blender_scene(action='build') is unaffected."
             ),
-        }
+        )
     return {
         **base,
         "available": True,

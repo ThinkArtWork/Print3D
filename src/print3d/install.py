@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,6 +69,7 @@ CLIENTS: tuple[Client, ...] = (
 )
 
 _BY_ID = {client.id: client for client in CLIENTS}
+_READ_HINT = "Fix or move the file, or pass --path to a new config."
 
 
 def entry() -> dict[str, Any]:
@@ -77,19 +79,24 @@ def entry() -> dict[str, Any]:
     }
 
 
-def _load(path: Path) -> dict[str, Any]:
+def _read(path: Path, loader: Callable[[str], Any]) -> Any:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise InvalidArgument(
-            f"cannot read {path}: {exc}",
-            hint="Fix or move the file, or pass --path to a new config.",
-        ) from None
+        return loader(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise InvalidArgument(f"cannot read {path}: {exc}", hint=_READ_HINT) from None
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data = _read(path, json.loads)
     if not isinstance(data, dict):
         raise InvalidArgument(f"{path} is not a JSON object")
     return data
+
+
+def _load_toml(path: Path) -> dict[str, Any]:
+    return _read(path, tomllib.loads)
 
 
 def _merge(data: dict[str, Any], *, key: str, remove: bool) -> tuple[dict[str, Any], str]:
@@ -117,18 +124,6 @@ def _merge(data: dict[str, Any], *, key: str, remove: bool) -> tuple[dict[str, A
 
 _TOML_HEADER_RE = re.compile(r"^\s*\[\s*mcp_servers\s*\.\s*print3d\s*\]\s*(?:#.*)?$")
 _TOML_TABLE_RE = re.compile(r"^\s*\[")
-
-
-def _load_toml(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise InvalidArgument(
-            f"cannot read {path}: {exc}",
-            hint="Fix or move the file, or pass --path to a new config.",
-        ) from None
 
 
 def _toml_string(value: str) -> str:
@@ -167,6 +162,24 @@ def _strip_toml_block(text: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def _payload(client: Client, target: Path, action: str, *, write: bool) -> dict[str, Any]:
+    return {
+        "client": client.id,
+        "name": client.name,
+        "path": str(target),
+        "action": action,
+        "entry": entry(),
+        "write": write,
+    }
+
+
+def _write(target: Path, text: str, payload: dict[str, Any]) -> None:
+    backup = _backup(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(target, text, mode=0o600)
+    payload["backup"] = str(backup) if backup else None
+
+
 def _install_toml(
     client: Client,
     target: Path,
@@ -202,20 +215,12 @@ def _install_toml(
                 "write": False,
                 "hint": "Re-run with --write --force to replace it, or --remove to delete it.",
             }
+    updated = _strip_toml_block(text)
     if remove:
         if not before:
-            return {
-                "client": client.id,
-                "name": client.name,
-                "path": str(target),
-                "action": "not present",
-                "entry": entry(),
-                "write": write,
-            }
-        updated = _strip_toml_block(text)
+            return _payload(client, target, "not present", write=write)
         action = "removed"
     else:
-        updated = _strip_toml_block(text)
         updated = updated.rstrip() + "\n\n" + _toml_block()
         action = "installed"
     try:
@@ -241,19 +246,9 @@ def _install_toml(
         raise InvalidArgument(
             f"refusing to write {target}: the print3d entry could not be verified"
         )
-    payload: dict[str, Any] = {
-        "client": client.id,
-        "name": client.name,
-        "path": str(target),
-        "action": action,
-        "entry": entry(),
-        "write": write,
-    }
+    payload = _payload(client, target, action, write=write)
     if write:
-        backup = _backup(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(target, updated, mode=0o600)
-        payload["backup"] = str(backup) if backup else None
+        _write(target, updated, payload)
     return payload
 
 
@@ -331,19 +326,9 @@ def install(
             details={"path": str(target), "current": before},
         )
     merged, action = _merge(data, key=client.key, remove=remove)
-    payload: dict[str, Any] = {
-        "client": client.id,
-        "name": client.name,
-        "path": str(target),
-        "action": action,
-        "entry": entry(),
-        "write": write,
-    }
+    payload = _payload(client, target, action, write=write)
     if write:
-        backup = _backup(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(target, json.dumps(merged, indent=2) + "\n", mode=0o600)
-        payload["backup"] = str(backup) if backup else None
+        _write(target, json.dumps(merged, indent=2) + "\n", payload)
     return payload
 
 

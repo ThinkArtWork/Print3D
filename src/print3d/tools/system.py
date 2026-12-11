@@ -14,10 +14,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="capabilities",
         description=(
-            "Report what this Print3D installation can do right now: cloud image-to-3D "
-            "providers (key present or not), CAD/render backends, slicer profiles and "
-            "printers, plus the adapters compiled in. Never returns API keys and never "
-            "writes files."
+            "Report available CAD/render backends, image providers, slicers, printers and"
+            " adapters. Read-only: never returns keys or writes files."
         ),
     )
     def capabilities() -> dict[str, Any]:
@@ -26,8 +24,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="system_status",
         description=(
-            "Report Print3D version, Python/platform, workspace paths, config/secrets "
-            "presence and job counters. Read-only: writes_performed is always false."
+            "Report version, platform, workspace paths, config/secrets presence and job"
+            " counters. Read-only."
         ),
     )
     def system_status() -> dict[str, Any]:

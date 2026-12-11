@@ -15,10 +15,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="design_rules",
         description=(
-            "Read manufacturer design limits for FDM or resin printing (minimum "
-            "wall, overhang, clearance, holes, ...). Every rule returned by default "
-            "has a published source URL; conservative internal defaults are withheld "
-            "unless include_defaults=true. Read-only."
+            "Read sourced FDM/resin design limits (minimum wall, overhang, clearance, holes);"
+            " include_defaults=true adds conservative internal defaults. Read-only."
         ),
     )
     def design_rules(process: str = "fdm", include_defaults: bool = False) -> dict[str, Any]:

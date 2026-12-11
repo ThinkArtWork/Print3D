@@ -6,7 +6,7 @@ from urllib.parse import quote
 import httpx
 
 from .errors import AdapterUnavailable
-from .printer_http import _HttpPrinter
+from .printer_http import _HttpPrinter, _octoprint_state
 from .printer_state import DEFAULT_TIMEOUT_S, PrinterState
 
 _PRUSALINK_STATES = {
@@ -59,15 +59,8 @@ class PrusaLinkPrinter(_HttpPrinter):
                 ),
             )
 
-    def _client(self) -> httpx.Client:
-        return httpx.Client(
-            base_url=self.base_url,
-            timeout=self.timeout_s,
-            transport=self._transport,
-            headers={"Accept": "application/json"},
-            auth=httpx.DigestAuth(self.username, self.password),
-            follow_redirects=False,
-        )
+    def _client_auth(self) -> httpx.Auth | None:
+        return httpx.DigestAuth(self.username, self.password)
 
     def _file_path(self, filename: str) -> str:
         name = filename
@@ -113,31 +106,7 @@ class PrusaLinkPrinter(_HttpPrinter):
 
         printer = self._json(self._request("GET", "/api/printer"))
         job = self._json(self._request("GET", "/api/job"))
-        state_payload = printer.get("state") or {}
-        flags = state_payload.get("flags") or {}
-        if flags.get("printing"):
-            state = "printing"
-        elif flags.get("paused"):
-            state = "paused"
-        elif flags.get("error") or flags.get("closedOrError"):
-            state = "error"
-        elif flags.get("operational"):
-            state = "idle"
-        else:
-            state = str(state_payload.get("text") or "unknown").lower()
-        temps = printer.get("temperature") or {}
-        progress = (job.get("progress") or {}).get("completion")
-        file_payload = (job.get("job") or {}).get("file") or {}
-        return PrinterState(
-            online=True,
-            state=state,
-            detail=state_payload.get("text"),
-            filename=file_payload.get("name"),
-            progress=float(progress) / 100.0 if isinstance(progress, (int, float)) else None,
-            bed_temp=(temps.get("bed") or {}).get("actual"),
-            nozzle_temp=(temps.get("tool0") or {}).get("actual"),
-            raw={"printer": printer, "job": job, "legacy": True},
-        )
+        return PrinterState(**_octoprint_state(printer, job, ready="idle", legacy=True))
 
     def upload(self, path: Path, *, name: str) -> str:
         self._request(

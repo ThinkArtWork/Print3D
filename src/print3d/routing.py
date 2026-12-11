@@ -450,6 +450,13 @@ def decide(
             "hint": hint,
         }
 
+    signals = {
+        "acceptance": acceptance or None,
+        "decomposable": decomposable,
+        "reference": reference,
+        "editable": bool(editable),
+        "size_known": bool(size_known),
+    }
     return {
         "recommended": chosen,
         "confidence": confidence,
@@ -462,13 +469,7 @@ def decide(
             "options": options if ask_needed else [],
         },
         "next": next_step,
-        "signals": {
-            "acceptance": acceptance or None,
-            "decomposable": decomposable,
-            "reference": reference,
-            "editable": bool(editable),
-            "size_known": bool(size_known),
-        },
+        "signals": signals,
         "availability": availability,
         "fallback": fallback,
         "unblock": unblock,
@@ -478,13 +479,7 @@ def decide(
             "recommended": chosen,
             "confidence": confidence,
             **({"fallback": True, "intended": intent} if fallback else {}),
-            "signals": {
-                "acceptance": acceptance or None,
-                "decomposable": decomposable,
-                "reference": reference,
-                "editable": bool(editable),
-                "size_known": bool(size_known),
-            },
+            "signals": signals,
         },
     }
 

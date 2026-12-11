@@ -39,18 +39,13 @@ def probe_providers(cfg: LoadedConfig, secrets: Secrets) -> dict[str, Any]:
     for provider_id, entry in sorted(config.providers.cloud.items()):
         adapter = str(entry.get("adapter", provider_id)).strip().lower().replace("-", "_")
         if adapter == "hunyuan":
-            secret_id = os.environ.get(str(entry.get("secret_id_env") or "")) or (
-                secrets.provider_field(provider_id, "secret_id")
-            )
-            secret_key = os.environ.get(str(entry.get("secret_key_env") or "")) or (
-                secrets.provider_field(provider_id, "secret_key")
-            )
+            env_id = os.environ.get(str(entry.get("secret_id_env") or ""))
+            secret_id = env_id or secrets.provider_field(provider_id, "secret_id")
+            secret_key = os.environ.get(
+                str(entry.get("secret_key_env") or "")
+            ) or secrets.provider_field(provider_id, "secret_key")
             has_key = bool(secret_id and secret_key)
-            key_source = (
-                "env"
-                if os.environ.get(str(entry.get("secret_id_env") or ""))
-                else ("secrets" if secret_id else None)
-            )
+            key_source = "env" if env_id else ("secrets" if secret_id else None)
         else:
             has_key = secrets.has_key(provider_id, api_key_env=entry.get("api_key_env"))
             key_source = secrets.key_source(provider_id, api_key_env=entry.get("api_key_env"))

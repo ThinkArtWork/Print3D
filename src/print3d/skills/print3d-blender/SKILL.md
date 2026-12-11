@@ -1,33 +1,26 @@
 ---
 name: print3d-blender
-description: Build, inspect, render and repair parametric 3D models with the Print3D Blender tools. Use when a request involves organic or sculpted shapes, bevelled or boolean geometry, a Cycles studio render, a turntable, an existing .blend file, or when build123d alone cannot express the shape.
+description: Build, inspect, render and repair models in Blender: organic or sculpted shapes, booleans, Cycles renders, turntables, .blend files, when build123d cannot express the shape.
 ---
 
 # Print3D Blender skill
-
-`blender_scene` is one entry point with four actions: `build`, `inspect`,
-`rollback`, `attach`. It is the only Blender build entry point in this version;
-there is no separate flat tool name.
+`blender_scene` is the only Blender build entry point; actions: `build`,
+`inspect`, `rollback`, `attach` (plus `ops`, `cancel`).
 
 ## Contract for `action="build"`
 
-- `script` is Python that runs inside `blender -b --factory-startup`.
-  Allowed imports: `bpy`, `bmesh`, `mathutils`, `math`, `random`, `re`, `json`,
-  `itertools`, `functools`, `sys`.
-- `ops=[{"op": ...}, ...]` is the reviewed alternative to `script`: it compiles
-  to the same bpy code, so the safety check, export, repair, render and
-  revisions are identical. `blender_scene(action="ops")` returns the live verb
-  table with keys, defaults and one runnable example per verb. Use `ops` when
-  it covers the part; keep `script` for vertex-level edits, imported meshes and
-  anything the table cannot express.
-- Pass exactly one of `script` or `ops`, never both.
-- Units are millimetres: one Blender unit is one millimetre.
-- Base the part on `z = 0`; keep one closed mesh (or a clearly separated
-  assembly) and avoid loose geometry.
-- Export happens after the script: every mesh object is written to `model.stl`
-  and `model.glb`. Do not call `bpy.ops.wm.stl_export` yourself.
-- `confirm` is `BLENDER <name>` for a new asset or `BLENDER <asset_id>` to add
-  a revision.
+- `script`: Python run in `blender -b --factory-startup`. Allowed imports:
+  `bpy`, `bmesh`, `mathutils`, `math`, `random`, `re`, `json`, `itertools`,
+  `functools`, `sys`.
+- `ops=[{"op": ...}]`: reviewed alternative compiled to the same bpy code, so
+  checks/export/repair/render/revisions are identical; `action="ops"` returns
+  the verb table (keys, defaults, runnable example). Prefer `ops`; keep `script`
+  for vertex edits, imported meshes and anything the table cannot express.
+- Pass exactly one of `script`/`ops`. Units: mm (1 Blender unit = 1 mm), base
+  `z=0`, one closed mesh (or a clearly separated assembly), no loose geometry.
+- Export happens after the script: every mesh object -> `model.stl` +
+  `model.glb`; never call `bpy.ops.wm.stl_export` yourself.
+- `confirm`: `BLENDER <name>` (new asset) or `BLENDER <asset_id>` (revision).
 
 ### Example op program
 
@@ -40,125 +33,81 @@ there is no separate flat tool name.
 ]
 ```
 
-The result is a normal revision whose stored `model.py` is the generated bpy
-script, so `inspect`, `rollback` and `attach` work unchanged.
-
-## What the build returns
-
-- `facts`: objects, vertices, triangles, bounding box, hidden objects.
-- `checks`: watertight, boundary/non-manifold edges, volume.
-- `evidence`: geometry verdict, printability, and optional `spec` verdict.
-- `render`: engine, views, seconds and PNG paths. Default `render="views"`
-  (Cycles, 400x300, four orthographic views); `hero` is one larger shot,
-  `turntable` adds an orbit GIF, `none` skips rendering.
-- `scene.blend` is archived for `action="inspect"` and repair.
+Stored `model.py` is the generated script, so `inspect`/`rollback`/`attach` work
+unchanged. A build returns `facts`, `checks`, `evidence`, render paths (default
+`render="views"`: Cycles 400x300, four orthographic views; `hero`, `turntable`
+GIF, `none`) and an archived `scene.blend`.
 
 ## Stage 0 — draft before dimensions
-
-Draft the part before writing numbers:
-
-- Agree on the overall size range, the unit (millimetres), how it splits into
-  parts, the interface list and the acceptance gate.
-- In this stage do **not** report millimetre precision, count triangles or run
-  `printability_check` to draw conclusions. Proportions and part boundaries are
-  enough.
-- Never invent a number the spec does not contain. If a dimension, clearance or
-  overlap is missing, ask for it instead of choosing one.
-- A draft is done when the scope, units, interfaces and gate are written down,
-  not when the mesh looks right.
+First agree size range, mm units, part split, interfaces and acceptance gate.
+Do not report millimetre precision, count triangles or conclude from
+`printability_check`; never invent a number the spec lacks — ask. A draft is
+done when scope, units, interfaces and gate are written, not when the mesh looks
+right.
 
 ## Workflow
-
-1. Sketch the part as an `ops` program, or a script when the table cannot
-   express it.
+1. Sketch an `ops` program, or a script where the table cannot express it.
 2. `blender_scene(action="build", ...)`, then look at the rendered views.
-3. If the part is wrong, edit the script and build a new revision.
-4. `blender_scene(action="inspect", asset_id=...)` to read facts and evidence.
-5. `blender_scene(action="rollback", asset_id=..., revision="v00N",
-   confirm="ROLLBACK <asset_id>")` re-opens a good revision and closes
-   later built ones.
-6. Slice with `slice(action="plan", ...)` then `slice(action="run", ...)`.
+3. Wrong: edit and build a new revision; `action="inspect"` reads facts and
+   evidence.
+4. `action="rollback", revision="v00N", confirm="ROLLBACK <asset_id>"` re-opens
+   a good revision and closes later built ones.
+5. `slice(action="plan")`, then `slice(action="run")`.
 
 ## Optional live GUI
-
-`action="attach"` pings a Blender GUI running the bundled Print3D Bridge addon
-(`print3d.blender_addon`) on `127.0.0.1:9876`. The addon writes a one-time
-token to `~/.print3d/bridge-token` (override with
-`PRINT3D_BLENDER_TOKEN_FILE`) and checks it on every execution; it only accepts
-loopback peers. The client also verifies the bridge identity and returns
-`available=false, reason="foreign_bridge"` when another bridge owns the port.
-With no bridge it returns `available=false`, and build stays headless. A
-scriptless `attach` is a read-only probe and needs no confirmation. Passing
-`script=` or `ops=` executes in the live session and writes a screenshot, so it
-requires `confirm="ATTACH <port>"`; the result reports `writes_performed=true`
-once execution happened. Only attach when the user asks to drive a session they
-have open; never require a GUI for a normal build.
+`action="attach"` pings the bundled Print3D Bridge addon on `127.0.0.1:9876`:
+loopback only, verifies identity, reports `reason="foreign_bridge"` if another
+bridge owns the port. Scriptless attach is a read-only probe; `script=`/`ops=`
+runs in the live session, writes a screenshot and needs `confirm="ATTACH <port>"`
+(`writes_performed=true`). Attach only to drive a session the user has open;
+normal builds never need a GUI.
 
 ## Measurement traps
-
-- A bounding-box overlap is not a real interference. `model_assembly` reports
-  `interference_volume_mm3` from the triangles; read that, not the overlap.
-- Sampled clearance overestimates the gap between two large parallel surfaces.
-  Interpenetration is exact; a measured gap is an estimate.
-- Only the pairs you list are checked. Unlisted relationships are not "clear",
-  they are simply unchecked.
-- A taper is not a scale: move the top vertices to the centre line and merge
-  them (`remove_doubles`), or the tip is a degraded flat cap.
+- A bbox overlap is not interference: read `interference_volume_mm3` from
+  `model_assembly`. Sampled clearance overestimates gaps between large parallel
+  surfaces; interpenetration is exact, a gap is an estimate.
+- Only the pairs you list are checked; unlisted ones are unchecked, not clear.
+- A taper is not a scale: move top vertices to the centre line and merge them,
+  or the tip is a degraded flat cap.
 - In headless builds avoid context-dependent `bpy.ops`; edit `bmesh` or mesh
-  data directly and keep `bpy.ops` for cases you have tested.
-- A part that is overlapped, floating or interpenetrating is a geometry fact.
-  Whether it carries load is a design question the script cannot answer.
+  data directly. Overlap/interpenetration is a geometry fact; whether it carries
+  load is a design question the script cannot answer.
 
 ## Safety and honesty
-
-- The script is checked before execution; errors abort before Blender starts.
-- Render failure never fails the build: read `render.error` and keep going.
-- Blender is an escape hatch, not a measurement device. Use `model_measure`
-  and `model_validate` for dimensions; Blender facts are mesh evidence only.
-- Do not claim a part is printable from a render. Use `printability_check`,
-  then a slice.
+- The script is checked before execution and errors abort before Blender
+  starts; render failure never fails the build — read `render.error`.
+- Blender is an escape hatch, not a measurement device: use `model_measure` and
+  `model_validate` for dimensions, and `printability_check` (then a slice)
+  before claiming a part is printable. Never claim it from a render.
 
 ## Starter templates
-
-Each block builds one closed part in millimetres with its base at `z = 0`.
-Copy it into `script`, keep or edit the constants, and apply the same pattern
-to the user's dimensions. They are intentionally plain `bpy` so they inspect
-and render with the default pipeline.
+Each block builds one closed mm part with base at `z = 0`; copy it into
+`script`, edit constants, apply the pattern to the user's dimensions.
 
 ### Template: open-top enclosure
 
 ```python
 import bpy
 
-OUTER = (90.0, 60.0, 35.0)  # x, y, z
-WALL = 2.4
-FLOOR = 2.0
+OUTER, WALL, FLOOR = (90.0, 60.0, 35.0), 2.4, 2.0
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, OUTER[2] / 2))
-shell = bpy.context.object
-shell.name = "enclosure"
-shell.scale = OUTER
-bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+def cube(name, scale, at):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=at)
+    o = bpy.context.object
+    o.name, o.scale = name, scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    return o
 
-bpy.ops.mesh.primitive_cube_add(
-    size=1.0,
-    location=(0.0, 0.0, FLOOR + (OUTER[2] - FLOOR) / 2),
-)
-cavity = bpy.context.object
-cavity.name = "cavity"
-cavity.scale = (
-    OUTER[0] - 2 * WALL,
-    OUTER[1] - 2 * WALL,
-    OUTER[2] - FLOOR + 1.0,
-)
-bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+def cut(target, tool):
+    m = target.modifiers.new("cut", "BOOLEAN")
+    m.operation, m.object = "DIFFERENCE", tool
+    bpy.context.view_layer.objects.active = target
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    bpy.data.objects.remove(tool, do_unlink=True)
 
-cut = shell.modifiers.new("cavity", "BOOLEAN")
-cut.operation = "DIFFERENCE"
-cut.object = cavity
-bpy.context.view_layer.objects.active = shell
-bpy.ops.object.modifier_apply(modifier=cut.name)
-bpy.data.objects.remove(cavity, do_unlink=True)
+shell = cube("enclosure", OUTER, (0.0, 0.0, OUTER[2] / 2))
+cavity = cube("cavity", (OUTER[0] - 2 * WALL, OUTER[1] - 2 * WALL, OUTER[2] - FLOOR + 1.0), (0.0, 0.0, FLOOR + (OUTER[2] - FLOOR) / 2))
+cut(shell, cavity)
 ```
 
 ### Template: chamfered knob
@@ -166,36 +115,18 @@ bpy.data.objects.remove(cavity, do_unlink=True)
 ```python
 import bpy
 
-DIAMETER = 38.0
-HEIGHT = 22.0
-CHAMFER = 1.2
-SHAFT = 6.0
-
-bpy.ops.mesh.primitive_cylinder_add(
-    vertices=64,
-    radius=DIAMETER / 2,
-    depth=HEIGHT,
-    location=(0.0, 0.0, HEIGHT / 2),
-)
+DIAMETER, HEIGHT, CHAMFER, SHAFT = 38.0, 22.0, 1.2, 6.0
+bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=DIAMETER / 2, depth=HEIGHT, location=(0.0, 0.0, HEIGHT / 2))
 knob = bpy.context.object
-knob.name = "knob"
-bevel = knob.modifiers.new("chamfer", "BEVEL")
-bevel.width = CHAMFER
-bevel.segments = 3
+bevel = knob.modifiers.new("bevel", "BEVEL")
+bevel.width, bevel.segments = CHAMFER, 3
 bpy.context.view_layer.objects.active = knob
 bpy.ops.object.modifier_apply(modifier=bevel.name)
 
-bpy.ops.mesh.primitive_cylinder_add(
-    vertices=48,
-    radius=SHAFT / 2,
-    depth=HEIGHT + 2.0,
-    location=(0.0, 0.0, HEIGHT / 2 - 1.0),
-)
+bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=SHAFT / 2, depth=HEIGHT + 2.0, location=(0.0, 0.0, HEIGHT / 2 - 1.0))
 shaft = bpy.context.object
-shaft.name = "shaft_slot"
 cut = knob.modifiers.new("shaft", "BOOLEAN")
-cut.operation = "DIFFERENCE"
-cut.object = shaft
+cut.operation, cut.object = "DIFFERENCE", shaft
 bpy.context.view_layer.objects.active = knob
 bpy.ops.object.modifier_apply(modifier=cut.name)
 bpy.data.objects.remove(shaft, do_unlink=True)
@@ -206,47 +137,32 @@ bpy.data.objects.remove(shaft, do_unlink=True)
 ```python
 import bpy
 
-WIDTH = 60.0
-FLANGE = 40.0
-THICK = 5.0
-HOLE = 6.6
-HOLE_INSET = 10.0
+WIDTH, FLANGE, THICK, HOLE, HOLE_INSET = 60.0, 40.0, 5.0, 6.6, 10.0
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, THICK / 2))
-base = bpy.context.object
-base.name = "bracket_base"
-base.scale = (WIDTH, FLANGE, THICK)
-bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+def cube(name, scale, at):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=at)
+    o = bpy.context.object
+    o.name, o.scale = name, scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    return o
 
-# Drill the base before joining: booleans on a self-overlapping joined shell
+def boolean(target, tool, op="DIFFERENCE"):
+    m = target.modifiers.new("bool", "BOOLEAN")
+    m.operation, m.object = op, tool
+    bpy.context.view_layer.objects.active = target
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    bpy.data.objects.remove(tool, do_unlink=True)
+
+base = cube("bracket_base", (WIDTH, FLANGE, THICK), (0.0, 0.0, THICK / 2))
+
+# Drill the base before joining: a boolean on a self-overlapping joined shell
 # can remove the whole mesh in Blender's exact solver.
 for x in (-WIDTH / 2 + HOLE_INSET, WIDTH / 2 - HOLE_INSET):
-    bpy.ops.mesh.primitive_cylinder_add(
-        vertices=40,
-        radius=HOLE / 2,
-        depth=THICK + 4.0,
-        location=(x, -FLANGE / 2 + HOLE_INSET, THICK / 2),
-    )
-    drill = bpy.context.object
-    cut = base.modifiers.new("hole", "BOOLEAN")
-    cut.operation = "DIFFERENCE"
-    cut.object = drill
-    bpy.context.view_layer.objects.active = base
-    bpy.ops.object.modifier_apply(modifier=cut.name)
-    bpy.data.objects.remove(drill, do_unlink=True)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=40, radius=HOLE / 2, depth=THICK + 4.0, location=(x, -FLANGE / 2 + HOLE_INSET, THICK / 2))
+    boolean(base, bpy.context.object)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -FLANGE / 2 + THICK / 2, FLANGE / 2))
-wall = bpy.context.object
-wall.name = "bracket_wall"
-wall.scale = (WIDTH, THICK, FLANGE)
-bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-
-union = base.modifiers.new("union", "BOOLEAN")
-union.operation = "UNION"
-union.object = wall
-bpy.context.view_layer.objects.active = base
-bpy.ops.object.modifier_apply(modifier=union.name)
-bpy.data.objects.remove(wall, do_unlink=True)
+wall = cube("bracket_wall", (WIDTH, THICK, FLANGE), (0.0, -FLANGE / 2 + THICK / 2, FLANGE / 2))
+boolean(base, wall, "UNION")
 ```
 
 ### Template: snap-on cable clip
@@ -254,41 +170,26 @@ bpy.data.objects.remove(wall, do_unlink=True)
 ```python
 import bpy
 
-LENGTH = 26.0
-WIDTH = 22.0
-HEIGHT = 14.0
-CABLE = 7.0
-SLOT = 4.0
+LENGTH, WIDTH, HEIGHT, CABLE, SLOT = 26.0, 22.0, 14.0, 7.0, 4.0
+
+def cut(target, tool):
+    m = target.modifiers.new("cut", "BOOLEAN")
+    m.operation, m.object = "DIFFERENCE", tool
+    bpy.context.view_layer.objects.active = target
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    bpy.data.objects.remove(tool, do_unlink=True)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, HEIGHT / 2))
 clip = bpy.context.object
-clip.name = "cable_clip"
-clip.scale = (LENGTH, WIDTH, HEIGHT)
+clip.name, clip.scale = "cable_clip", (LENGTH, WIDTH, HEIGHT)
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
 
-bpy.ops.mesh.primitive_cylinder_add(
-    vertices=48,
-    radius=CABLE / 2,
-    depth=LENGTH + 4.0,
-    rotation=(0.0, 1.5707963, 0.0),
-    location=(0.0, 0.0, HEIGHT / 2 + CABLE / 4),
-)
-bore = bpy.context.object
-cut = clip.modifiers.new("bore", "BOOLEAN")
-cut.operation = "DIFFERENCE"
-cut.object = bore
-bpy.context.view_layer.objects.active = clip
-bpy.ops.object.modifier_apply(modifier=cut.name)
-bpy.data.objects.remove(bore, do_unlink=True)
+bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=CABLE / 2, depth=LENGTH + 4.0, rotation=(0.0, 1.5707963, 0.0), location=(0.0, 0.0, HEIGHT / 2 + CABLE / 4))
+cut(clip, bpy.context.object)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, HEIGHT - SLOT / 2 + 2.0))
 slot = bpy.context.object
 slot.scale = (SLOT, WIDTH + 2.0, HEIGHT)
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-cut = clip.modifiers.new("slot", "BOOLEAN")
-cut.operation = "DIFFERENCE"
-cut.object = slot
-bpy.context.view_layer.objects.active = clip
-bpy.ops.object.modifier_apply(modifier=cut.name)
-bpy.data.objects.remove(slot, do_unlink=True)
+cut(clip, slot)
 ```

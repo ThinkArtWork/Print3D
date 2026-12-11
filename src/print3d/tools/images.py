@@ -172,9 +172,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="image",
         description=(
-            "Image entry point: action=generate|import. generate calls a paid image "
-            "endpoint (confirm='IMAGE <name>'); import registers a local image "
-            "(confirm='IMPORT <name>'). Both write workspace files."
+            "Image entry point: action=generate|import. generate calls a paid endpoint"
+            " (confirm='IMAGE <name>'); import registers a local image (confirm='IMPORT"
+            " <name>'). Both write files."
         ),
     )
     def image(
@@ -186,13 +186,6 @@ def register(server: FastMCP, rt: Runtime) -> None:
         path: str = "",
         confirm: str = "",
     ) -> Any:
-        return dispatch(
-            rt,
-            action,
-            name,
-            prompt,
-            provider=provider,
-            size=size,
-            path=path,
-            confirm=confirm,
-        )
+        params = dict(locals())
+        params.pop("rt", None)
+        return dispatch(rt, **params)

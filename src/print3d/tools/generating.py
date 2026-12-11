@@ -58,6 +58,8 @@ _VIEW_SUFFIXES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
+_BLENDER_POLICY_ERROR = "The bpy script failed safety checks; nothing was executed"
+_FIT_POLICY_ERROR = "The generated fit script failed safety checks; nothing was executed"
 
 
 def _normalise_views(images: list[Any], slots: tuple[str, ...]) -> list[tuple[str, Path]]:
@@ -97,6 +99,120 @@ def _normalise_views(images: list[Any], slots: tuple[str, ...]) -> list[tuple[st
     return ordered
 
 
+def _generation_mode(prompt: str, image: str) -> str:
+    return "both" if prompt.strip() and image else ("image" if image else "text")
+
+
+def _provider_entry(rt: Runtime, section: str, provider: str) -> dict[str, Any]:
+    """Resolve one ``providers.<section>`` entry, keeping each route's own advice."""
+
+    entries = getattr(rt.loaded.config.providers, section)
+    entry = entries.get(provider)
+    if entry is None:
+        hint = (
+            "Add providers.cloud.<id> to config.json; `print3d config` shows the file."
+            if section == "cloud"
+            else (
+                "Add providers.local.<id> to config.json with command/args; "
+                "run `print3d config` to see the current file."
+            )
+        )
+        raise InvalidArgument(
+            f"Unknown {section} provider: {provider}",
+            hint=hint,
+            details={"configured": sorted(entries)},
+        )
+    if not entry.get("enabled", True):
+        raise AdapterUnavailable(
+            f"{section.capitalize()} provider {provider!r} is disabled",
+            hint=f"Set providers.{section}.<id>.enabled to true.",
+        )
+    return entry
+
+
+def _fit_options(
+    size_mm: list[float] | None,
+    max_dimension_mm: float,
+    max_triangles: int,
+    *,
+    required: bool = False,
+) -> tuple[Any, float, int]:
+    """Validate the size and triangle options shared by generate(cloud) and mesh_fit."""
+
+    try:
+        exact, uniform = (
+            target_spec(size_mm, max_dimension_mm)
+            if (required or size_mm or max_dimension_mm)
+            else (None, 0.0)
+        )
+    except ValueError as exc:
+        raise InvalidArgument(
+            str(exc),
+            hint=(
+                "Use size_mm=[x,y,z] for an exact envelope, or max_dimension_mm "
+                "for uniform scaling."
+            ),
+        ) from None
+    triangles = int(max_triangles)
+    if not 1_000 <= triangles <= 400_000:
+        raise InvalidArgument(
+            "max_triangles must be between 1000 and 400000",
+            details={"max_triangles": max_triangles},
+        )
+    return exact, uniform, triangles
+
+
+def _viewer(rt: Runtime, assets: AssetStore, asset_id: str, revision: str) -> dict[str, Any]:
+    """Best-effort viewer payload for one built revision."""
+    return _asset_viewer(rt, assets, assets.load(asset_id), selected=revision)
+
+
+def _script_issues(script: str, *, message: str) -> list[Any]:
+    """Run the static Blender policy check and raise on any blocking error."""
+    issues = check_blender_script(script)
+    errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
+    if errors:
+        raise InvalidArgument(message, details={"issues": errors})
+    return issues
+
+
+def _reference_meta(
+    rt: Runtime,
+    image_path: Path | None,
+    entries: list[tuple[str, Path]],
+    *,
+    mode: str = "",
+    relative: bool = False,
+) -> dict[str, Any] | None:
+    """Reference image metadata; ``relative`` stores workspace paths (Blender assets)."""
+    if image_path is None:
+        return None
+    source = rt.workspace.rel(image_path) if relative else str(image_path)
+    meta: dict[str, Any] = {"source_path": source}
+    if mode:
+        meta["mode"] = mode
+    if entries:
+        meta["views"] = [
+            {
+                "view": view,
+                "file": f"reference-{view}{path.suffix.lower()}",
+                "source_path": rt.workspace.rel(path) if relative else str(path),
+            }
+            for view, path in entries
+        ]
+    return meta
+
+
+def _provider_secret(
+    rt: Runtime, entry: dict[str, Any], provider: str, field: str
+) -> str | None:
+    """Resolve a provider secret from its ``*_env`` variable, then secrets.json."""
+    env = str(entry.get(f"{field}_env") or "")
+    return (os.environ.get(env) if env else None) or rt.secrets.provider_field(
+        provider, field
+    )
+
+
 def generate_cloud(
     rt: Runtime,
     provider: str,
@@ -127,34 +243,10 @@ def generate_cloud(
             "Multi-view generation takes view images only",
             hint="Remove prompt/image, or send a single reference image instead.",
         )
-    try:
-        exact, uniform = (
-            target_spec(size_mm, max_dimension_mm) if (size_mm or max_dimension_mm) else (None, 0.0)
-        )
-    except ValueError as exc:
-        raise InvalidArgument(
-            str(exc),
-            hint="Use size_mm=[x,y,z] for an exact envelope, or max_dimension_mm for uniform scaling.",
-        ) from None
-    if not 1_000 <= int(max_triangles) <= 400_000:
-        raise InvalidArgument(
-            "max_triangles must be between 1000 and 400000",
-            details={"max_triangles": max_triangles},
-        )
+    exact, uniform, max_triangles = _fit_options(size_mm, max_dimension_mm, max_triangles)
     fit_requested = bool(exact or uniform)
 
-    entry = rt.loaded.config.providers.cloud.get(provider)
-    if entry is None:
-        raise InvalidArgument(
-            f"Unknown cloud provider: {provider}",
-            hint="Add providers.cloud.<id> to config.json; `print3d config` shows the file.",
-            details={"configured": sorted(rt.loaded.config.providers.cloud)},
-        )
-    if not entry.get("enabled", True):
-        raise AdapterUnavailable(
-            f"Cloud provider {provider!r} is disabled",
-            hint="Set providers.cloud.<id>.enabled to true.",
-        )
+    entry = _provider_entry(rt, "cloud", provider)
     adapter = str(entry.get("adapter") or provider).strip().lower().replace("-", "_")
 
     image_path: Path | None = None
@@ -184,12 +276,8 @@ def generate_cloud(
                 )
 
     api_key = rt.secrets.provider_key(provider, api_key_env=entry.get("api_key_env"))
-    secret_id = os.environ.get(str(entry.get("secret_id_env") or "")) or (
-        rt.secrets.provider_field(provider, "secret_id")
-    )
-    secret_key = os.environ.get(str(entry.get("secret_key_env") or "")) or (
-        rt.secrets.provider_field(provider, "secret_key")
-    )
+    secret_id = _provider_secret(rt, entry, provider, "secret_id")
+    secret_key = _provider_secret(rt, entry, provider, "secret_key")
     if adapter == "tripo" and not api_key:
         raise AdapterUnavailable(
             "No Tripo API key",
@@ -218,11 +306,7 @@ def generate_cloud(
     scale = float(raw_scale)
     budget = float(timeout_s or entry.get("timeout_s") or 600)
     poll_interval = float(entry.get("poll_interval_s") or 3.0)
-    mode = (
-        "multiview"
-        if views
-        else ("both" if prompt.strip() and image else ("image" if image else "text"))
-    )
+    mode = "multiview" if views else _generation_mode(prompt, image)
 
     def work(job_id: str) -> dict[str, Any]:
         client = build_provider(
@@ -272,7 +356,9 @@ def generate_cloud(
                     f"{provider} finished without a model URL",
                     details={"task_id": task_id},
                 )
-            raw, suffix = download_model(task.model_url)
+            raw, suffix = download_model(
+                task.model_url, allow_private=bool(entry.get("allow_private"))
+            )
             stl = to_stl(raw, suffix, scale=scale)
             staging = rt.workspace.safe_path(f"cache/cloud/{job_id}", create_parents=True)
             stl_path = staging / "model.stl"
@@ -327,8 +413,7 @@ def generate_cloud(
                 }
 
             checks = stats_for_stl(stl_path)
-            checks["engine"] = f"cloud:{provider}"
-            checks["provider_task"] = task_id
+            checks.update(engine=f"cloud:{provider}", provider_task=task_id)
             if views_check:
                 checks["views_check"] = views_check
             if views:
@@ -343,45 +428,15 @@ def generate_cloud(
                 prompt=prompt,
                 model=f"cloud:{provider}",
                 modeler="cloud",
-                usage={
-                    "provider": provider,
-                    "task_id": task_id,
-                    "credits": task.credits,
-                },
+                usage={"provider": provider, "task_id": task_id, "credits": task.credits},
                 checks=checks,
                 reference=image_path,
-                reference_meta=(
-                    {
-                        "source_path": str(image_path),
-                        "mode": mode,
-                        **(
-                            {
-                                "views": [
-                                    {
-                                        "view": view,
-                                        "file": f"reference-{view}{path.suffix.lower()}",
-                                        "source_path": str(path),
-                                    }
-                                    for view, path in views
-                                ]
-                            }
-                            if views
-                            else {}
-                        ),
-                    }
-                    if image_path
-                    else None
-                ),
+                reference_meta=_reference_meta(rt, image_path, views, mode=mode),
                 artifacts=artifacts,
                 kind="cloud",
                 status="built",
             )
-            viewer = _asset_viewer(
-                rt,
-                assets,
-                assets.load(manifest["asset_id"]),
-                selected=record["revision"],
-            )
+            viewer = _viewer(rt, assets, manifest["asset_id"], record["revision"])
             return {
                 "asset_id": manifest["asset_id"],
                 "name": name,
@@ -442,23 +497,9 @@ def generate_local(
             hint="Local providers are text-to-3D, image-to-3D, or both.",
         )
 
-    entry = rt.loaded.config.providers.local.get(provider)
-    if entry is None:
-        raise InvalidArgument(
-            f"Unknown local provider: {provider}",
-            hint=(
-                "Add providers.local.<id> to config.json with command/args; "
-                "run `print3d config` to see the current file."
-            ),
-            details={"configured": sorted(rt.loaded.config.providers.local)},
-        )
-    if not entry.get("enabled", True):
-        raise AdapterUnavailable(
-            f"Local provider {provider!r} is disabled",
-            hint="Set providers.local.<id>.enabled to true.",
-        )
+    entry = _provider_entry(rt, "local", provider)
 
-    mode = "both" if prompt.strip() and image else ("image" if image else "text")
+    mode = _generation_mode(prompt, image)
     declared = str(entry.get("mode") or "both")
     if declared not in {"text", "image", "both"}:
         raise ConfigError(
@@ -518,17 +559,12 @@ def generate_local(
             usage={"command": result.command, "duration_s": round(result.duration_s, 2)},
             checks=checks,
             reference=image_path,
-            reference_meta=({"source_path": str(image_path), "mode": mode} if image_path else None),
+            reference_meta=_reference_meta(rt, image_path, [], mode=mode),
             artifacts={"model.stl": Path(result.mesh)},
             kind="local",
             status="built",
         )
-        viewer = _asset_viewer(
-            rt,
-            assets,
-            assets.load(manifest["asset_id"]),
-            selected=record["revision"],
-        )
+        viewer = _viewer(rt, assets, manifest["asset_id"], record["revision"])
         return {
             "asset_id": manifest["asset_id"],
             "name": name,
@@ -645,24 +681,12 @@ def dispatch(
             max_triangles=max_triangles,
         )
     return generate_local(
-        rt,
-        provider,
-        name,
-        confirm,
-        prompt=prompt,
-        image=image,
-        timeout_s=timeout_s,
+        rt, provider, name, confirm, prompt=prompt, image=image, timeout_s=timeout_s
     )
 
 
 def scene_attach(rt: Runtime, script: str, port: int, *, confirm: str = "") -> dict[str, Any]:
-    issues = check_blender_script(script) if script else []
-    errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
-    if errors:
-        raise InvalidArgument(
-            "The bpy script failed safety checks; nothing was executed",
-            details={"issues": errors},
-        )
+    issues = _script_issues(script, message=_BLENDER_POLICY_ERROR) if script else []
     if script:
         confirm_or_raise(confirm, f"ATTACH {port}")
     info = blender_attach.probe(port=port)
@@ -846,55 +870,6 @@ def _reference_preamble(entries: list[tuple[str, Path]]) -> str:
     )
 
 
-def _background_build_work(
-    build: Callable[..., dict[str, Any]],
-    runner: JobRunner,
-    script: str,
-    confirm: str,
-    *,
-    name: str,
-    asset_id: str,
-    image: str,
-    blender_path: str,
-    timeout_s: int,
-    spec: dict[str, Any] | None,
-    render: str,
-    save_blend: bool,
-    route: dict[str, Any] | None,
-    images: list[Any] | None = None,
-) -> Callable[[str], dict[str, Any]]:
-    """Wrap a Blender build so a background job can be cancelled and reported."""
-
-    def work(worker_job_id: str) -> dict[str, Any]:
-        result = build(
-            script,
-            confirm,
-            name=name,
-            asset_id=asset_id,
-            image=image,
-            blender_path=blender_path,
-            timeout_s=timeout_s,
-            spec=spec,
-            render=render,
-            save_blend=save_blend,
-            route=route,
-            images=images,
-            cancel=runner.event(worker_job_id),
-        )
-        if not result.get("ok"):
-            error = result.get("error")
-            if isinstance(error, dict):
-                message = str(error.get("message") or "Blender build failed")
-                hint = error.get("hint")
-            else:
-                message = str(error or "Blender build failed")
-                hint = result.get("hint")
-            raise Print3DError(message, hint=hint)
-        return result
-
-    return work
-
-
 def scene_dispatch(
     rt: Runtime,
     build: Callable[..., dict[str, Any]],
@@ -943,42 +918,39 @@ def scene_dispatch(
         }
     script = _build_script(script, ops, action)
     if action == "build":
+        options: dict[str, Any] = {
+            "name": name,
+            "asset_id": asset_id,
+            "image": image,
+            "blender_path": blender_path,
+            "timeout_s": timeout_s,
+            "spec": spec,
+            "render": render,
+            "save_blend": save_blend,
+            "route": route,
+            "images": images,
+        }
         if not background:
-            return build(
-                script,
-                confirm,
-                name=name,
-                asset_id=asset_id,
-                image=image,
-                blender_path=blender_path,
-                timeout_s=timeout_s,
-                spec=spec,
-                render=render,
-                save_blend=save_blend,
-                route=route,
-                images=images,
-            )
+            return build(script, confirm, **options)
+
+        def work(worker_job_id: str) -> dict[str, Any]:
+            result = build(script, confirm, cancel=runner.event(worker_job_id), **options)
+            if result.get("ok"):
+                return result
+            error = result.get("error")
+            if isinstance(error, dict):
+                message = str(error.get("message") or "Blender build failed")
+                hint = error.get("hint")
+            else:
+                message = str(error or "Blender build failed")
+                hint = result.get("hint")
+            raise Print3DError(message, hint=hint)
 
         runner = rt.runner or JobRunner(rt.store)
         rt.runner = runner
         job = runner.submit(
             "blender.build",
-            _background_build_work(
-                build,
-                runner,
-                script,
-                confirm,
-                name=name,
-                asset_id=asset_id,
-                image=image,
-                blender_path=blender_path,
-                timeout_s=timeout_s,
-                spec=spec,
-                render=render,
-                save_blend=save_blend,
-                route=route,
-                images=images,
-            ),
+            work,
             params={"asset_id": asset_id, "name": name, "revision": revision},
         )
         return {
@@ -1031,13 +1003,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
             confirm_or_raise(confirm, expected)
 
             render_options = render_spec(render) if render else None
-            issues = check_blender_script(script)
-            errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
-            if errors:
-                raise InvalidArgument(
-                    "The bpy script failed safety checks; nothing was executed",
-                    details={"issues": errors},
-                )
+            issues = _script_issues(script, message=_BLENDER_POLICY_ERROR)
 
             assets = AssetStore(rt.workspace)
             manifest = assets.load(asset_id) if asset_id else assets.create(name, kind="blender")
@@ -1096,21 +1062,12 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 modeler="blender",
                 checks={"policy": checks},
                 reference=image_path,
-                reference_meta=(
-                    {
-                        "source_path": rt.workspace.rel(image_path),
-                        "mode": "multiview",
-                        "views": [
-                            {
-                                "view": view,
-                                "file": f"reference-{view}{path.suffix.lower()}",
-                                "source_path": rt.workspace.rel(path),
-                            }
-                            for view, path in view_entries
-                        ],
-                    }
-                    if view_entries
-                    else ({"source_path": str(image_path)} if image_path else None)
+                reference_meta=_reference_meta(
+                    rt,
+                    image_path,
+                    view_entries,
+                    mode="multiview" if view_entries else "",
+                    relative=bool(view_entries),
                 ),
                 artifacts={
                     f"reference-{view}{path.suffix.lower()}": path for view, path in view_entries
@@ -1188,12 +1145,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 or assets.revision_dir(manifest["asset_id"], revision) / "model.stl"
             )
             pkg = evidence(stl_path, checks=result.checks, spec=spec_doc)
-            viewer = _asset_viewer(
-                rt,
-                assets,
-                assets.load(manifest["asset_id"]),
-                selected=revision,
-            )
+            viewer = _viewer(rt, assets, manifest["asset_id"], revision)
             routing = None
             if route_record:
                 latest = assets.revision_record(assets.load(manifest["asset_id"]), revision)
@@ -1223,15 +1175,11 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="blender_scene",
         description=(
-            "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build "
-            "runs bpy headless (script= or ops=[...]), exports STL/GLB, repairs open "
-            "geometry, renders views and records scene facts; background=True returns a "
-            "job_id, and action='cancel' with confirm='CANCEL <job_id>' stops it. "
-            "action='ops' lists verbs; op='bevel' returns one verb's keys and example. "
-            "action='attach' drives a GUI running the bridge (confirm='ATTACH <port>'); "
-            "rollback re-opens an earlier revision (confirm='ROLLBACK <asset_id>'); "
-            "inspect reads facts, checks and validation without work. spec= adds "
-            "evidence; images= attaches 2-4 reference views (front required)."
+            "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build runs"
+            " headless bpy (script= or ops=[...]), exports STL/GLB, repairs, renders, records"
+            " facts; background=True returns a job_id. Confirm: build 'BLENDER <name>',"
+            " 'ROLLBACK <asset_id>', 'ATTACH <port>', 'CANCEL <job_id>'. spec=/images= add"
+            " evidence; inspect and ops are read-only."
         ),
     )
     def blender_scene(
@@ -1255,45 +1203,19 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
         route: dict[str, Any] | None = None,
         images: list[Any] | None = None,
     ) -> dict[str, Any]:
-        return scene_dispatch(
-            rt,
-            blender_run,
-            action,
-            script=script,
-            ops=ops,
-            op=op,
-            name=name,
-            asset_id=asset_id,
-            confirm=confirm,
-            image=image,
-            blender_path=blender_path,
-            timeout_s=timeout_s,
-            render=render,
-            save_blend=save_blend,
-            spec=spec,
-            revision=revision,
-            port=port,
-            background=background,
-            job_id=job_id,
-            route=route,
-            images=images,
-        )
+        params = dict(locals())
+        params.pop("rt", None)
+        params.pop(blender_run.__name__, None)
+        return scene_dispatch(rt, blender_run, **params)
 
 
 def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="mesh_fit",
         description=(
-            "Fit an existing STL/GLB/OBJ mesh to a real millimetre size and turn "
-            "it into a versioned Print3D asset. This is the finishing step for "
-            "image-to-3D: keep the generated shape, repair it, scale it, seat it on "
-            "z=0, centre it, decimate to a preview-friendly triangle budget, then "
-            "export STL/GLB and a named viewer. Sizing is explicit: pass "
-            "size_mm=[x,y,z] for an exact envelope (non-uniform scale), or "
-            "max_dimension_mm=<longest side> to scale uniformly and preserve the "
-            "image proportions. Pass source= for a file path, or asset_id= (plus "
-            "optional revision=) to use an asset's stored model.stl. WRITES files "
-            "and runs Blender: confirm must be exactly 'FIT <name>'."
+            "Fit an STL/GLB/OBJ mesh to millimetres as a versioned asset: repair, scale, seat"
+            " on z=0, centre, decimate, export STL/GLB + viewer. size_mm=[x,y,z] or"
+            " max_dimension_mm=; source= or asset_id=. WRITES files: confirm='FIT <name>'."
         ),
     )
     def mesh_fit(
@@ -1317,18 +1239,9 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                 "Pass exactly one of source= or asset_id=",
                 hint="source= is a STL/GLB/OBJ path; asset_id= fits a stored asset revision.",
             )
-        try:
-            exact, uniform = target_spec(size_mm, max_dimension_mm)
-        except ValueError as exc:
-            raise InvalidArgument(
-                str(exc),
-                hint="Use size_mm=[x,y,z] for an exact envelope, or max_dimension_mm for uniform scaling.",
-            ) from None
-        if not 1_000 <= int(max_triangles) <= 400_000:
-            raise InvalidArgument(
-                "max_triangles must be between 1000 and 400000",
-                details={"max_triangles": max_triangles},
-            )
+        exact, uniform, max_triangles = _fit_options(
+            size_mm, max_dimension_mm, max_triangles, required=True
+        )
 
         assets = AssetStore(rt.workspace)
         origin: dict[str, Any]
@@ -1372,13 +1285,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
             int(max_triangles),
             max_dimension_mm=uniform,
         )
-        issues = check_blender_script(script)
-        errors = [issue.as_dict() for issue in issues if issue.severity == "error"]
-        if errors:
-            raise InvalidArgument(
-                "The generated fit script failed safety checks; nothing was executed",
-                details={"issues": errors},
-            )
+        issues = _script_issues(script, message=_FIT_POLICY_ERROR)
 
         image_path: Path | None = None
         if image:
@@ -1485,12 +1392,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
                             "verdict": "needs_evidence",
                             "error": str(exc) or exc.__class__.__name__,
                         }
-            viewer = _asset_viewer(
-                rt,
-                assets,
-                assets.load(manifest["asset_id"]),
-                selected=revision,
-            )
+            viewer = _viewer(rt, assets, manifest["asset_id"], revision)
 
         if not result.ok:
             hint = "Read stderr_tail, check the source mesh, then call mesh_fit again."
@@ -1539,13 +1441,10 @@ def _register_generate(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="generate",
         description=(
-            "Cloud/local generation entry point: action=cloud|local. Provider and "
-            "prompt/image are required, or images=[2-4 views: front required, "
-            "then left/back/right] for multiview (tripo and hunyuan adapters; "
-            "hunyuan_openai has no multiview API). images cannot be combined "
-            "with prompt/image. Cloud accepts options={size_mm, max_dimension_mm, "
-            "max_triangles, timeout_s}, local accepts options={timeout_s}. "
-            "confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
+            "Cloud/local 3D generation: action=cloud|local. Needs provider + prompt/image, or"
+            " 2-4 views (front first; tripo/hunyuan). Cloud"
+            " options={size_mm,max_dimension_mm,max_triangles,timeout_s}, local {timeout_s};"
+            " confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
         ),
     )
     def generate(
@@ -1558,14 +1457,6 @@ def _register_generate(server: FastMCP, rt: Runtime) -> None:
         images: list[Any] | None = None,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        return dispatch(
-            rt,
-            action,
-            provider,
-            name,
-            confirm,
-            prompt=prompt,
-            image=image,
-            images=images,
-            options=options,
-        )
+        params = dict(locals())
+        params.pop("rt", None)
+        return dispatch(rt, **params)

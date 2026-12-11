@@ -53,6 +53,80 @@ _SHEBANG_LIMIT = 512
 _HANDLE = ctypes.c_void_p
 
 
+# ------------------------------------------------------- sandboxed env ----
+# Generated code gets an allowlisted environment, not a filtered copy of ours:
+# a denylist of secret-looking names is one forgotten vendor prefix away from a
+# leak, and a script only ever needs a handful of variables to run.
+_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    # Windows: the loader and every Win32 shell API need these; USERPROFILE is
+    # what Path.expanduser("~") reads when HOME is unset.
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    # dynamic loaders: some installs (conda, Homebrew) need these to find OCP
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    # fontconfig, used by build123d Text()
+    "FONTCONFIG_PATH",
+    "FONTCONFIG_FILE",
+)
+
+
+def clean_env(extra_deny: tuple[str, ...] = ()) -> dict[str, str]:
+    """Return the minimal environment generated code is allowed to see.
+
+    ``extra_deny`` stays accepted so callers can drop an allowlisted variable
+    for one invocation; nothing outside :data:`_ENV_ALLOWLIST` is passed, and
+    ``PYTHONPATH``/``PYTHONSTARTUP``/``PYTHONHOME`` never are.
+    """
+
+    denied = set(extra_deny)
+    env: dict[str, str] = {
+        key: os.environ[key] for key in _ENV_ALLOWLIST if key in os.environ and key not in denied
+    }
+    env.update(
+        {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+            # We decode every pipe as UTF-8 (see print3d.processes.child), so the
+            # child is told to write UTF-8: on Windows a pipe defaults to the ANSI
+            # code page, which would arrive here as replacement characters.
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUTF8": "1",
+            "MPLBACKEND": "Agg",
+            "PRINT3D_SANDBOX": "1",
+        }
+    )
+    return env
+
+
 # --------------------------------------------------------------- launching ----
 def resolve_command(command: Sequence[str]) -> list[str]:
     """Return the argv that actually starts ``command`` on this platform.
@@ -449,8 +523,7 @@ def _bounded_outcome(
     stdout: str,
     stderr: str,
     *,
-    timed_out: bool = False,
-    cancelled: bool = False,
+    reason: str | None = None,
     start_error: str | None = None,
 ) -> Bounded:
     """Build one :class:`Bounded` without repeating field order at each exit."""
@@ -460,8 +533,8 @@ def _bounded_outcome(
         stderr,
         process.returncode if process is not None else None,
         time.monotonic() - started,
-        timed_out,
-        cancelled=cancelled,
+        timed_out=reason == "timeout",
+        cancelled=reason == "cancelled",
         start_error=start_error,
     )
 
@@ -505,8 +578,7 @@ def run_bounded(
                         started,
                         stdout or "",
                         stderr or "",
-                        timed_out=reason == "timeout",
-                        cancelled=reason == "cancelled",
+                        reason=reason,
                     )
     except OSError as exc:
         return _bounded_outcome(None, started, "", "", start_error=str(exc))
@@ -567,8 +639,7 @@ def _stream_bounded(
         started,
         "".join(stdout),
         "".join(stderr),
-        timed_out=reason == "timeout",
-        cancelled=reason == "cancelled",
+        reason=reason,
     )
 
 

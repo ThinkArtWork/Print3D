@@ -596,6 +596,7 @@ generate(action="cloud", provider="tripo", prompt="…", name="lamp-shade",
 - 云端网格通常不带物理单位，`scale` 默认 1000 只是与厂商导出习惯对齐；**请按生成后的 bbox 调整**。
 - 每次生成消耗 provider 额度，`usage` 会记录 `credits_consumed` 等字段。
 - prompt 和参考图会离开本机，发给对应 provider；敏感图片不要用云端路径。
+- 模型下载默认拒绝回环、私网和链路本地地址；本地或自建 provider 需要显式设置 `providers.cloud.<id>.allow_private=true`。
 - 失败时看 `job.error.message` 和 `task_id`；轮询超时由 provider 配置的 `timeout_s` 控制。
 
 ### 5.6 本地部署模型：任何能写 STL 的命令

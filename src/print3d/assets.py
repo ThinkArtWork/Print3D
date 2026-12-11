@@ -24,6 +24,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
+from ._infra import write_json
 from .errors import InvalidArgument, NotFound
 from .filelock import exclusive
 from .jobs import sha256_file
@@ -40,6 +41,8 @@ INPUT_STEP = "input.step"
 STEP_SUFFIXES = frozenset({".step", ".stp"})
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 OUTPUT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,24}$")
+_REFERENCE_HINT = "Call image(action='generate') first, then pass the returned image_path."
+_MASK_HINT = "Pass a PNG/JPEG/WebP mask inside the workspace."
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -90,6 +93,27 @@ def _iso_from_mtime(path: Path) -> str:
     return datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds")
 
 
+def _unknown_revision(revision: str) -> NotFound:
+    return NotFound(
+        f"Unknown revision: {revision}",
+        hint="Revisions are listed in the asset manifest.",
+    )
+
+
+def _read_params(directory: Path) -> dict[str, Any]:
+    try:
+        return json.loads((directory / PARAMS).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _require_image(source: Path | str, label: str, hint: str) -> Path:
+    path = Path(source)
+    if not path.is_file():
+        raise NotFound(f"Reference {label} not found: {path}", hint=hint)
+    return path
+
+
 class AssetStore:
     def __init__(self, workspace: Workspace) -> None:
         self.workspace = workspace
@@ -107,6 +131,12 @@ class AssetStore:
                 f"Invalid revision: {revision!r}", hint="Revisions look like v001."
             )
         return self.asset_dir(asset_id) / revision
+
+    def _revision_dir_checked(self, asset_id: str, revision: str) -> Path:
+        directory = self.revision_dir(asset_id, revision)
+        if not directory.is_dir():
+            raise _unknown_revision(revision)
+        return directory
 
     # -- lifecycle -------------------------------------------------------
     def create(self, name: str, *, kind: str = "build123d") -> dict[str, Any]:
@@ -324,31 +354,26 @@ class AssetStore:
             )
         return path, path.read_text(encoding="utf-8")
 
-    def _commit(self, asset_id: str, revision: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _commit(
+        self,
+        asset_id: str,
+        revision: str,
+        payload: dict[str, Any],
+        *,
+        updated_at: str | None = None,
+    ) -> dict[str, Any]:
         """Merge ``payload`` into params.json and the manifest revision."""
 
         manifest = self.load(asset_id)
-        directory = self.revision_dir(asset_id, revision)
-        if not directory.is_dir():
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
+        directory = self._revision_dir_checked(asset_id, revision)
         item = next(
             (row for row in manifest.get("revisions", []) if row.get("revision") == revision),
             None,
         )
         if item is None:
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
+            raise _unknown_revision(revision)
 
-        params_path = directory / PARAMS
-        try:
-            params = json.loads(params_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            params = {}
+        params = _read_params(directory)
         if "artifacts" in payload:
             incoming = payload["artifacts"]
             payload = {
@@ -358,13 +383,10 @@ class AssetStore:
                 ),
             }
         params.update(payload)
-        atomic_write_text(
-            params_path,
-            json.dumps(params, indent=2, ensure_ascii=False) + "\n",
-            mode=0o644,
-        )
+        write_json(directory / PARAMS, params, mode=0o644)
         item.update(payload)
-        manifest["updated_at"] = str(payload.get("built_at") or payload.get("failed_at") or _iso())
+        stamp = payload.get("built_at") or payload.get("failed_at")
+        manifest["updated_at"] = str(stamp or updated_at or _iso())
         self._write_manifest(asset_id, manifest)
         return item
 
@@ -380,17 +402,12 @@ class AssetStore:
     ) -> dict[str, Any]:
         """Attach a build result (and its files) to an existing revision."""
 
-        directory = self.revision_dir(asset_id, revision)
-        if not directory.is_dir():
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
+        directory = self._revision_dir_checked(asset_id, revision)
         stored = self._store_files(directory, artifacts or {})
         payload: dict[str, Any] = {}
         facts = build.get("facts")
         if isinstance(facts, dict) and facts:
-            atomic_write_text(directory / FACTS, json.dumps(facts, indent=2, sort_keys=True) + "\n")
+            write_json(directory / FACTS, facts, sort_keys=True)
             payload["facts"] = FACTS
         return self._commit(
             asset_id,
@@ -440,12 +457,7 @@ class AssetStore:
     ) -> dict[str, Any]:
         """Copy a STEP file into the revision so later builds stay reproducible."""
 
-        directory = self.revision_dir(asset_id, revision)
-        if not directory.is_dir():
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
+        directory = self._revision_dir_checked(asset_id, revision)
         path = Path(source).expanduser()
         if not path.is_absolute():
             path = Path.cwd() / path
@@ -501,12 +513,12 @@ class AssetStore:
             "sha256": sha256_file(target),
             "stored_at": _iso_from_mtime(target),
         }
-        for item in self.load(asset_id).get("revisions", []):
-            if item.get("revision") != revision:
-                continue
-            recorded = (item.get("build") or {}).get("input") or {}
-            meta.update({key: value for key, value in recorded.items() if value})
-            break
+        item = next(
+            (row for row in self.load(asset_id).get("revisions", []) if row.get("revision") == revision),
+            None,
+        )
+        recorded = ((item or {}).get("build") or {}).get("input") or {}
+        meta.update({key: value for key, value in recorded.items() if value})
         return meta
 
     @_serialised
@@ -526,42 +538,13 @@ class AssetStore:
                 "output key must be a short lower-case identifier",
                 details={"key": key},
             )
-        manifest = self.load(asset_id)
-        directory = self.revision_dir(asset_id, revision)
-        if not directory.is_dir():
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
+        # Keep the original error precedence: an unknown asset fails before the
+        # revision directory or its files are inspected.
+        self.load(asset_id)
+        directory = self._revision_dir_checked(asset_id, revision)
         stored = self._store_files(directory, files or {})
-
         payload = {**(meta or {}), "files": stored, "created_at": _iso()}
-        params_path = directory / PARAMS
-        try:
-            params = json.loads(params_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            params = {}
-        params[key] = payload
-        atomic_write_text(
-            params_path,
-            json.dumps(params, indent=2, ensure_ascii=False) + "\n",
-            mode=0o644,
-        )
-
-        record: dict[str, Any] | None = None
-        for item in manifest.get("revisions", []):
-            if item.get("revision") == revision:
-                item[key] = payload
-                record = item
-                break
-        if record is None:
-            raise NotFound(
-                f"Unknown revision: {revision}",
-                hint="Revisions are listed in the asset manifest.",
-            )
-        manifest["updated_at"] = payload["created_at"]
-        self._write_manifest(asset_id, manifest)
-        return record
+        return self._commit(asset_id, revision, {key: payload}, updated_at=payload["created_at"])
 
     @_serialised
     def record_validation(
@@ -573,11 +556,7 @@ class AssetStore:
         spec edit makes it stale without touching the old revision.
         """
 
-        directory = self.revision_dir(asset_id, revision)
-        try:
-            params = json.loads((directory / PARAMS).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            params = {}
+        params = _read_params(self.revision_dir(asset_id, revision))
         spec = params.get("spec") or {}
         checkpoint = {
             "spec_sha256": str(spec.get("sha256") or ""),
@@ -598,11 +577,7 @@ class AssetStore:
     def validation_state(self, asset_id: str, revision: str) -> dict[str, Any]:
         """Return the stored checkpoint and whether it still matches the spec."""
 
-        directory = self.revision_dir(asset_id, revision)
-        try:
-            params = json.loads((directory / PARAMS).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            params = {}
+        params = _read_params(self.revision_dir(asset_id, revision))
         checkpoint = params.get("validation")
         if not isinstance(checkpoint, dict) or not checkpoint:
             return {"checkpoint": None, "stale": True, "reason": "no validation checkpoint"}
@@ -675,11 +650,7 @@ class AssetStore:
             mask_record = self._store_mask(directory, mask)
 
             if agent and agent.get("trace"):
-                atomic_write_text(
-                    directory / TRACE,
-                    json.dumps(agent, indent=2, ensure_ascii=False) + "\n",
-                    mode=0o644,
-                )
+                write_json(directory / TRACE, agent, mode=0o644)
 
             params = {
                 "asset_id": asset_id,
@@ -701,11 +672,7 @@ class AssetStore:
                 "status": status,
                 "route": route or {},
             }
-            atomic_write_text(
-                directory / PARAMS,
-                json.dumps(params, indent=2, ensure_ascii=False) + "\n",
-                mode=0o644,
-            )
+            write_json(directory / PARAMS, params, mode=0o644)
 
             record = self._build_revision_record(params)
             manifest.setdefault("revisions", []).append(record)
@@ -783,19 +750,9 @@ class AssetStore:
         """Validate inputs that would otherwise fail after the directory exists."""
 
         if reference is not None:
-            source = Path(reference)
-            if not source.is_file():
-                raise NotFound(
-                    f"Reference image not found: {source}",
-                    hint="Call image(action='generate') first, then pass the returned image_path.",
-                )
+            _require_image(reference, "image", _REFERENCE_HINT)
         if mask is not None:
-            source = Path(mask)
-            if not source.is_file():
-                raise NotFound(
-                    f"Reference mask not found: {source}",
-                    hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
-                )
+            _require_image(mask, "mask", _MASK_HINT)
         if spec is not None:
             # Keep the existing TypeError for a non-serialisable spec, but
             # raise it before creating vNNN so a retry is not blocked.
@@ -887,52 +844,41 @@ class AssetStore:
             return "checksum_mismatch"
         return None
 
-    def _store_reference(
+    def _store_image(
         self,
         directory: Path,
-        reference: Path | None,
-        meta: dict[str, Any] | None,
+        source: Path | None,
+        prefix: str,
+        hint: str,
+        label: str,
     ) -> dict[str, Any]:
-        if reference is None:
+        if source is None:
             return {}
-        source_path = Path(reference)
-        if not source_path.is_file():
-            raise NotFound(
-                f"Reference image not found: {source_path}",
-                hint="Call image(action='generate') first, then pass the returned image_path.",
-            )
-        name = f"reference{source_path.suffix.lower() or '.png'}"
-        stored = self._store_files(directory, {name: source_path})
-        return {"file": name, "sha256": stored[name], "meta": meta or {}}
+        path = _require_image(source, label, hint)
+        name = f"{prefix}{path.suffix.lower() or '.png'}"
+        stored = self._store_files(directory, {name: path})
+        return {"file": name, "sha256": stored[name]}
+
+    def _store_reference(
+        self, directory: Path, reference: Path | None, meta: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        record = self._store_image(directory, reference, "reference", _REFERENCE_HINT, "image")
+        return {**record, "meta": meta or {}} if record else {}
+
+    def _store_mask(self, directory: Path, mask: Path | None) -> dict[str, Any]:
+        return self._store_image(directory, mask, "mask", _MASK_HINT, "mask")
 
     def _store_spec(self, directory: Path, spec: dict[str, Any] | None) -> dict[str, Any]:
         if spec is None:
             return {}
         spec_path = directory / "spec.json"
-        atomic_write_text(
-            spec_path,
-            json.dumps(spec, indent=2, ensure_ascii=False) + "\n",
-            mode=0o644,
-        )
+        write_json(spec_path, spec, mode=0o644)
         return {
             "file": spec_path.name,
             "sha256": sha256_file(spec_path),
             "schema_version": spec.get("schema_version"),
             "profile": spec.get("profile"),
         }
-
-    def _store_mask(self, directory: Path, mask: Path | None) -> dict[str, Any]:
-        if mask is None:
-            return {}
-        source_path = Path(mask)
-        if not source_path.is_file():
-            raise NotFound(
-                f"Reference mask not found: {source_path}",
-                hint="Pass a PNG/JPEG/WebP mask inside the workspace.",
-            )
-        name = f"mask{source_path.suffix.lower() or '.png'}"
-        stored = self._store_files(directory, {name: source_path})
-        return {"file": name, "sha256": stored[name]}
 
     @staticmethod
     def _build_revision_record(params: dict[str, Any]) -> dict[str, Any]:
@@ -1016,11 +962,7 @@ class AssetStore:
         return stored
 
     def _write_manifest(self, asset_id: str, manifest: dict[str, Any]) -> None:
-        atomic_write_text(
-            self.manifest_path(asset_id),
-            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-            mode=0o644,
-        )
+        write_json(self.manifest_path(asset_id), manifest, mode=0o644)
 
 
 __all__ = [

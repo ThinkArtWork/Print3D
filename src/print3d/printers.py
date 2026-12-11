@@ -99,16 +99,32 @@ def build_printer(
             timeout_s=printer.timeout_s,
         )
     key = secrets.provider_key(printer.id, api_key_env=printer.api_key_env)
+    endpoints: dict[str, Any] = {
+        "base_url": printer.base_url or "",
+        "timeout_s": printer.timeout_s,
+        "transport": transport,
+    }
     if adapter == "http":
-        return HttpPrinter(
-            printer.id,
-            base_url=printer.base_url or "",
-            http=printer.http,
-            api_key=key,
-            username=printer.username,
-            timeout_s=printer.timeout_s,
-            transport=transport,
-        )
+        http = printer.http if isinstance(printer.http, dict) else {}
+        auth = http.get("auth") if isinstance(http.get("auth"), dict) else {}
+        auth_kind = str(auth.get("type") or "none").strip().lower()
+        password = None
+        if auth_kind in {"basic", "digest"}:
+            password = secrets.provider_key(
+                printer.id,
+                api_key_env=printer.password_env or printer.api_key_env,
+            )
+        options: dict[str, Any] = {
+            "http": printer.http,
+            "api_key": key,
+            "username": printer.username,
+            **endpoints,
+        }
+        if password is not None:
+            # Keep the constructor default (None) when no password is configured;
+            # an empty string would change the request shape of all adapters.
+            options["password"] = password
+        return HttpPrinter(printer.id, **options)
     if adapter == "prusalink":
         password = secrets.provider_key(
             printer.id,
@@ -116,21 +132,17 @@ def build_printer(
         )
         return PrusaLinkPrinter(
             printer.id,
-            base_url=printer.base_url or "",
             username=printer.username or "maker",
             password=password,
             storage=printer.storage,
-            timeout_s=printer.timeout_s,
-            transport=transport,
+            **endpoints,
         )
     return _PRINTER_CLASSES[adapter](
         printer.id,
-        base_url=printer.base_url or "",
         api_key=key,
-        timeout_s=printer.timeout_s,
-        transport=transport,
         flow_calibration=printer.flow_calibration,
         plate_keys=printer.plate_keys,
+        **endpoints,
     )
 
 

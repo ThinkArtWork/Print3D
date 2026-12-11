@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import inspect
 import json
@@ -15,7 +16,7 @@ from typing import Any
 
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from ..assets import AssetStore
+from ..assets import AssetStore, validate_asset_id
 from ..config import (
     ImageProviderSettings,
     PrinterSettings,
@@ -71,6 +72,79 @@ def resolve_revision(
         )
     assets.require_geometry(manifest, target, not_found=not_found)
     return manifest, target, assets.revision_dir(asset_id, target)
+
+
+def load_asset(rt: Runtime, asset_id: str) -> tuple[AssetStore, dict[str, Any]]:
+    """Validate an asset id and load its manifest for a tool action."""
+    validate_asset_id(asset_id)
+    assets = AssetStore(rt.workspace)
+    return assets, assets.load(asset_id)
+
+
+def load_revision(
+    rt: Runtime,
+    asset_id: str,
+    revision: str = "",
+    *,
+    not_found: bool = False,
+    no_revisions_hint: str = "Call model_write first.",
+    no_revisions_message: str = "",
+) -> tuple[AssetStore, dict[str, Any], str, Path]:
+    """Validate an asset id, resolve one usable revision and require its geometry."""
+    validate_asset_id(asset_id)
+    assets = AssetStore(rt.workspace)
+    manifest, target, directory = resolve_revision(
+        assets,
+        asset_id,
+        revision,
+        not_found=not_found,
+        no_revisions_hint=no_revisions_hint,
+        no_revisions_message=no_revisions_message,
+    )
+    return assets, manifest, target, directory
+
+
+def written_revision(
+    rt: Runtime,
+    asset_id: str,
+    revision: str = "",
+    *,
+    latest: str = "written",
+    no_revisions_hint: str | None = "Call model_write first.",
+) -> tuple[AssetStore, dict[str, Any], str]:
+    """Load an asset and resolve the revision a write or listing tool acts on.
+
+    ``latest="written"`` picks the newest revision even when it never built
+    (write tools); ``latest="usable"`` picks the newest revision that has
+    geometry (read-only tools) without requiring its artifacts.
+    """
+    assets, manifest = load_asset(rt, asset_id)
+    target = revision or (
+        assets.latest_written(manifest) if latest == "written" else assets.latest_revision(manifest)
+    )
+    if not target:
+        if no_revisions_hint:
+            raise InvalidArgument(f"Asset {asset_id} has no revisions", hint=no_revisions_hint)
+        raise InvalidArgument(f"Asset {asset_id} has no revisions")
+    return assets, manifest, target
+
+
+def revision_row(manifest: dict[str, Any], revision: str) -> dict[str, Any]:
+    """Return one revision row without raising when it is absent."""
+    for item in manifest.get("revisions") or []:
+        if item.get("revision") == revision:
+            return item
+    return {}
+
+
+def number_value(value: Any, name: str, *, minimum: float = 0.0) -> float:
+    """Return a finite number >= ``minimum``, rejecting bools and non-numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidArgument(f"{name} must be a number")
+    number = float(value)
+    if not math.isfinite(number) or number < minimum:
+        raise InvalidArgument(f"{name} must be >= {minimum:g}")
+    return number
 
 
 def confirm_or_raise(confirm: str, expected: str, *, hint: str | None = None) -> None:
@@ -445,6 +519,15 @@ LOGGER = logging.getLogger(__name__)
 ToolResult = dict[str, Any]
 
 
+def tool_payload(*, ok: bool = True, writes: bool = False, **fields: Any) -> ToolResult:
+    """Return one structured tool result with the standard envelope head.
+
+    The two standard keys stay first so a serialised payload keeps its
+    historical shape; callers supply the remaining fields by keyword.
+    """
+    return {"ok": ok, "writes_performed": writes, **fields}
+
+
 def _failure(exc: BaseException) -> ToolResult:
     if isinstance(exc, Print3DError):
         return tool_error(exc)
@@ -478,10 +561,32 @@ def tool_errors(
     return wrapper
 
 
-def _print_gate(stl: str | Path) -> dict[str, Any]:
-    """Cheap blocking gate for the print pipeline: empty or open meshes."""
+def _print_gate(stl: str | Path, *, workspace: Any | None = None) -> dict[str, Any]:
+    """Cheap blocking gate for the print pipeline: empty or open meshes.
+
+    Re-parsing a mesh costs ~0.1 s even for a small part and the verdict is a pure
+    function of the STL bytes and the printability code.  When ``workspace`` is
+    given the verdict is cached by content hash (namespace ``printgate``) so
+    build, slice and send share one parse instead of one per call.
+    """
     from ..printability import mesh_from_stl, printability_report
 
+    path = Path(stl)
+    cache = None
+    key = ""
+    if workspace is not None:
+        try:
+            from .. import printability as printability_module
+            from ..cache import content_key, file_sha256, open_cache
+
+            printability_source = Path(printability_module.__file__)
+            key = content_key(file_sha256(path), file_sha256(printability_source))
+            cache = open_cache(workspace.root, "printgate")
+            cached = cache.get_json(key)
+            if cached is not None:
+                return cached
+        except (OSError, ValueError):
+            cache = None
     triangles, normals, areas = mesh_from_stl(stl)
     report = printability_report(triangles, normals, areas)
     blocking = [
@@ -489,7 +594,7 @@ def _print_gate(stl: str | Path) -> dict[str, Any]:
         for issue in report["issues"]
         if issue["severity"] == "error" and issue["code"] in {"empty", "not_watertight"}
     ]
-    return {
+    gate = {
         "status": "fail" if blocking else ("warn" if report["issues"] else "pass"),
         "watertight": report["watertight"],
         "boundary_edges": report["boundary_edges"],
@@ -497,11 +602,22 @@ def _print_gate(stl: str | Path) -> dict[str, Any]:
         "degenerate_triangles": report["degenerate_triangles"],
         "issues": blocking[:5],
     }
+    if cache is not None:
+        with contextlib.suppress(OSError, ValueError):
+            cache.put_json(key, gate)
+            cache.maybe_prune()
+    return gate
 
 
-def _require_printable(stl: str | Path, *, allow_open: bool, action: str) -> dict[str, Any]:
+def _require_printable(
+    stl: str | Path,
+    *,
+    allow_open: bool,
+    action: str,
+    workspace: Any | None = None,
+) -> dict[str, Any]:
     """Return the print gate, refusing an open or empty mesh unless the caller opts in."""
-    gate = _print_gate(stl)
+    gate = _print_gate(stl, workspace=workspace)
     if allow_open or gate["status"] != "fail":
         return gate
     from ..errors import ErrorCode, Print3DError
@@ -580,3 +696,50 @@ def _image_input(raw: str, *, hint: str) -> Path:
     """Resolve and validate a user-supplied external reference image."""
 
     return validate_external_image(raw, hint=hint, label="image")
+
+
+def _trim_validation_report(report: dict[str, Any], *, drop_evidence: bool = False) -> dict[str, Any]:
+    """Report copy without labels/empty notes the rest of the payload already conveys."""
+
+    view = dict(report)
+    view.pop("profile_label", None)
+    features = view.get("features_summary")
+    if isinstance(features, dict) and not any(features.values()):
+        view.pop("features_summary", None)
+    dimensions = view.get("dimensions")
+    if isinstance(dimensions, list):
+        view["dimensions"] = [
+            {key: value for key, value in item.items() if not (key == "note" and not value)}
+            if isinstance(item, dict)
+            else item
+            for item in dimensions
+        ]
+    evidence = view.get("evidence")
+    if drop_evidence and isinstance(evidence, dict):
+        evidence = dict(evidence)
+        for key in ("bbox_mm", "volume_cm3", "triangles"):
+            evidence.pop(key, None)
+        view["evidence"] = evidence
+    return view
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    """Read a JSON object from ``path``; missing or malformed files read as ``{}``."""
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def contact_verdict(summary: dict[str, Any]) -> str:
+    """Contact-graph summary to pass/warn/fail/needs_evidence verdict."""
+
+    if summary["unknown"]:
+        return "needs_evidence"
+    if summary["interference"]:
+        return "fail"
+    if summary["contact"]:
+        return "warn"
+    return "pass"

@@ -14,19 +14,13 @@ class MoonrakerPrinter(_HttpPrinter):
     adapter = "moonraker"
 
     def status(self) -> PrinterState:
-        response = self._request(
-            "GET",
-            "/printer/objects/query",
-            params={
-                "print_stats": "",
-                "heater_bed": "",
-                "extruder": "",
-                "virtual_sdcard": "",
-                "print_task_config": "",
-            },
+        status = self._query_objects(
+            print_stats="",
+            heater_bed="",
+            extruder="",
+            virtual_sdcard="",
+            print_task_config="",
         )
-        payload = self._json(response)
-        status = (payload.get("result") or {}).get("status") or {}
         stats = status.get("print_stats") or {}
         progress = (status.get("virtual_sdcard") or {}).get("progress")
         bed = status.get("heater_bed") or {}
@@ -55,14 +49,15 @@ class MoonrakerPrinter(_HttpPrinter):
     def run_gcode(self, script: str) -> None:
         self._request("POST", "/printer/gcode/script", params={"script": script})
 
-    def upload(self, path: Path, *, name: str) -> str:
-        response = self._request(
-            "POST",
-            "/server/files/upload",
-            files={"file": (name, path.read_bytes(), "application/octet-stream")},
-            data={"root": "gcodes"},
-        )
+    def _query_objects(self, **params: str) -> dict[str, Any]:
+        response = self._request("GET", "/printer/objects/query", params=params)
         payload = self._json(response)
+        return (payload.get("result") or {}).get("status") or {}
+
+    def upload(self, path: Path, *, name: str) -> str:
+        payload = self._upload_multipart(
+            "/server/files/upload", name, path.read_bytes(), form={"root": "gcodes"}
+        )
         item = payload.get("item") or {}
         return str(item.get("path") or name)
 
@@ -74,13 +69,7 @@ class MoonrakerPrinter(_HttpPrinter):
 
     def filament_slots(self) -> dict[str, Any]:
         """Read the loaded filament table from ``print_task_config``."""
-        response = self._request(
-            "GET",
-            "/printer/objects/query",
-            params={"print_task_config": ""},
-        )
-        payload = self._json(response)
-        config = ((payload.get("result") or {}).get("status") or {}).get("print_task_config") or {}
+        config = self._query_objects(print_task_config="").get("print_task_config") or {}
         if not isinstance(config, dict):
             raise AdapterUnavailable(
                 "The printer returned no print_task_config object",

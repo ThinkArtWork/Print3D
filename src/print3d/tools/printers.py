@@ -53,6 +53,7 @@ from .common import (
     _printer_entry,
     _require_printable,
     confirm_or_raise,
+    tool_payload,
 )
 
 
@@ -83,17 +84,15 @@ def printer_list(rt: Runtime) -> dict[str, Any]:
                 "key_source": rt.secrets.key_source(entry.id, api_key_env=key_env),
             }
         )
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "printers": entries,
-        "count": len(entries),
-        "config_path": str(rt.loaded.path or rt.workspace.config_path),
-        "hint": (
+    return tool_payload(
+        printers=entries,
+        count=len(entries),
+        config_path=str(rt.loaded.path or rt.workspace.config_path),
+        hint=(
             'Call printer(action="status", printer_id=id) to test a connection, or printer(action="save") to '
             "add or update one."
         ),
-    }
+    )
 
 
 def printer_probe_slots(rt: Runtime, printer_id: str) -> dict[str, Any]:
@@ -112,24 +111,22 @@ def printer_probe_slots(rt: Runtime, printer_id: str) -> dict[str, Any]:
         "slots": slots,
     }
     differences = slot_differences(entry.slots or [], slots)
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "printer_id": entry.id,
-        "source": report.get("source"),
-        "toolheads": entry.toolheads,
-        "slots": slots,
-        "loaded": list(report.get("loaded") or []),
-        "changed": bool(differences),
-        "differences": differences,
-        "warnings": list(report.get("warnings") or []),
-        "suggested_arguments": arguments,
-        "hint": (
+    return tool_payload(
+        printer_id=entry.id,
+        source=report.get("source"),
+        toolheads=entry.toolheads,
+        slots=slots,
+        loaded=list(report.get("loaded") or []),
+        changed=bool(differences),
+        differences=differences,
+        warnings=list(report.get("warnings") or []),
+        suggested_arguments=arguments,
+        hint=(
             "Call printer(action='save') with suggested_arguments to store this table."
             if differences
             else "config.json already matches the printer; nothing to update."
         ),
-    }
+    )
 
 
 def printer_status(rt: Runtime, printer_id: str) -> dict[str, Any]:
@@ -148,10 +145,8 @@ def printer_status(rt: Runtime, printer_id: str) -> dict[str, Any]:
                 "factors": {},
                 "error": error_payload(exc),
             }
-    return {
-        "ok": True,
-        "writes_performed": False,
-        "printer": {
+    return tool_payload(
+        printer={
             "id": entry.id,
             "adapter": entry.adapter,
             "model": entry.model,
@@ -161,14 +156,12 @@ def printer_status(rt: Runtime, printer_id: str) -> dict[str, Any]:
             "build_plate": entry.build_plate or None,
             "build_plates": list(entry.build_plates or []),
         },
-        "capabilities": _printer_capabilities(entry, adapter=adapter),
-        "state": state.to_dict(),
-        "build_plate": entry.build_plate or state.build_plate,
-        "build_plate_source": (
-            "config" if entry.build_plate else ("firmware" if state.build_plate else None)
-        ),
-        "flow_calibration": calibration,
-    }
+        capabilities=_printer_capabilities(entry, adapter=adapter),
+        state=state.to_dict(),
+        build_plate=entry.build_plate or state.build_plate,
+        build_plate_source="config" if entry.build_plate else ("firmware" if state.build_plate else None),
+        flow_calibration=calibration,
+    )
 
 
 def printer_save(
@@ -339,14 +332,13 @@ def printer_save(
         entry = PrinterSettings(**values)
         path = save_printer(rt.loaded, entry)
         printer_payload = entry.model_dump(mode="json", exclude_none=True)
-    return {
-        "ok": True,
-        "writes_performed": True,
-        "mode": style,
-        "printer": printer_payload,
-        "config_path": str(path),
-        "hint": f'Call printer(action="status", printer_id={printer_id!r}) to test the connection.',
-    }
+    return tool_payload(
+        writes=True,
+        mode=style,
+        printer=printer_payload,
+        config_path=str(path),
+        hint=f'Call printer(action="status", printer_id={printer_id!r}) to test the connection.',
+    )
 
 
 def printer_remove(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]:
@@ -355,13 +347,12 @@ def printer_remove(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]
     confirm_or_raise(confirm, expected)
     _printer_entry(rt, printer_id)
     path = remove_printer(rt.loaded, printer_id)
-    return {
-        "ok": True,
-        "writes_performed": True,
-        "printer_id": printer_id,
-        "config_path": str(path),
-        "hint": "printer(action='list') shows the remaining printers.",
-    }
+    return tool_payload(
+        writes=True,
+        printer_id=printer_id,
+        config_path=str(path),
+        hint="printer(action='list') shows the remaining printers.",
+    )
 
 
 def printer_cancel(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]:
@@ -371,13 +362,12 @@ def printer_cancel(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]
     entry = _printer_entry(rt, printer_id)
     adapter = build_printer(entry, secrets=rt.secrets)
     adapter.cancel()
-    return {
-        "ok": True,
-        "writes_performed": True,
-        "printer_id": printer_id,
-        "cancelled": True,
-        "hint": f'Call printer(action="status", printer_id={printer_id!r}) to confirm it is idle.',
-    }
+    return tool_payload(
+        writes=True,
+        printer_id=printer_id,
+        cancelled=True,
+        hint=f'Call printer(action="status", printer_id={printer_id!r}) to confirm it is idle.',
+    )
 
 
 _PRINTER_SAVE_SIGNATURE = inspect.signature(printer_save)
@@ -480,7 +470,32 @@ def _refuse_open_slice(runtime: Runtime, record: dict[str, Any]) -> None:
             },
             hint="Slice again from the current revision, then send the new slice_id.",
         )
-    _require_printable(str(stl), allow_open=False, action="send")
+    _require_printable(str(stl), allow_open=False, action="send", workspace=runtime.workspace)
+
+
+def _prior_send(rt: Runtime, marker: dict[str, Any] | None) -> Any:
+    try:
+        return rt.store.load(str((marker or {}).get("job_id") or ""))
+    except Print3DError:
+        return None
+
+
+def _duplicate_send(
+    printer_id: str, slice_id: str, prior: Any, *, in_flight: bool
+) -> dict[str, Any]:
+    hint = (
+        "This exact send is already in flight; "
+        if in_flight
+        else "This exact send was already submitted; "
+    ) + f"poll job_status({prior.id!r}) instead of sending again."
+    return tool_payload(
+        duplicate=True,
+        job_id=prior.id,
+        state=prior.state,
+        printer_id=printer_id,
+        slice_id=slice_id,
+        hint=hint,
+    )
 
 
 def _send_impl(
@@ -594,27 +609,9 @@ def _send_impl(
         except InvalidArgument:
             # A concurrent send already holds the lock. If it is this same
             # send, answer idempotently instead of making the caller retry.
-            marker = read_marker(rt.workspace, key)
-            prior = None
-            if marker:
-                try:
-                    prior = rt.store.load(str(marker.get("job_id") or ""))
-                except Print3DError:
-                    prior = None
+            prior = _prior_send(rt, read_marker(rt.workspace, key))
             if prior is not None and prior.state in {"queued", "running", "succeeded"}:
-                return {
-                    "ok": True,
-                    "writes_performed": False,
-                    "duplicate": True,
-                    "job_id": prior.id,
-                    "state": prior.state,
-                    "printer_id": printer_id,
-                    "slice_id": slice_id,
-                    "hint": (
-                        "This exact send is already in flight; "
-                        f"poll job_status({prior.id!r}) instead of sending again."
-                    ),
-                }
+                return _duplicate_send(printer_id, slice_id, prior, in_flight=True)
             raise
         submitted = False
         try:
@@ -647,25 +644,9 @@ def _send_impl(
                     )
             marker = read_marker(rt.workspace, key)
             if marker:
-                prior = None
-                try:
-                    prior = rt.store.load(str(marker.get("job_id") or ""))
-                except Print3DError:
-                    prior = None
+                prior = _prior_send(rt, marker)
                 if prior is not None and prior.state in {"queued", "running", "succeeded"}:
-                    return {
-                        "ok": True,
-                        "writes_performed": False,
-                        "duplicate": True,
-                        "job_id": prior.id,
-                        "state": prior.state,
-                        "printer_id": printer_id,
-                        "slice_id": slice_id,
-                        "hint": (
-                            f"This exact send was already submitted; "
-                            f"poll job_status({prior.id!r}) instead of sending again."
-                        ),
-                    }
+                    return _duplicate_send(printer_id, slice_id, prior, in_flight=False)
                 clear_marker(rt.workspace, key)
             remote_name = f"{slice_id}.gcode"
             runner = rt.runner
@@ -743,20 +724,19 @@ def _send_impl(
                 provider=printer_id,
             )
             submitted = True
-            return {
-                "ok": True,
-                "writes_performed": True,
-                "job_id": job.id,
-                "printer_id": printer_id,
-                "slice_id": slice_id,
-                "filename": remote_name,
-                "started": bool(start),
-                "flow_calibrate": bool(flow_calibrate),
-                "printer_state": state.to_dict(),
-                "slot_checks": slot_checks,
-                "material_warnings": material_warnings,
-                "hint": f"Poll job_status({job.id!r}) for the upload/start result.",
-            }
+            return tool_payload(
+                writes=True,
+                job_id=job.id,
+                printer_id=printer_id,
+                slice_id=slice_id,
+                filename=remote_name,
+                started=bool(start),
+                flow_calibrate=bool(flow_calibrate),
+                printer_state=state.to_dict(),
+                slot_checks=slot_checks,
+                material_warnings=material_warnings,
+                hint=f"Poll job_status({job.id!r}) for the upload/start result.",
+            )
         finally:
             if not submitted:
                 release(lock, token)
@@ -768,12 +748,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="send",
         description=(
-            "Upload a successful slice's G-code to a printer and, by default, start "
-            "the print. The printer must be idle and its model must match the slice "
-            "target. flow_calibrate=True asks a Moonraker printer to run its own flow/"
-            "pressure-advance calibration at print start (SET_PRINT_PREFERENCES "
-            "FLOW_CALIBRATE=1). confirm must be exactly 'PRINT <printer_id> <slice_id>'. "
-            "Runs as an async job (poll job_status)."
+            "Upload a successful slice's G-code and start the print (idle printer, model match"
+            " enforced; flow_calibrate=True runs Moonraker flow calibration). confirm='PRINT"
+            " <printer_id> <slice_id>'; async job."
         ),
     )
     def send(
@@ -788,11 +765,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="printer",
         description=(
-            "Printer entry point: action=list|status|probe_slots|save|remove|cancel. "
-            "list/status/probe_slots are read-only. save/remove/cancel write and need "
-            "confirm='SAVE PRINTER <id>'|'REMOVE PRINTER <id>'|'CANCEL PRINT <id>'; "
-            "they are refused under the core tier. Pass save fields such as adapter, "
-            "base_url, model, toolheads, slots, build_plate in config={...}."
+            "Printer entry point: action=list|status|probe_slots|save|remove|cancel."
+            " list/status/probe_slots read-only; save/remove/cancel need confirm='SAVE PRINTER"
+            " <id>'|'REMOVE PRINTER <id>'|'CANCEL PRINT <id>', refused under the core tier;"
+            " fields in config={...}."
         ),
     )
     def printer(

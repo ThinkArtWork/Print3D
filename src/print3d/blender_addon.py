@@ -138,9 +138,8 @@ class Print3DBridge:
             except OSError:
                 continue
             try:
-                if client.getpeername()[0] != "127.0.0.1":
-                    continue
-                self._handle(client)
+                if client.getpeername()[0] == "127.0.0.1":
+                    self._handle(client)
             finally:
                 client.close()
 
@@ -177,11 +176,8 @@ class Print3DBridge:
             return 0.25
         try:
             response = _execute(request)
-            if request.get("screenshot"):
-                target = str(request.get("screenshot"))
-                shot = _screenshot(target)
-                if shot:
-                    response["screenshot"] = shot
+            if request.get("screenshot") and (shot := _screenshot(str(request["screenshot"]))):
+                response["screenshot"] = shot
         finally:
             holder["response"] = response
             done.set()

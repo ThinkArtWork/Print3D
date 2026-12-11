@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .mesh import mesh_volume
 from .preview import load_stl
 
 MAX_VIEW_TRIANGLES = 400_000
@@ -36,6 +37,15 @@ def _write_document(target: Path, html: str) -> None:
     """
 
     target.write_text(html, encoding="utf-8", newline="\n")
+
+
+def _publish(target: Path, html: str, *, name: str, title: str) -> dict:
+    """Write a viewer document, refresh its alias and return the common fields."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _write_document(target, html)
+    target.chmod(0o644)
+    alias = link_viewer_alias(target.parent, name=name or title, asset_id="")
+    return {"path": target, "alias_path": alias, "bytes": len(html.encode("utf-8"))}
 
 
 def viewer_alias_name(name: str, asset_id: str = "") -> str:
@@ -97,15 +107,6 @@ def _face_normals(triangles: np.ndarray) -> np.ndarray:
     return normals
 
 
-def _mesh_volume(triangles: np.ndarray) -> float:
-    """Signed-tetrahedron volume, matching the build checks' convention."""
-
-    a = triangles[:, 0]
-    b = triangles[:, 1]
-    c = triangles[:, 2]
-    return float(abs(np.sum(a * np.cross(b, c))) / 6.0)
-
-
 def _mesh_entry(
     triangles: np.ndarray,
     *,
@@ -127,7 +128,7 @@ def _mesh_entry(
     extent = np.maximum(high - low, 1e-9)
     center = (low + high) / 2.0
     normals = np.repeat(_face_normals(triangles), 3, axis=0)
-    volume = float(volume_mm3) if volume_mm3 is not None else _mesh_volume(triangles)
+    volume = float(volume_mm3) if volume_mm3 is not None else mesh_volume(triangles)
     return {
         "revision": revision,
         "label": label or revision,
@@ -275,18 +276,10 @@ def write_collection_viewer(
         selected=selected,
     )
     target = Path(directory) / VIEWER_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _write_document(target, html)
-
-    target.chmod(0o644)
-    alias = link_viewer_alias(target.parent, name=name or title, asset_id="")
-    return {
-        "path": target,
-        "alias_path": alias,
-        "bytes": len(html.encode("utf-8")),
-        "triangles": sum(int(entry["triangles"]) for entry in entries),
-        "revisions": [entry["revision"] for entry in entries],
-    }
+    result = _publish(target, html, name=name, title=title)
+    result["triangles"] = sum(int(entry["triangles"]) for entry in entries)
+    result["revisions"] = [entry["revision"] for entry in entries]
+    return result
 
 
 def write_viewer(
@@ -312,14 +305,6 @@ def write_viewer(
         volume_mm3=volume_mm3,
     )
     target = Path(out_path) if out_path else stl_path.with_name(VIEWER_FILE)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _write_document(target, html)
-
-    target.chmod(0o644)
-    alias = link_viewer_alias(target.parent, name=name or title, asset_id="")
-    return {
-        "path": target,
-        "alias_path": alias,
-        "bytes": len(html.encode("utf-8")),
-        "triangles": int(len(triangles)),
-    }
+    result = _publish(target, html, name=name, title=title)
+    result["triangles"] = int(len(triangles))
+    return result

@@ -14,18 +14,13 @@ from typing import Any
 
 import numpy as np
 
-from .mesh import mesh_stats
+from .mesh import _num, mesh_stats, mesh_volume
 from .preview import load_stl
 
 OVERHANG_COS = math.cos(math.radians(45.0))
 THIN_WALL_MM = 1.2
 MAX_RAY_SAMPLES = 320
 _EPS = 1e-6
-
-
-def _num(value: Any) -> float:
-    """Round a float and normalise -0.0, which JSON cannot round-trip."""
-    return round(float(value), 3) + 0.0
 
 
 def mesh_from_stl(path: str | Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -65,6 +60,17 @@ def _ray_hits(origin: np.ndarray, direction: np.ndarray, triangles: np.ndarray) 
     return float(t[good].min())
 
 
+def _empty_wall() -> dict[str, Any]:
+    """The all-None wall result used when there is nothing to sample."""
+    return {
+        "min_wall_mm": None,
+        "p50_mm": None,
+        "max_mm": None,
+        "thin_wall_fraction": None,
+        "samples": 0,
+    }
+
+
 def estimate_wall_thickness(
     triangles: np.ndarray,
     normals: np.ndarray,
@@ -75,22 +81,10 @@ def estimate_wall_thickness(
 ) -> dict[str, Any]:
     """Cast rays inward/outward from sampled faces to estimate wall thickness."""
     if len(triangles) == 0:
-        return {
-            "min_wall_mm": None,
-            "p50_mm": None,
-            "max_mm": None,
-            "thin_wall_fraction": None,
-            "samples": 0,
-        }
+        return _empty_wall()
     usable = np.flatnonzero(areas > 0.0)
     if usable.size == 0:
-        return {
-            "min_wall_mm": None,
-            "p50_mm": None,
-            "max_mm": None,
-            "thin_wall_fraction": None,
-            "samples": 0,
-        }
+        return _empty_wall()
     count = min(samples, usable.size)
     rng = np.random.default_rng(0)
     weights = areas[usable]
@@ -107,13 +101,7 @@ def estimate_wall_thickness(
         if hits:
             values.append(min(hits))
     if not values:
-        return {
-            "min_wall_mm": None,
-            "p50_mm": None,
-            "max_mm": None,
-            "thin_wall_fraction": None,
-            "samples": 0,
-        }
+        return _empty_wall()
     data = np.asarray(values)
     return {
         "min_wall_mm": round(float(np.percentile(data, 5)), 2),
@@ -142,16 +130,7 @@ def mesh_metrics(triangles: np.ndarray, normals: np.ndarray, areas: np.ndarray) 
     heights = np.clip(z[overhang] - bottom, 0.0, None)
     support_volume = float((areas[overhang] * heights * 0.25).sum())
 
-    volume = float(
-        np.einsum(
-            "ij,ij->i",
-            triangles[:, 0],
-            np.cross(triangles[:, 1], triangles[:, 2]),
-        ).sum()
-        / 6.0
-    )
-    if volume < 0:
-        volume = -volume
+    volume = mesh_volume(triangles)
     return {
         "bbox_mm": [_num(item) for item in bbox],
         "bbox_min_mm": [_num(item) for item in bbox_min],

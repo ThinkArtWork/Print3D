@@ -95,6 +95,12 @@ def _error(kind: str, subject: str, message: str, where: str, line: int | None =
     return Issue("error", kind, subject, message, where, line)
 
 
+def _retired_in(text: str) -> list[str]:
+    """Retired tool names named in one line/string, in stable order."""
+
+    return [name for name in sorted(LEGACY) if re.search(rf"\b{name}\b", text)]
+
+
 def _retirement_note(line: str) -> bool:
     stripped = line.lstrip()
     if stripped.startswith(RELEASE_NOTE_PREFIXES):
@@ -119,56 +125,43 @@ def classification_issues(
 
     names = set(registered)
     table = set(hinted if hinted is not None else tool_hints.hinted())
-    issues: list[Issue] = []
-    for name in sorted(names & set(LEGACY)):
-        issues.append(
-            _error(
-                "retired_tool_registered",
-                name,
-                (
-                    f"{name} is in tiers.LEGACY and must never be registered; the "
-                    "registrar filter is the only thing keeping it hidden"
-                ),
-                "src/print3d/tools/",
-            )
-        )
-    for name in sorted(table & set(LEGACY)):
-        issues.append(
-            _error(
-                "retired_tool_classified",
-                name,
-                (
-                    f"{name} is retired but still sits in a tool_hints table; it can "
-                    "never be annotated, and its presence hides table drift"
-                ),
-                "src/print3d/tools/tool_hints.py",
-            )
-        )
-    for name in sorted(names - table):
-        issues.append(
-            _error(
-                "unclassified_tool",
-                name,
-                (
-                    f"{name} is registered but absent from tool_hints, so the host "
-                    "gets no read-only/destructive annotation for it"
-                ),
-                "src/print3d/tools/tool_hints.py",
-            )
-        )
-    for name in sorted(table - names - set(LEGACY)):
-        issues.append(
-            _error(
-                "stale_tool",
-                name,
-                (
-                    f"{name} is classified in tool_hints but never registered and is "
-                    "not in tiers.LEGACY: either the registration or the table is wrong"
-                ),
-                "src/print3d/tools/tool_hints.py",
-            )
-        )
-    return issues
+    retired = set(LEGACY)
+    # (kind, subjects, suffix appended to the subject, where) — one shape per drift.
+    categories = (
+        (
+            "retired_tool_registered",
+            names & retired,
+            "is in tiers.LEGACY and must never be registered; the registrar filter "
+            "is the only thing keeping it hidden",
+            "src/print3d/tools/",
+        ),
+        (
+            "retired_tool_classified",
+            table & retired,
+            "is retired but still sits in a tool_hints table; it can never be "
+            "annotated, and its presence hides table drift",
+            "src/print3d/tools/tool_hints.py",
+        ),
+        (
+            "unclassified_tool",
+            names - table,
+            "is registered but absent from tool_hints, so the host gets no "
+            "read-only/destructive annotation for it",
+            "src/print3d/tools/tool_hints.py",
+        ),
+        (
+            "stale_tool",
+            table - names - retired,
+            "is classified in tool_hints but never registered and is not in "
+            "tiers.LEGACY: either the registration or the table is wrong",
+            "src/print3d/tools/tool_hints.py",
+        ),
+    )
+    return [
+        _error(kind, name, f"{name} {suffix}", where)
+        for kind, subjects, suffix, where in categories
+        for name in sorted(subjects)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -190,17 +183,16 @@ def text_issues(
     for lineno, line in enumerate(text.splitlines(), start=1):
         if _retirement_note(line):
             continue
-        for retired in sorted(LEGACY):
-            if re.search(rf"\b{retired}\b", line):
-                issues.append(
-                    _error(
-                        "retired_tool_named",
-                        retired,
-                        f"{retired} is retired; name the grouped tool instead",
-                        where,
-                        lineno,
-                    )
+        for retired in _retired_in(line):
+            issues.append(
+                _error(
+                    "retired_tool_named",
+                    retired,
+                    f"{retired} is retired; name the grouped tool instead",
+                    where,
+                    lineno,
                 )
+            )
         if check_calls:
             for call in sorted(set(_CALL.findall(line)) - NON_TOOL_NAMES):
                 # A retired name was already reported above; reporting it twice
@@ -250,21 +242,20 @@ def description_issues(descriptions: Mapping[str, str]) -> list[Issue]:
     for name, description in descriptions.items():
         where = f"tool description: {name}"
         for line in (description or "").splitlines() or [""]:
-            for retired in sorted(LEGACY):
-                if re.search(rf"\b{retired}\b", line):
-                    issues.append(
-                        _error(
-                            "retired_tool_in_description",
-                            retired,
-                            f"the {name} description points at retired tool {retired}",
-                            where,
-                        )
+            for retired in _retired_in(line):
+                issues.append(
+                    _error(
+                        "retired_tool_in_description",
+                        retired,
+                        f"the {name} description points at retired tool {retired}",
+                        where,
                     )
+                )
     return issues
 
 
-def _docstring_ids(tree: ast.Module) -> set[int]:
-    """Ids of string constants that are docstrings, not values."""
+def _skip_ids(tree: ast.Module) -> set[int]:
+    """Ids of string constants that are docstrings or ``__all__`` names, not values."""
 
     ids: set[int] = set()
     for node in ast.walk(tree):
@@ -272,20 +263,12 @@ def _docstring_ids(tree: ast.Module) -> set[int]:
             body = getattr(node, "body", [])
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
                 ids.add(id(body[0].value))
-    return ids
-
-
-def _all_ids(tree: ast.Module) -> set[int]:
-    """Ids of string constants inside ``__all__`` (internal function names)."""
-
-    ids: set[int] = set()
-    for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets
         ):
-            for inner in ast.walk(node.value):
-                if isinstance(inner, ast.Constant):
-                    ids.add(id(inner))
+            ids.update(
+                id(inner) for inner in ast.walk(node.value) if isinstance(inner, ast.Constant)
+            )
     return ids
 
 
@@ -306,24 +289,23 @@ def source_issues(package: Path | None = None) -> list[Issue]:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except SyntaxError:  # pragma: no cover - a broken tree fails elsewhere
             continue
-        skip = _docstring_ids(tree) | _all_ids(tree)
+        skip = _skip_ids(tree)
         rel = path.relative_to(root)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
                 continue
             if id(node) in skip:
                 continue
-            for retired in sorted(LEGACY):
-                if re.search(rf"\b{retired}\b", node.value):
-                    issues.append(
-                        _error(
-                            "retired_tool_in_source",
-                            retired,
-                            f"a model-facing string still names retired tool {retired}",
-                            f"src/print3d/{rel}",
-                            node.lineno,
-                        )
+            for retired in _retired_in(node.value):
+                issues.append(
+                    _error(
+                        "retired_tool_in_source",
+                        retired,
+                        f"a model-facing string still names retired tool {retired}",
+                        f"src/print3d/{rel}",
+                        node.lineno,
                     )
+                )
     return issues
 
 
