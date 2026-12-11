@@ -897,6 +897,7 @@ In a slice record, `options` is the **request as submitted**, `effective_options
 
 Control keys inside `options` are parsed strictly: `allow_open` must be a JSON boolean (`"false"`, `0` and `1` are rejected), `require_checkpoint` must be a JSON boolean, `slot` must be an integer or integer string, and `timeout_s` must be a finite non-negative number (numeric strings are accepted). Invalid values return `invalid_argument` before any model is loaded.
 
+Successful slices are reused by default: the cache key covers the STL content, every preset file the slicer actually reads (including same-directory `inherits` parents), the slicer binary and all parameters, so an identical request copies the G-code back from `<workspace>/cache/slices/` instead of running the slicer again — `slice(action="inspect")` metadata then carries `reused: true` and `cache: "hit"`. The cache is pruned to a 256 MB cap and entries older than 6 hours are dropped on the next write; deleting `cache/slices/` forces a full re-slice. Two cases are never reused and still slice for real: targets configured with `datadir` (the user preset tree is not content-hashed, so identical inputs cannot be proven), and presets whose `inherits` parent is outside the leaf's directory (a cross-vendor/shared inheritance chain cannot be fully hashed; a cold slice is safer than a wrong hit). Only identical inputs are reused — never a different target or parameter set.
 
 ### 8.4 Common parameters
 

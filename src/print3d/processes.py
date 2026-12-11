@@ -489,9 +489,12 @@ def child(
 class Bounded:
     """Outcome of one bounded child run.
 
-    ``start_error`` is set when the program could not be launched at all; the
-    caller keeps ownership of the user-facing wording (interpreter path, config
-    key) because only it knows which component was being started.
+    ``exit_code`` is ``None`` when the child never started or was killed on
+    timeout/cancellation: a killed process has no exit status, and the warm
+    path already reports ``None`` for the same event.  ``start_error`` is set
+    when the program could not be launched at all; the caller keeps ownership of
+    the user-facing wording (interpreter path, config key) because only it knows
+    which component was being started.
     """
 
     stdout: str
@@ -531,7 +534,7 @@ def _bounded_outcome(
     return Bounded(
         stdout,
         stderr,
-        process.returncode if process is not None else None,
+        None if reason is not None else (process.returncode if process is not None else None),
         time.monotonic() - started,
         timed_out=reason == "timeout",
         cancelled=reason == "cancelled",

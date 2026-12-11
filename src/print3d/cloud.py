@@ -21,6 +21,7 @@ import hmac
 import io
 import ipaddress
 import json
+import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -630,16 +631,9 @@ def build_provider(
     )
 
 
-def _is_private_host(host: str) -> bool:
-    """Whether a literal host points at a loopback, private or link-local address."""
+def _is_private_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether one resolved address is loopback, private, link-local or special."""
 
-    name = host.strip().strip("[]").split("%", 1)[0].lower()
-    if name in {"localhost", "localhost.localdomain"}:
-        return True
-    try:
-        address = ipaddress.ip_address(name)
-    except ValueError:
-        return False
     return any(
         (
             address.is_private,
@@ -652,8 +646,57 @@ def _is_private_host(host: str) -> bool:
     )
 
 
+def _is_private_host(host: str) -> bool:
+    """Whether a literal host points at a loopback, private or link-local address."""
+
+    name = host.strip().strip("[]").split("%", 1)[0].lower()
+    if name in {"localhost", "localhost.localdomain"}:
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return _is_private_ip(address)
+
+
+def _addresses(host: str) -> list[str]:
+    """All addresses ``host`` resolves to, as strings (best effort, may be empty)."""
+
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    return [str(info[4][0]).split("%", 1)[0] for info in infos]
+
+
+def _resolved_private(host: str) -> bool:
+    """Whether ``host`` is private as written, or any DNS answer is private.
+
+    A hostname that does not resolve is left to the HTTP client: the request
+    cannot reach anything, so there is nothing to block.  Every address the
+    resolver returns is checked because the client may connect to any of them.
+    """
+
+    if _is_private_host(host):
+        return True
+    for address in _addresses(host):
+        try:
+            parsed = ipaddress.ip_address(address)
+        except ValueError:  # pragma: no cover - resolver returns IP literals
+            continue
+        if _is_private_ip(parsed):
+            return True
+    return False
+
+
 def _checked_url(url: str, *, allow_private: bool = False) -> str:
-    """Reject anything that is not a plain http(s) URL with a host."""
+    """Reject anything that is not a plain http(s) URL with a public host.
+
+    The host is checked twice: as written (catches ``127.0.0.1`` and friends)
+    and via DNS (catches a public name that resolves to a private address).  A
+    short DNS rebinding window remains between this check and the request; the
+    check is repeated on every redirect hop, which closes the common case.
+    """
 
     parsed = urlparse(url)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
@@ -662,16 +705,25 @@ def _checked_url(url: str, *, allow_private: bool = False) -> str:
             details={"scheme": parsed.scheme},
         )
     host = parsed.hostname or ""
-    if not allow_private and _is_private_host(host):
-        raise InvalidArgument(
-            "The provider returned a private or loopback model URL",
-            hint=(
-                "Use a public model URL, or set providers.cloud.<id>.allow_private=true "
-                "for a local provider."
-            ),
-            details={"host": host},
-        )
+    if not allow_private:
+        literal_private = _is_private_host(host)
+        if literal_private or _resolved_private(host):
+            message = (
+                "The provider returned a private or loopback model URL"
+                if literal_private
+                else "The provider returned a model URL that resolves to a private "
+                "or loopback address"
+            )
+            raise InvalidArgument(
+                message,
+                hint=(
+                    "Use a public model URL, or set providers.cloud.<id>.allow_private=true "
+                    "for a local provider."
+                ),
+                details={"host": host, "addresses": _addresses(host)},
+            )
     return url
+
 
 
 def download_model(
