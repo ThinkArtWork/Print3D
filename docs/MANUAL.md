@@ -897,6 +897,8 @@ slice(action="inspect", slice_id="s_…")
 
 `options` 里的控制键是严格解析的：`allow_open` 必须是 JSON 布尔值（`"false"`、`0`、`1` 都会报错），`require_checkpoint` 必须是 JSON 布尔值，`slot` 必须是整数或整数字符串，`timeout_s` 必须是非负有限数值（数字字符串可用）；非法值在加载模型前就返回 `invalid_argument`。
 
+成功切片默认会复用：缓存键覆盖 STL 内容、切片器实际读取的每个预设文件（含同目录 `inherits` 父文件）、切片器二进制和全部参数，完全相同的请求会从 `<workspace>/cache/slices/` 取回 G-code，而不是重跑切片器；`slice(action="inspect")` 的 metadata 里会带 `reused: true` 与 `cache: "hit"`。缓存按上限 256 MB 修剪，超过 6 小时的条目在下次写入时清除；删除 `cache/slices/` 可强制全部重切。以下两种情况不会复用、仍会真实切片：配置了 `datadir` 的目标（用户预设树没有内容哈希，无法证明输入一致）；预设的 `inherits` 父文件不在同一目录（跨 vendor/shared 目录的继承链无法完整哈希，冷切比错误命中安全）。缓存只复用完全相同输入，不会跨 target 或参数复用。
+
 ### 8.4 常用参数
 
 | 参数 | 取值 / 说明 |
