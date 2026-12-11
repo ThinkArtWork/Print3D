@@ -33,3 +33,4 @@
 - `ruff format --check src tests`：通过。
 - `print3d tools --check`：通过，工具面与文档一致（core 12 / standard 28 / all 30）。
 - macOS 全量 pytest（`PRINT3D_REQUIRE_BLENDER=1`）：**818 passed / 12 skipped / 0 failed**（183.91s），跳过项均为 Windows 专用用例；Blender 5.3 真机构建与渲染用例全部执行。
+- Windows 10 x64 全量 pytest（Python 3.11.18 / Blender 5.3.0）：**816 passed / 14 skipped / 0 failed**（普通 334.98s，Blender 闸门 305.88s）；skip 集合与 macOS 不同，判定标准是 0 failed。0.7.0 重点用例（装配 `pairs`、检查点与 stale、`slice(require_checkpoint=True)`、`attach` 模式、单动词 `ops`、schema 无 `title`）全部通过；Blender benchmark 20/20 ok、20/20 watertight。
