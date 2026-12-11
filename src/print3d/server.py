@@ -32,6 +32,31 @@ from .tools import register_all
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
+def _strip_schema_titles(schema: Any) -> Any:
+    """Drop JSON-Schema ``title`` keys, which pydantic adds and no client needs.
+
+    They are pure context cost: every request carries the whole tool schema, and
+    a ``title`` is just a title-cased copy of the parameter name.
+    """
+
+    if isinstance(schema, dict):
+        return {key: _strip_schema_titles(value) for key, value in schema.items() if key != "title"}
+    if isinstance(schema, list):
+        return [_strip_schema_titles(item) for item in schema]
+    return schema
+
+
+class Print3DFastMCP(FastMCP):
+    """FastMCP with token-lean tool schemas."""
+
+    async def list_tools(self) -> list[Any]:
+        tools = await super().list_tools()
+        return [
+            tool.model_copy(update={"inputSchema": _strip_schema_titles(tool.inputSchema)})
+            for tool in tools
+        ]
+
+
 def build_server(
     runtime: Runtime | None = None, *, name: str = "print3d", tier: str | None = None
 ) -> FastMCP:
@@ -45,7 +70,7 @@ def build_server(
     # ran at this tier, so the runtime has to know which tier is live.
     rt.tier = resolved_tier
 
-    server = FastMCP(
+    server = Print3DFastMCP(
         name=name,
         instructions=INSTRUCTIONS,
         host=host,

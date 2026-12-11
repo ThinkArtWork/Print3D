@@ -564,6 +564,59 @@ class AssetStore:
         return record
 
     @_serialised
+    def record_validation(
+        self, asset_id: str, revision: str, *, report: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Store a validation checkpoint next to the build result.
+
+        The checkpoint carries the spec hash it was measured against, so a later
+        spec edit makes it stale without touching the old revision.
+        """
+
+        directory = self.revision_dir(asset_id, revision)
+        try:
+            params = json.loads((directory / PARAMS).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            params = {}
+        spec = params.get("spec") or {}
+        checkpoint = {
+            "spec_sha256": str(spec.get("sha256") or ""),
+            "validated_at": _iso(),
+            "status": report.get("status"),
+            "blocking": bool(report.get("blocking")),
+            "complete": bool(report.get("complete")),
+            "summary": report.get("summary"),
+            "dimensions": [
+                {"id": row.get("id"), "status": row.get("status")}
+                for row in report.get("dimensions") or []
+                if isinstance(row, dict)
+            ],
+            "remaining_evidence": list(report.get("remaining_evidence") or []),
+        }
+        return self._commit(asset_id, revision, {"validation": checkpoint})
+
+    def validation_state(self, asset_id: str, revision: str) -> dict[str, Any]:
+        """Return the stored checkpoint and whether it still matches the spec."""
+
+        directory = self.revision_dir(asset_id, revision)
+        try:
+            params = json.loads((directory / PARAMS).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            params = {}
+        checkpoint = params.get("validation")
+        if not isinstance(checkpoint, dict) or not checkpoint:
+            return {"checkpoint": None, "stale": True, "reason": "no validation checkpoint"}
+        current = str((params.get("spec") or {}).get("sha256") or "")
+        recorded = str(checkpoint.get("spec_sha256") or "")
+        if current and recorded and current != recorded:
+            return {
+                "checkpoint": checkpoint,
+                "stale": True,
+                "reason": "the spec changed after this checkpoint",
+            }
+        return {"checkpoint": checkpoint, "stale": False, "reason": ""}
+
+    @_serialised
     def add_revision(
         self,
         asset_id: str,

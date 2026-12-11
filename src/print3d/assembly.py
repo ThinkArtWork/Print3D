@@ -177,6 +177,145 @@ def contact_graph(
     }
 
 
+def _part_label(part: Part) -> str:
+    return f"{part.asset_id}@{part.revision}"
+
+
+def _resolve_pair_refs(ref: Any, parts: list[Part], field: str) -> list[Part]:
+    if isinstance(ref, str):
+        refs: list[Any] = [ref]
+    elif isinstance(ref, list) and ref:
+        refs = list(ref)
+    else:
+        raise InvalidArgument(f"{field} must be a part reference or a non-empty list of them")
+    resolved: list[Part] = []
+    for item in refs:
+        if not isinstance(item, str) or not item:
+            raise InvalidArgument(f"{field} contains a non-string reference")
+        matches = [part for part in parts if item in {part.asset_id, _part_label(part)}]
+        if len(matches) != 1:
+            raise InvalidArgument(
+                f"{field} does not name one part: {item!r}",
+                hint="Use asset_id or asset_id@revision from the parts list.",
+                details={"available": [_part_label(part) for part in parts]},
+            )
+        resolved.append(matches[0])
+    return resolved
+
+
+def evaluate_pairs(
+    graph: dict[str, Any], parts: list[Part], specs: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Judge declared interface pairs against per-pair gap and overlap rules.
+
+    The contact graph only says what the geometry does.  A pair spec says what
+    the design requires: a minimum gap, or an intentional press fit.  Keep the
+    two separate so an unlisted relationship is never reported as accepted.
+    """
+
+    measured: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in graph.get("pairs") or []:
+        first = f"{row['a']['asset_id']}@{row['a']['revision']}"
+        second = f"{row['b']['asset_id']}@{row['b']['revision']}"
+        measured[tuple(sorted((first, second)))] = row
+    rows: list[dict[str, Any]] = []
+    failed: list[str] = []
+    warned: list[str] = []
+    for index, raw in enumerate(specs):
+        if not isinstance(raw, dict):
+            raise InvalidArgument(f"pairs[{index}] must be an object")
+        pid = str(raw.get("id") or f"pair{index}")
+        first_parts = _resolve_pair_refs(raw.get("a"), parts, f"pairs[{index}].a")
+        second_parts = _resolve_pair_refs(raw.get("b"), parts, f"pairs[{index}].b")
+        labels_a = [_part_label(part) for part in first_parts]
+        labels_b = [_part_label(part) for part in second_parts]
+        if set(labels_a) & set(labels_b):
+            raise InvalidArgument(f"pairs[{index}] names the same part on both sides")
+        min_gap = raw.get("min_gap_mm", 0.0)
+        if isinstance(min_gap, bool) or not isinstance(min_gap, (int, float)):
+            raise InvalidArgument(f"pairs[{index}].min_gap_mm must be a number")
+        min_gap = float(min_gap)
+        if not math.isfinite(min_gap) or min_gap < 0:
+            raise InvalidArgument(f"pairs[{index}].min_gap_mm must be >= 0")
+        allow_overlap = bool(raw.get("allow_overlap", False))
+        required = bool(raw.get("required", True))
+        combos = [
+            measured.get(tuple(sorted((label_a, label_b))))
+            for label_a in labels_a
+            for label_b in labels_b
+        ]
+        gaps = [
+            row.get("min_distance_mm")
+            for row in combos
+            if row and row.get("min_distance_mm") is not None
+        ]
+        overlaps = [float(row.get("interference_volume_mm3") or 0.0) for row in combos if row]
+        gap = min(gaps) if gaps else None
+        interference = sum(overlaps) if overlaps else None
+        unknown = [row for row in combos if row is None or row.get("status") == "unknown"]
+        if interference is not None and interference > CONTACT_EPS_MM3 and not allow_overlap:
+            verdict = "fail"
+            why = f"interference {interference:.3f} mm3 is not allowed"
+        elif gap is not None and gap < min_gap:
+            verdict = "fail"
+            why = f"gap {gap:.3f} mm < required {min_gap:.3f} mm"
+        elif unknown:
+            verdict = "needs_evidence"
+            why = (unknown[0] or {}).get("error") or (
+                f"{len(unknown)} of {len(combos)} combinations were not measured"
+            )
+        elif interference is not None and interference > CONTACT_EPS_MM3:
+            verdict = "pass"
+            why = f"overlap {interference:.3f} mm3 is allowed"
+        else:
+            verdict = "pass"
+            why = f"gap {gap:.3f} mm" if gap is not None else "no interference"
+        if len(combos) > 1:
+            why = f"{len(combos)} combinations: {why}"
+        rows.append(
+            {
+                "id": pid,
+                "a": labels_a[0] if len(labels_a) == 1 else labels_a,
+                "b": labels_b[0] if len(labels_b) == 1 else labels_b,
+                "min_gap_mm": min_gap,
+                "allow_overlap": allow_overlap,
+                "required": required,
+                "gap_mm": gap,
+                "interference_volume_mm3": interference,
+                "verdict": verdict,
+                "why": why,
+            }
+        )
+        if verdict != "pass":
+            (failed if required else warned).append(pid)
+    gaps = [
+        row["gap_mm"]
+        for row in rows
+        if row["gap_mm"] is not None
+        and not (row["interference_volume_mm3"] or 0.0) > CONTACT_EPS_MM3
+    ]
+    if any(row["verdict"] == "fail" for row in rows if row["required"]):
+        verdict = "fail"
+    elif any(row["verdict"] == "needs_evidence" for row in rows if row["required"]):
+        verdict = "needs_evidence"
+    else:
+        verdict = "pass"
+    return {
+        "verdict": verdict,
+        "pair_count": len(rows),
+        "pairs_failed": failed,
+        "pairs_warned": warned,
+        "min_clearance_mm": round(min(gaps), 3) if gaps else None,
+        "pairs": rows,
+        "honest_limits": [
+            "gap is the B-rep minimum distance for the declared placement; "
+            "moving a part changes it",
+            "only listed pairs are accepted or rejected; unlisted relationships "
+            "are measured but not judged",
+        ],
+    }
+
+
 def graph_digest(parts: list[Part], gap_mm: float) -> str:
     raw = json.dumps(
         {
@@ -195,6 +334,7 @@ __all__ = [
     "MIN_PARTS",
     "Part",
     "contact_graph",
+    "evaluate_pairs",
     "graph_digest",
     "resolve_parts",
 ]

@@ -426,7 +426,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
 # returns image_path (a workspace-relative path such as references/ref_.../image.png)
 # or: image(action="generate", prompt="…", name="lamp-base", confirm="IMAGE lamp-base")
   → model_write(script, reference="<image_path>", confirm="WRITE lamp-base")
-  → model_build → model_preview        # preview returns the concept image and the render side by side
+  → model_build → model_preview        # default inlines iso; attach="all" shows every view
 ```
 
 When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.png"` to the same `model_write`; `model_build` then returns `validation`. See [6.2 Dimension evidence and silhouette likeness](#62-dimension-evidence-and-silhouette-likeness). A spec bbox only checks the overall envelope: holes, slot widths, wall thickness and assembly clearances still need calipers, a slicer or a physical fit.
@@ -634,9 +634,9 @@ Placeholders: `{prompt}`, `{image}`, `{outdir}`, `{name}`, `{mode}`. `command` /
 
 ### 6.1 Four-view preview
 
-`model_preview(asset_id, revision="", quality="raster")` renders the STL into ISO / FRONT / TOP / RIGHT views and returns them to the host as image content. `quality="raster"` (the default) uses the software rasteriser in milliseconds; `quality="render"` renders with the local Blender Cycles engine (fixed 400×300 four-view preset, about 5–10 seconds). The response's `engine` field names `software-raster` or `blender-cycles`; when Blender is unavailable it falls back to the raster preview and reports `render_error`. It only writes `cache/previews/` and does not change the asset, so it needs no `confirm`.
+`model_preview(asset_id, revision="", quality="raster", attach="iso")` renders the STL into ISO / FRONT / TOP / RIGHT views and returns them to the host as image content. `quality="raster"` (the default) uses the software rasteriser in milliseconds; `quality="render"` renders with the local Blender Cycles engine (fixed 400×300 four-view preset, about 5–10 seconds). The response's `engine` field names `software-raster` or `blender-cycles`; when Blender is unavailable it falls back to the raster preview and reports `render_error`. `attach` controls inline images: `iso` (default, one image), `all` (every view plus the concept reference), `none` (paths only); the files are always written under `cache/previews/`. It only writes the cache and does not change the asset, so it needs no `confirm`.
 
-When a revision has a reference, the preview returns the concept image and the render side by side, which makes it easy to compare "what you asked for" with "what came out". If the preview is lost or you want a different size, just run it again; it is not a deliverable.
+With `attach="all"` and a reference on the revision, the concept image and the render come back side by side for comparison; the default inlines one image to keep the context small. Re-run it if a preview is missing or you want another size; it is not a deliverable.
 
 ### 6.2 Dimension evidence and silhouette likeness
 
@@ -751,7 +751,7 @@ model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 
 The semantics are physical: two parallel planes make three pieces; a plane that misses a piece leaves it whole and the tool reports actual vs expected piece counts. The result carries `parts[]` (asset, hole count, volume, viewer per piece) and `assembly` (the contact graph, reusing `model_assembly`). **Only build123d revisions can be split**: a mesh has no reproducible cut history and is refused with a hint to use a Blender script. Seam position, pin diameter and tolerance remain the caller's decision; the tool never guesses where to cut.
 
-`model_assembly` measures every pair of 2–6 built parts with the same STEP distance: `min_distance_mm <= gap_mm` is `contact`, shared volume is `interference`, otherwise `clear`; a missing STEP yields `needs_evidence`. It does not do kinematics or tolerance analysis.
+`model_assembly` measures every pair of 2–6 built parts with the same STEP distance: `min_distance_mm <= gap_mm` is `contact`, shared volume is `interference`, otherwise `clear`; a missing STEP yields `needs_evidence`. It does not do kinematics or tolerance analysis. Pass `pairs=[{id, a, b, min_gap_mm, allow_overlap, required}]` to judge declared interfaces: interference without `allow_overlap`, or a gap below `min_gap_mm`, fails; `required=false` records a warning only; `a`/`b` accept asset_id or asset_id@revision, or a list: the gap is the minimum across combinations, interference is summed, and any interpenetrating combination fails. Only listed interfaces are accepted or rejected; unlisted relationships are measured but not judged.
 
 Recommended order: `model_write(spec, mask) → model_build → model_validate → model_measure` (when detail is needed) `→ model_fit` (mating parts) `→ model_assembly` (multi-part) `→ model_report` (when a record is needed) `→ model_preview → model_likeness → human review → printability_check → slice(action="plan")`. Fix the script or the evidence when dimensions fail; do not treat `build.ok` as acceptance.
 
@@ -877,7 +877,7 @@ slice(action="plan", asset_id="a_…", target="u1",
 
 `slice(action="plan")` writes no files and returns: the resolved presets, the command that would run, geometry checks, a parameter summary, and the **exact confirmation string** `slice(action="run")` needs (of the form `SLICE <asset_id> u1`).
 
-Both `slice(action="plan")` and `slice(action="run")` are watertight-gated: an STL with boundary or non-manifold edges (or no triangles) returns `not_printable` instead of being sliced. Pass `allow_open=True` only for a deliberately open surface; `model_build` / `blender_scene` report `print_gate` or a geometry verdict earlier in the loop.
+Both `slice(action="plan")` and `slice(action="run")` are watertight-gated: an STL with boundary or non-manifold edges (or no triangles) returns `not_printable` instead of being sliced. Pass `allow_open=True` only for a deliberately open surface; `model_build` / `blender_scene` report `print_gate` or a geometry verdict earlier in the loop. Pass `require_checkpoint=True` to also require a validation checkpoint whose spec hash matches the revision and whose status is `pass` or `warn`: `model_build` records one whenever a spec exists, editing the spec makes the old checkpoint stale, and `blender_scene(action="inspect")` reports `validation`, `validation_stale` and the reason.
 
 ### 8.3 Running and inspecting
 
@@ -894,7 +894,7 @@ slice(action="inspect", slice_id="s_…")
 
 In a slice record, `options` is the **request as submitted**, `effective_options` is the normalised value with slot/material inference applied, and the `effective` block carries the provable profiles, G-code statistics and warnings (`complete=false` means no full preset resolution); older records may not have `effective_options`. Failed revisions are also unreadable for `printability_check`, `orientation_plan`, `model_measure` and `model_fit`.
 
-Control keys inside `options` are parsed strictly: `allow_open` must be a JSON boolean (`"false"`, `0` and `1` are rejected), `slot` must be an integer or integer string, and `timeout_s` must be a finite non-negative number (numeric strings are accepted). Invalid values return `invalid_argument` before any model is loaded.
+Control keys inside `options` are parsed strictly: `allow_open` must be a JSON boolean (`"false"`, `0` and `1` are rejected), `require_checkpoint` must be a JSON boolean, `slot` must be an integer or integer string, and `timeout_s` must be a finite non-negative number (numeric strings are accepted). Invalid values return `invalid_argument` before any model is loaded.
 
 
 ### 8.4 Common parameters
@@ -1346,7 +1346,7 @@ Resources are read-only JSON snapshots, useful before calling tools:
 | URI | Content |
 | --- | --- |
 | `print3d://printers` | configured printers, adapters, toolheads and slots; no network probe |
-| `print3d://assets` | the 100 most recent assets and their latest revision |
+| `print3d://assets` | the 20 most recent assets and their latest revision (read on demand, to keep the context small) |
 | `print3d://assets/{asset_id}` | one asset manifest, revisions, spec and viewer path |
 | `print3d://jobs/{job_id}` | one async job's state, progress and result |
 | `print3d://capabilities` | the same report as the `capabilities` tool |

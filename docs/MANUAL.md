@@ -426,7 +426,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
 # 返回 image_path（工作区内的相对路径，如 references/ref_.../image.png）
 # 或者：image(action="generate", prompt="…", name="lamp-base", confirm="IMAGE lamp-base")
   → model_write(script, reference="<image_path>", confirm="WRITE lamp-base")
-  → model_build → model_preview        # 预览会把概念图和渲染图并排返回
+  → model_build → model_preview        # 默认只贴 iso；attach="all" 看全部
 ```
 
 需要尺寸验收时，在同一 `model_write` 里加 `spec={...}` 和可选的 `mask="mask.png"`；`model_build` 会返回 `validation`，详见 [6.2 尺寸证据与轮廓比对](#62-尺寸证据与轮廓比对)。注意 spec 的 bbox 只能核对整体包络，孔位、槽宽、壁厚和装配间隙仍需卡尺/切片/实配。
@@ -634,9 +634,9 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 
 ### 6.1 四视图预览
 
-`model_preview(asset_id, revision="", quality="raster")` 把 STL 渲染成 ISO / FRONT / TOP / RIGHT 四视图，以图片内容返回给宿主。默认 `quality="raster"` 用软件光栅，毫秒级；`quality="render"` 用本机 Blender Cycles 出图（固定 400×300 四视图，约 5–10 秒）。响应里的 `engine` 会标明 `software-raster` 还是 `blender-cycles`；Blender 不可用时自动回退光栅并给出 `render_error`。它只写 `cache/previews/`，不改资产，所以不需要 `confirm`。
+`model_preview(asset_id, revision="", quality="raster", attach="iso")` 把 STL 渲染成 ISO / FRONT / TOP / RIGHT 四视图，以图片内容返回给宿主。默认 `quality="raster"` 用软件光栅，毫秒级；`quality="render"` 用本机 Blender Cycles 出图（固定 400×300 四视图，约 5–10 秒）。响应里的 `engine` 会标明 `software-raster` 还是 `blender-cycles`；Blender 不可用时自动回退光栅并给出 `render_error`。`attach` 控制内联图片：`iso`（默认，只贴一张）、`all`（全部视图 + 概念图）、`none`（只返回路径）；图片始终写入 `cache/previews/`。它只写缓存，不改资产，所以不需要 `confirm`。
 
-版本有 reference 时，预览会把概念图和渲染图并排返回，方便对比「要的」和「做出来的」。预览图丢失或想换尺寸时可以重跑；它不是交付物。
+传 `attach="all"` 且版本有 reference 时，预览会把概念图和渲染图并排返回，方便对比「要的」和「做出来的」；默认只贴一张，避免一次把四张图灌进上下文。预览图丢失或想换尺寸时可以重跑；它不是交付物。
 
 ### 6.2 尺寸证据与轮廓比对
 
@@ -751,7 +751,7 @@ model_diff(asset_id="a_…", from_revision="v001", to_revision="v002")
 
 语义是物理切分：两个平行平面切出 3 件；某个平面没切到某件时该件保持完整，工具会报告实际件数与预期件数。返回 `parts[]`（每件的资产、孔数、体积、viewer）与 `assembly`（自动复用 `model_assembly` 的接触图）。**只支持 build123d 件**：网格件没有可复现的切割历史，`model_split` 会拒绝并提示改走 Blender 脚本；接缝位置、销径、公差由调用方决定，工具不替你判断“该在哪切”。
 
-`model_assembly` 对 2–6 个已建 part 做两两 STEP 距离：`min_distance_mm <= gap_mm` 记为 `contact`，公共体积 > 0 记为 `interference`，否则 `clear`；缺 STEP 时返回 `needs_evidence`。它复用 `model_fit` 的 B-rep 距离，不做运动学或公差分析。
+`model_assembly` 对 2–6 个已建 part 做两两 STEP 距离：`min_distance_mm <= gap_mm` 记为 `contact`，公共体积 > 0 记为 `interference`，否则 `clear`；缺 STEP 时返回 `needs_evidence`。它复用 `model_fit` 的 B-rep 距离，不做运动学或公差分析。传 `pairs=[{id, a, b, min_gap_mm, allow_overlap, required}]` 时再对声明的接口逐对判定：互穿且未允许 → `fail`，间隙小于 `min_gap_mm` → `fail`，`required=false` 只记 warning；`a`/`b` 可用 asset_id 或 asset_id@revision，也可传列表：间隙取所有组合的最小值，干涉体积求和，任一组互穿即 `fail`。只有列出的接口会被判合格，未列出的关系只测量、不判定。
 
 推荐顺序：`model_write(spec, mask) → model_build → model_validate → model_measure`（需要细节时）`→ model_fit`（配合件）`→ model_assembly`（多件装配）`→ model_report`（需要留档时）`→ model_preview → model_likeness → 人工复核 → printability_check → slice(action="plan")`。尺寸失败时先改脚本或证据，不要把 `build.ok` 当验收。
 
@@ -877,7 +877,7 @@ slice(action="plan", asset_id="a_…", target="u1",
 
 `slice(action="plan")` 不写文件，返回：解析到的 presets、将执行的命令、几何检查、参数摘要，以及 `slice(action="run")` 需要的**精确确认串**（形如 `SLICE <asset_id> u1`）。
 
-`slice(action="plan")` 与 `slice(action="run")` 默认都有水密门禁：STL 有边界边/非流形边或为空时直接返回 `not_printable`，不会把开口模型送去切片。确属故意开口（例如后续手工补面）时才传 `allow_open=True`；`model_build` / `blender_scene` 的结果里也有 `print_gate` 或几何判决，可在建模阶段就看到。
+`slice(action="plan")` 与 `slice(action="run")` 默认都有水密门禁：STL 有边界边/非流形边或为空时直接返回 `not_printable`，不会把开口模型送去切片。确属故意开口（例如后续手工补面）时才传 `allow_open=True`；`model_build` / `blender_scene` 的结果里也有 `print_gate` 或几何判决，可在建模阶段就看到。传 `require_checkpoint=True` 时还会要求该 revision 有与当前 spec 哈希一致、状态为 `pass` 或 `warn` 的验收检查点：`model_build` 在存在 spec 时会自动写入，改动 spec 后旧检查点自动失效，`blender_scene(action="inspect")` 会回显 `validation`、`validation_stale` 与原因。
 
 ### 8.3 运行与检查
 
@@ -894,7 +894,7 @@ slice(action="inspect", slice_id="s_…")
 
 切片记录里的 `options` 是**你提交的原始请求**，`effective_options` 是规范化并叠加槽位/材料推断后的值，`effective` 块给出可证明的 profiles、G-code 统计与 warnings（`complete=false`，表示不含完整预设解析）；旧记录可能没有 `effective_options`。失败 revision 对 `printability_check`、`orientation_plan`、`model_measure`、`model_fit` 同样不可读。
 
-`options` 里的控制键是严格解析的：`allow_open` 必须是 JSON 布尔值（`"false"`、`0`、`1` 都会报错），`slot` 必须是整数或整数字符串，`timeout_s` 必须是非负有限数值（数字字符串可用）；非法值在加载模型前就返回 `invalid_argument`。
+`options` 里的控制键是严格解析的：`allow_open` 必须是 JSON 布尔值（`"false"`、`0`、`1` 都会报错），`require_checkpoint` 必须是 JSON 布尔值，`slot` 必须是整数或整数字符串，`timeout_s` 必须是非负有限数值（数字字符串可用）；非法值在加载模型前就返回 `invalid_argument`。
 
 ### 8.4 常用参数
 
@@ -1335,7 +1335,7 @@ resources 是只读 JSON，适合让 Agent 在调用工具前先看现场：
 | URI | 内容 |
 | --- | --- |
 | `print3d://printers` | 配置里的打印机、适配器、工具头、耗材槽；不联网探测 |
-| `print3d://assets` | 最近 100 个资产及最新 revision |
+| `print3d://assets` | 最近 20 个资产及最新 revision（按需读取，避免一次灌入过多上下文） |
 | `print3d://assets/{asset_id}` | 单个资产的 manifest、revision、spec、viewer 路径 |
 | `print3d://jobs/{job_id}` | 单个异步任务的状态、进度、结果 |
 | `print3d://capabilities` | `capabilities` 工具的报告，便于快速判断环境 |

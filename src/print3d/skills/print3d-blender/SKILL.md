@@ -53,6 +53,20 @@ script, so `inspect`, `rollback` and `attach` work unchanged.
   `turntable` adds an orbit GIF, `none` skips rendering.
 - `scene.blend` is archived for `action="inspect"` and repair.
 
+## Stage 0 — draft before dimensions
+
+Draft the part before writing numbers:
+
+- Agree on the overall size range, the unit (millimetres), how it splits into
+  parts, the interface list and the acceptance gate.
+- In this stage do **not** report millimetre precision, count triangles or run
+  `printability_check` to draw conclusions. Proportions and part boundaries are
+  enough.
+- Never invent a number the spec does not contain. If a dimension, clearance or
+  overlap is missing, ask for it instead of choosing one.
+- A draft is done when the scope, units, interfaces and gate are written down,
+  not when the mesh looks right.
+
 ## Workflow
 
 1. Sketch the part as an `ops` program, or a script when the table cannot
@@ -79,6 +93,21 @@ scriptless `attach` is a read-only probe and needs no confirmation. Passing
 requires `confirm="ATTACH <port>"`; the result reports `writes_performed=true`
 once execution happened. Only attach when the user asks to drive a session they
 have open; never require a GUI for a normal build.
+
+## Measurement traps
+
+- A bounding-box overlap is not a real interference. `model_assembly` reports
+  `interference_volume_mm3` from the triangles; read that, not the overlap.
+- Sampled clearance overestimates the gap between two large parallel surfaces.
+  Interpenetration is exact; a measured gap is an estimate.
+- Only the pairs you list are checked. Unlisted relationships are not "clear",
+  they are simply unchecked.
+- A taper is not a scale: move the top vertices to the centre line and merge
+  them (`remove_doubles`), or the tip is a degraded flat cap.
+- In headless builds avoid context-dependent `bpy.ops`; edit `bmesh` or mesh
+  data directly and keep `bpy.ops` for cases you have tested.
+- A part that is overlapped, floating or interpenetrating is a geometry fact.
+  Whether it carries load is a design question the script cannot answer.
 
 ## Safety and honesty
 
