@@ -210,7 +210,10 @@ def _normalise_dimensions(raw: dict[str, Any]) -> list[dict[str, Any]]:
         item = _object(item, label)
         _unknown_fields(item, _DIMENSION_FIELDS, label, _DIMENSION_HINT)
         dimension_id = _identifier(
-            item, label, seen, "Use a short identifier such as width or hole_pitch.",
+            item,
+            label,
+            seen,
+            "Use a short identifier such as width or hole_pitch.",
             "Duplicate dimension",
         )
         measure = _measure(item, label)
@@ -291,7 +294,10 @@ def _normalise_features(raw: dict[str, Any], seen: set[str]) -> list[dict[str, A
             _FEATURE_HINT,
         )
         feature_id = _identifier(
-            item, label, seen, "Use a short identifier such as m3_holes or side_wall.",
+            item,
+            label,
+            seen,
+            "Use a short identifier such as m3_holes or side_wall.",
             "Duplicate dimension or feature",
         )
         source = _source(item, label)

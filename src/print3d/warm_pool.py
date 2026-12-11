@@ -238,9 +238,7 @@ class WarmPool:
             self._kill()
             return None
         timeout_s = float(request["timeout_s"])
-        line = _read_line(
-            process.stdout.fileno(), started + timeout_s + _PROTOCOL_GRACE_S
-        )
+        line = _read_line(process.stdout.fileno(), started + timeout_s + _PROTOCOL_GRACE_S)
         if line is None:
             # The zygote enforces deadlines itself; silence here means the pool
             # (or the pipe) is broken, so the caller must cold-run the job.

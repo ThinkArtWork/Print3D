@@ -42,9 +42,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             return tool_payload(
                 status="needs_evidence",
                 method="step-brep-distance",
-                parts=[
-                    {"asset_id": part.asset_id, "revision": part.revision} for part in resolved
-                ],
+                parts=[{"asset_id": part.asset_id, "revision": part.revision} for part in resolved],
                 missing=missing,
                 hint="Build each part so model.step exists; STL-only revisions cannot be measured.",
             )

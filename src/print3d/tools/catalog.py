@@ -175,7 +175,8 @@ def register(server: FastMCP, rt: Runtime) -> None:
         params = {
             key: value
             for key, value in params.items()
-            if key not in ("asset_id", "revision", "prompt", "model", "modeler", "created_at", "checks")
+            if key
+            not in ("asset_id", "revision", "prompt", "model", "modeler", "created_at", "checks")
             and value != {}
         }
         build = params.get("build")

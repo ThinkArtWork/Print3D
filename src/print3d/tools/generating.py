@@ -203,14 +203,10 @@ def _reference_meta(
     return meta
 
 
-def _provider_secret(
-    rt: Runtime, entry: dict[str, Any], provider: str, field: str
-) -> str | None:
+def _provider_secret(rt: Runtime, entry: dict[str, Any], provider: str, field: str) -> str | None:
     """Resolve a provider secret from its ``*_env`` variable, then secrets.json."""
     env = str(entry.get(f"{field}_env") or "")
-    return (os.environ.get(env) if env else None) or rt.secrets.provider_field(
-        provider, field
-    )
+    return (os.environ.get(env) if env else None) or rt.secrets.provider_field(provider, field)
 
 
 def generate_cloud(

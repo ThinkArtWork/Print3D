@@ -91,12 +91,14 @@ import bpy
 
 OUTER, WALL, FLOOR = (90.0, 60.0, 35.0), 2.4, 2.0
 
+
 def cube(name, scale, at):
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=at)
     o = bpy.context.object
     o.name, o.scale = name, scale
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     return o
+
 
 def cut(target, tool):
     m = target.modifiers.new("cut", "BOOLEAN")
@@ -105,8 +107,13 @@ def cut(target, tool):
     bpy.ops.object.modifier_apply(modifier=m.name)
     bpy.data.objects.remove(tool, do_unlink=True)
 
+
 shell = cube("enclosure", OUTER, (0.0, 0.0, OUTER[2] / 2))
-cavity = cube("cavity", (OUTER[0] - 2 * WALL, OUTER[1] - 2 * WALL, OUTER[2] - FLOOR + 1.0), (0.0, 0.0, FLOOR + (OUTER[2] - FLOOR) / 2))
+cavity = cube(
+    "cavity",
+    (OUTER[0] - 2 * WALL, OUTER[1] - 2 * WALL, OUTER[2] - FLOOR + 1.0),
+    (0.0, 0.0, FLOOR + (OUTER[2] - FLOOR) / 2),
+)
 cut(shell, cavity)
 ```
 
@@ -116,14 +123,18 @@ cut(shell, cavity)
 import bpy
 
 DIAMETER, HEIGHT, CHAMFER, SHAFT = 38.0, 22.0, 1.2, 6.0
-bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=DIAMETER / 2, depth=HEIGHT, location=(0.0, 0.0, HEIGHT / 2))
+bpy.ops.mesh.primitive_cylinder_add(
+    vertices=64, radius=DIAMETER / 2, depth=HEIGHT, location=(0.0, 0.0, HEIGHT / 2)
+)
 knob = bpy.context.object
 bevel = knob.modifiers.new("bevel", "BEVEL")
 bevel.width, bevel.segments = CHAMFER, 3
 bpy.context.view_layer.objects.active = knob
 bpy.ops.object.modifier_apply(modifier=bevel.name)
 
-bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=SHAFT / 2, depth=HEIGHT + 2.0, location=(0.0, 0.0, HEIGHT / 2 - 1.0))
+bpy.ops.mesh.primitive_cylinder_add(
+    vertices=48, radius=SHAFT / 2, depth=HEIGHT + 2.0, location=(0.0, 0.0, HEIGHT / 2 - 1.0)
+)
 shaft = bpy.context.object
 cut = knob.modifiers.new("shaft", "BOOLEAN")
 cut.operation, cut.object = "DIFFERENCE", shaft
@@ -139,12 +150,14 @@ import bpy
 
 WIDTH, FLANGE, THICK, HOLE, HOLE_INSET = 60.0, 40.0, 5.0, 6.6, 10.0
 
+
 def cube(name, scale, at):
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=at)
     o = bpy.context.object
     o.name, o.scale = name, scale
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     return o
+
 
 def boolean(target, tool, op="DIFFERENCE"):
     m = target.modifiers.new("bool", "BOOLEAN")
@@ -153,12 +166,18 @@ def boolean(target, tool, op="DIFFERENCE"):
     bpy.ops.object.modifier_apply(modifier=m.name)
     bpy.data.objects.remove(tool, do_unlink=True)
 
+
 base = cube("bracket_base", (WIDTH, FLANGE, THICK), (0.0, 0.0, THICK / 2))
 
 # Drill the base before joining: a boolean on a self-overlapping joined shell
 # can remove the whole mesh in Blender's exact solver.
 for x in (-WIDTH / 2 + HOLE_INSET, WIDTH / 2 - HOLE_INSET):
-    bpy.ops.mesh.primitive_cylinder_add(vertices=40, radius=HOLE / 2, depth=THICK + 4.0, location=(x, -FLANGE / 2 + HOLE_INSET, THICK / 2))
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=40,
+        radius=HOLE / 2,
+        depth=THICK + 4.0,
+        location=(x, -FLANGE / 2 + HOLE_INSET, THICK / 2),
+    )
     boolean(base, bpy.context.object)
 
 wall = cube("bracket_wall", (WIDTH, THICK, FLANGE), (0.0, -FLANGE / 2 + THICK / 2, FLANGE / 2))
@@ -172,6 +191,7 @@ import bpy
 
 LENGTH, WIDTH, HEIGHT, CABLE, SLOT = 26.0, 22.0, 14.0, 7.0, 4.0
 
+
 def cut(target, tool):
     m = target.modifiers.new("cut", "BOOLEAN")
     m.operation, m.object = "DIFFERENCE", tool
@@ -179,12 +199,19 @@ def cut(target, tool):
     bpy.ops.object.modifier_apply(modifier=m.name)
     bpy.data.objects.remove(tool, do_unlink=True)
 
+
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, HEIGHT / 2))
 clip = bpy.context.object
 clip.name, clip.scale = "cable_clip", (LENGTH, WIDTH, HEIGHT)
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
 
-bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=CABLE / 2, depth=LENGTH + 4.0, rotation=(0.0, 1.5707963, 0.0), location=(0.0, 0.0, HEIGHT / 2 + CABLE / 4))
+bpy.ops.mesh.primitive_cylinder_add(
+    vertices=48,
+    radius=CABLE / 2,
+    depth=LENGTH + 4.0,
+    rotation=(0.0, 1.5707963, 0.0),
+    location=(0.0, 0.0, HEIGHT / 2 + CABLE / 4),
+)
 cut(clip, bpy.context.object)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, HEIGHT - SLOT / 2 + 2.0))

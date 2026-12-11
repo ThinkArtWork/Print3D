@@ -57,9 +57,7 @@ def _measurement_fingerprint() -> str:
     )
 
 
-def _measurement_payload(
-    asset_id: str, revision: str, body: dict[str, Any]
-) -> dict[str, Any]:
+def _measurement_payload(asset_id: str, revision: str, body: dict[str, Any]) -> dict[str, Any]:
     """Rebuild the response envelope around the cached measurement body.
 
     The body is content-addressed by the STL/STEP bytes and the measuring code;
@@ -195,11 +193,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     return _measurement_payload(asset_id, target, cached)
             except (OSError, ValueError):
                 cache = None
-            summary = {
-                key: value
-                for key, value in measure_model(stl).items()
-                if key != "method"
-            }
+            summary = {key: value for key, value in measure_model(stl).items() if key != "method"}
             body: dict[str, Any] = {
                 "include": requested,
                 "summary": summary,
@@ -299,7 +293,10 @@ def register(server: FastMCP, rt: Runtime) -> None:
             to_stl = _stl(to_dir, asset_id, target)
             first = measure_model(from_stl)
             second = measure_model(to_stl)
-            bbox_delta = [round(float(second["bbox_mm"][i]) - float(first["bbox_mm"][i]), 3) + 0.0 for i in range(3)]
+            bbox_delta = [
+                round(float(second["bbox_mm"][i]) - float(first["bbox_mm"][i]), 3) + 0.0
+                for i in range(3)
+            ]
             volume_before = first.get("volume_cm3")
             volume_after = second.get("volume_cm3")
             volume_delta = (

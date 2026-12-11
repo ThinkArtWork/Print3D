@@ -88,9 +88,7 @@ def _child_main(worker: str, request: dict[str, object]) -> None:
         os.dup2(devnull, 0)
         os.close(devnull)
         for fd, key in ((1, "stdout"), (2, "stderr")):
-            target = os.open(
-                str(request[key]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
-            )
+            target = os.open(str(request[key]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             os.dup2(target, fd)
             os.close(target)
         argv = [str(part) for part in request.get("argv") or []]  # type: ignore[union-attr]

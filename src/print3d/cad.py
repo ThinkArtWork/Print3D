@@ -24,6 +24,7 @@ WORKER = Path(__file__).with_name("cad_worker.py")
 DEFAULT_TIMEOUT_S = 120.0
 MAX_OUTPUT_CHARS = 4000
 
+
 @dataclass(slots=True)
 class RunResult:
     """Outcome of one ``model.py`` execution."""
@@ -54,6 +55,7 @@ class RunResult:
             "hint": self.hint,
             "error_code": self.code,
         }
+
 
 def tail(text: str, limit: int) -> str:
     if len(text) <= limit:
@@ -141,9 +143,7 @@ def run_script(
     if warm is not False:
         from . import warm_pool
 
-        bounded = warm_pool.run_warm(
-            command, cwd=outdir, timeout=timeout_s, python=interpreter
-        )
+        bounded = warm_pool.run_warm(command, cwd=outdir, timeout=timeout_s, python=interpreter)
     if bounded is None:
         bounded = processes.run_bounded(
             command, cwd=str(outdir), env=clean_env(), timeout=timeout_s

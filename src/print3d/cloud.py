@@ -183,9 +183,7 @@ def _hunyuan_multiview_payload(
             raise InvalidArgument(
                 f"Hunyuan 3D has no {view!r} view", details={"views": list(MULTIVIEW_SLOTS)}
             )
-        images.append(
-            {"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")}
-        )
+        images.append({"ViewType": view, "ViewImageBase64": base64.b64encode(data).decode("ascii")})
     payload: dict[str, Any] = {
         "Model": model,
         "ResultFormat": "STL",
@@ -567,9 +565,7 @@ class HunyuanOpenAICloud:
         return _hunyuan_job_id(self._post("/v1/ai3d/submit", payload))
 
     def poll(self, task_id: str) -> CloudTask:
-        return _hunyuan_task(
-            task_id, self._post("/v1/ai3d/query", {"JobId": task_id}), ranked=True
-        )
+        return _hunyuan_task(task_id, self._post("/v1/ai3d/query", {"JobId": task_id}), ranked=True)
 
 
 CloudProvider = TripoCloud | HunyuanCloud | HunyuanOpenAICloud
@@ -723,7 +719,6 @@ def _checked_url(url: str, *, allow_private: bool = False) -> str:
                 details={"host": host, "addresses": _addresses(host)},
             )
     return url
-
 
 
 def download_model(
