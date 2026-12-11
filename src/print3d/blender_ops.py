@@ -559,9 +559,7 @@ _TARGET_REQUIRED = Param("target", "name", doc="name of the part that survives")
 
 
 #: Compact constructors for the table below; the table is data, not code.
-def _p(
-    name: str, kind: str, doc: str = "", *, required: bool = True, default: Any = None
-) -> Param:
+def _p(name: str, kind: str, doc: str = "", *, required: bool = True, default: Any = None) -> Param:
     return Param(name, kind, required, default, doc)
 
 
@@ -574,114 +572,228 @@ def _op(
 ) -> Op:
     return Op(verb, summary, tuple(params), tuple(example), emit)
 
+
 OPS: dict[str, Op] = {
     "box": _op(
-        "box", "Rectangular block, base on the bed by default.",
-        [_p("x", "mm_pos", "size along X in mm"), _p("y", "mm_pos", "size along Y in mm"), _p("z", "mm_pos", "size along Z in mm"), _AT, _NAME],
-        [{"op": "box", "x": 40, "y": 30, "z": 10}], _emit_box,
+        "box",
+        "Rectangular block, base on the bed by default.",
+        [
+            _p("x", "mm_pos", "size along X in mm"),
+            _p("y", "mm_pos", "size along Y in mm"),
+            _p("z", "mm_pos", "size along Z in mm"),
+            _AT,
+            _NAME,
+        ],
+        [{"op": "box", "x": 40, "y": 30, "z": 10}],
+        _emit_box,
     ),
     "cylinder": _op(
-        "cylinder", "Cylinder standing on Z, centred on XY.",
-        [_p("radius", "mm_pos", "radius in mm"), _p("height", "mm_pos", "height in mm"), _AT, _NAME, _VERTICES],
-        [{"op": "cylinder", "radius": 12, "height": 20}], _emit_cylinder,
+        "cylinder",
+        "Cylinder standing on Z, centred on XY.",
+        [
+            _p("radius", "mm_pos", "radius in mm"),
+            _p("height", "mm_pos", "height in mm"),
+            _AT,
+            _NAME,
+            _VERTICES,
+        ],
+        [{"op": "cylinder", "radius": 12, "height": 20}],
+        _emit_cylinder,
     ),
     "sphere": _op(
-        "sphere", "UV sphere.",
-        [_p("radius", "mm_pos", "radius in mm"), _AT, _NAME, _p("segments", "count_min2", "longitude count", required=False, default=32), _p("rings", "count_min2", "latitude count", required=False, default=16)],
-        [{"op": "sphere", "radius": 15}], _emit_sphere,
+        "sphere",
+        "UV sphere.",
+        [
+            _p("radius", "mm_pos", "radius in mm"),
+            _AT,
+            _NAME,
+            _p("segments", "count_min2", "longitude count", required=False, default=32),
+            _p("rings", "count_min2", "latitude count", required=False, default=16),
+        ],
+        [{"op": "sphere", "radius": 15}],
+        _emit_sphere,
     ),
     "cone": _op(
-        "cone", "Cone or truncated cone standing on Z.",
-        [_p("radius", "mm_pos", "bottom radius in mm"), _p("height", "mm_pos", "height in mm"), _p("top_radius", "mm", "top radius; 0 gives a true cone", required=False, default=0.0), _AT, _NAME, _VERTICES],
-        [{"op": "cone", "radius": 10, "height": 15}], _emit_cone,
+        "cone",
+        "Cone or truncated cone standing on Z.",
+        [
+            _p("radius", "mm_pos", "bottom radius in mm"),
+            _p("height", "mm_pos", "height in mm"),
+            _p("top_radius", "mm", "top radius; 0 gives a true cone", required=False, default=0.0),
+            _AT,
+            _NAME,
+            _VERTICES,
+        ],
+        [{"op": "cone", "radius": 10, "height": 15}],
+        _emit_cone,
     ),
     "torus": _op(
-        "torus", "Ring lying in XY, sitting on the bed by default.",
-        [_p("major_radius", "mm_pos", "centre-line radius in mm"), _p("minor_radius", "mm_pos", "tube radius in mm"), _AT, _NAME],
-        [{"op": "torus", "major_radius": 20, "minor_radius": 4}], _emit_torus,
+        "torus",
+        "Ring lying in XY, sitting on the bed by default.",
+        [
+            _p("major_radius", "mm_pos", "centre-line radius in mm"),
+            _p("minor_radius", "mm_pos", "tube radius in mm"),
+            _AT,
+            _NAME,
+        ],
+        [{"op": "torus", "major_radius": 20, "minor_radius": 4}],
+        _emit_torus,
     ),
     "move": _op(
-        "move", "Translate a part by a delta in mm; omit the axes that stay put.",
-        [_p("dx", "mm", "X delta in mm", required=False, default=0.0), _p("dy", "mm", "Y delta in mm", required=False, default=0.0), _p("dz", "mm", "Z delta in mm", required=False, default=0.0), _TARGET],
-        [{"op": "box", "x": 20, "y": 20, "z": 5}, {"op": "move", "dz": 5}], _emit_move,
+        "move",
+        "Translate a part by a delta in mm; omit the axes that stay put.",
+        [
+            _p("dx", "mm", "X delta in mm", required=False, default=0.0),
+            _p("dy", "mm", "Y delta in mm", required=False, default=0.0),
+            _p("dz", "mm", "Z delta in mm", required=False, default=0.0),
+            _TARGET,
+        ],
+        [{"op": "box", "x": 20, "y": 20, "z": 5}, {"op": "move", "dz": 5}],
+        _emit_move,
     ),
     "rotate": _op(
-        "rotate", "Rotate a part about its own centre, in degrees.",
-        [_p("rx", "degrees", "X degrees", required=False, default=0.0), _p("ry", "degrees", "Y degrees", required=False, default=0.0), _p("rz", "degrees", "Z degrees", required=False, default=0.0), _TARGET],
-        [{"op": "box", "x": 20, "y": 10, "z": 4}, {"op": "rotate", "rz": 45}], _emit_rotate,
+        "rotate",
+        "Rotate a part about its own centre, in degrees.",
+        [
+            _p("rx", "degrees", "X degrees", required=False, default=0.0),
+            _p("ry", "degrees", "Y degrees", required=False, default=0.0),
+            _p("rz", "degrees", "Z degrees", required=False, default=0.0),
+            _TARGET,
+        ],
+        [{"op": "box", "x": 20, "y": 10, "z": 4}, {"op": "rotate", "rz": 45}],
+        _emit_rotate,
     ),
     "scale": _op(
-        "scale", "Multiply a part's size about its own centre.",
-        [_p("fx", "mm_pos", "X factor"), _p("fy", "mm_pos", "Y factor"), _p("fz", "mm_pos", "Z factor"), _TARGET],
-        [{"op": "box", "x": 20, "y": 20, "z": 5}, {"op": "scale", "fx": 2, "fy": 2, "fz": 1}], _emit_scale,
+        "scale",
+        "Multiply a part's size about its own centre.",
+        [
+            _p("fx", "mm_pos", "X factor"),
+            _p("fy", "mm_pos", "Y factor"),
+            _p("fz", "mm_pos", "Z factor"),
+            _TARGET,
+        ],
+        [{"op": "box", "x": 20, "y": 20, "z": 5}, {"op": "scale", "fx": 2, "fy": 2, "fz": 1}],
+        _emit_scale,
     ),
     "bevel": _op(
-        "bevel", "Chamfer or round the sharp edges; applied immediately.",
-        [_p("width", "mm_pos", "bevel width in mm"), _p("segments", "count_min2", "roundness", required=False, default=3), _TARGET],
-        [{"op": "box", "x": 30, "y": 30, "z": 10}, {"op": "bevel", "width": 1.2}], _emit_bevel,
+        "bevel",
+        "Chamfer or round the sharp edges; applied immediately.",
+        [
+            _p("width", "mm_pos", "bevel width in mm"),
+            _p("segments", "count_min2", "roundness", required=False, default=3),
+            _TARGET,
+        ],
+        [{"op": "box", "x": 30, "y": 30, "z": 10}, {"op": "bevel", "width": 1.2}],
+        _emit_bevel,
     ),
     "subsurf": _op(
-        "subsurf", "Subdivision surface; applied immediately.",
+        "subsurf",
+        "Subdivision surface; applied immediately.",
         [_p("levels", "count_min2", "subdivision levels", required=False, default=2), _TARGET],
-        [{"op": "sphere", "radius": 10}, {"op": "subsurf", "levels": 2}], _emit_subsurf,
+        [{"op": "sphere", "radius": 10}, {"op": "subsurf", "levels": 2}],
+        _emit_subsurf,
     ),
     "solidify": _op(
-        "solidify", "Give an open surface a wall thickness.",
+        "solidify",
+        "Give an open surface a wall thickness.",
         [_p("thickness", "mm_pos", "wall thickness in mm"), _TARGET],
-        [{"op": "cylinder", "radius": 12, "height": 20}, {"op": "solidify", "thickness": 1.6}], _emit_solidify,
+        [{"op": "cylinder", "radius": 12, "height": 20}, {"op": "solidify", "thickness": 1.6}],
+        _emit_solidify,
     ),
     "array": _op(
-        "array", "Repeat a part along a fixed step.",
-        [_p("count", "count_min2", "how many copies in total"), _p("offset", "vec", "step between copies in mm"), _TARGET],
-        [{"op": "box", "x": 10, "y": 10, "z": 4}, {"op": "array", "count": 3, "offset": [15, 0, 0]}], _emit_array,
+        "array",
+        "Repeat a part along a fixed step.",
+        [
+            _p("count", "count_min2", "how many copies in total"),
+            _p("offset", "vec", "step between copies in mm"),
+            _TARGET,
+        ],
+        [
+            {"op": "box", "x": 10, "y": 10, "z": 4},
+            {"op": "array", "count": 3, "offset": [15, 0, 0]},
+        ],
+        _emit_array,
     ),
     "mirror": _op(
-        "mirror", "Mirror a part about its own origin on one axis.",
+        "mirror",
+        "Mirror a part about its own origin on one axis.",
         [_p("axis", "axis", "x, y or z", required=False, default="x"), _TARGET],
-        [{"op": "box", "x": 10, "y": 20, "z": 4}, {"op": "mirror", "axis": "x"}], _emit_mirror,
+        [{"op": "box", "x": 10, "y": 20, "z": 4}, {"op": "mirror", "axis": "x"}],
+        _emit_mirror,
     ),
     "cut": _op(
-        "cut", "Subtract another part; the tool is consumed.",
+        "cut",
+        "Subtract another part; the tool is consumed.",
         [_p("tool", "name", "name of the part to subtract"), _TARGET_REQUIRED],
-        [{"op": "box", "x": 40, "y": 30, "z": 10, "name": "plate"}, {"op": "cylinder", "radius": 4, "height": 20, "name": "hole"}, {"op": "cut", "target": "plate", "tool": "hole"}], _emit_cut,
+        [
+            {"op": "box", "x": 40, "y": 30, "z": 10, "name": "plate"},
+            {"op": "cylinder", "radius": 4, "height": 20, "name": "hole"},
+            {"op": "cut", "target": "plate", "tool": "hole"},
+        ],
+        _emit_cut,
     ),
     "unite": _op(
-        "unite", "Merge another part into this one; the tool is consumed.",
+        "unite",
+        "Merge another part into this one; the tool is consumed.",
         [_p("tool", "name", "name of the part to merge"), _TARGET_REQUIRED],
-        [{"op": "box", "x": 40, "y": 30, "z": 5, "name": "base"}, {"op": "box", "x": 40, "y": 5, "z": 20, "name": "wall"}, {"op": "unite", "target": "base", "tool": "wall"}], _emit_unite,
+        [
+            {"op": "box", "x": 40, "y": 30, "z": 5, "name": "base"},
+            {"op": "box", "x": 40, "y": 5, "z": 20, "name": "wall"},
+            {"op": "unite", "target": "base", "tool": "wall"},
+        ],
+        _emit_unite,
     ),
     "intersect": _op(
-        "intersect", "Keep only the overlap with another part; the tool is consumed.",
+        "intersect",
+        "Keep only the overlap with another part; the tool is consumed.",
         [_p("tool", "name", "name of the part to intersect with"), _TARGET_REQUIRED],
-        [{"op": "box", "x": 40, "y": 40, "z": 10, "name": "block"}, {"op": "cylinder", "radius": 10, "height": 30, "name": "cutter"}, {"op": "intersect", "target": "block", "tool": "cutter"}], _emit_intersect,
+        [
+            {"op": "box", "x": 40, "y": 40, "z": 10, "name": "block"},
+            {"op": "cylinder", "radius": 10, "height": 30, "name": "cutter"},
+            {"op": "intersect", "target": "block", "tool": "cutter"},
+        ],
+        _emit_intersect,
     ),
     "bevel_upright": _op(
-        "bevel_upright", "Round only the upright edges, leaving base and rim flat.",
-        [_p("width", "mm_pos", "bevel width in mm"), _p("segments", "count_min2", "roundness", required=False, default=4), _TARGET],
-        [{"op": "box", "x": 60, "y": 40, "z": 18}, {"op": "bevel_upright", "width": 6}], _emit_bevel_upright,
+        "bevel_upright",
+        "Round only the upright edges, leaving base and rim flat.",
+        [
+            _p("width", "mm_pos", "bevel width in mm"),
+            _p("segments", "count_min2", "roundness", required=False, default=4),
+            _TARGET,
+        ],
+        [{"op": "box", "x": 60, "y": 40, "z": 18}, {"op": "bevel_upright", "width": 6}],
+        _emit_bevel_upright,
     ),
     "paint": _op(
-        "paint", "Give a part a named material in one step.",
+        "paint",
+        "Give a part a named material in one step.",
         [_p("color", "hex", "hex colour such as '#C0392B'"), _TARGET],
-        [{"op": "box", "x": 20, "y": 20, "z": 6}, {"op": "paint", "color": "#C0392B"}], _emit_paint,
+        [{"op": "box", "x": 20, "y": 20, "z": 6}, {"op": "paint", "color": "#C0392B"}],
+        _emit_paint,
     ),
     "smooth": _op(
-        "smooth", "Shade every face smooth.",
+        "smooth",
+        "Shade every face smooth.",
         [_TARGET],
-        [{"op": "cylinder", "radius": 10, "height": 8}, {"op": "smooth"}], _emit_smooth,
+        [{"op": "cylinder", "radius": 10, "height": 8}, {"op": "smooth"}],
+        _emit_smooth,
     ),
     "clear_scene": _op(
-        "clear_scene", "Remove every object before building.",
+        "clear_scene",
+        "Remove every object before building.",
         [],
-        [{"op": "clear_scene"}, {"op": "box", "x": 30, "y": 30, "z": 10}], _emit_clear,
+        [{"op": "clear_scene"}, {"op": "box", "x": 30, "y": 30, "z": 10}],
+        _emit_clear,
     ),
     "select": _op(
-        "select", "Make an existing part the current target again.",
+        "select",
+        "Make an existing part the current target again.",
         [_p("name", "name", "part name")],
-        [{"op": "box", "x": 10, "y": 10, "z": 4, "name": "a"}, {"op": "select", "name": "a"}], _emit_select,
+        [{"op": "box", "x": 10, "y": 10, "z": 4, "name": "a"}, {"op": "select", "name": "a"}],
+        _emit_select,
     ),
 }
-
 
 
 # ---------------------------------------------------------------------------

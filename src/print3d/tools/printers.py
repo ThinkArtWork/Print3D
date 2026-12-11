@@ -159,7 +159,9 @@ def printer_status(rt: Runtime, printer_id: str) -> dict[str, Any]:
         capabilities=_printer_capabilities(entry, adapter=adapter),
         state=state.to_dict(),
         build_plate=entry.build_plate or state.build_plate,
-        build_plate_source="config" if entry.build_plate else ("firmware" if state.build_plate else None),
+        build_plate_source="config"
+        if entry.build_plate
+        else ("firmware" if state.build_plate else None),
         flow_calibration=calibration,
     )
 

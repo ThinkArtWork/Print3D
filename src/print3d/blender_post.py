@@ -186,7 +186,9 @@ def mesh_facts(objects: list[Any]) -> tuple[Vector, Vector, dict]:
         )
     if points:
         low = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points)))
-        high = Vector((max(p.x for p in points), max(p.y for p in points), max(p.z for p in points)))
+        high = Vector(
+            (max(p.x for p in points), max(p.y for p in points), max(p.z for p in points))
+        )
     else:
         low = high = Vector((0.0, 0.0, 0.0))
     size = high - low

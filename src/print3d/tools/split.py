@@ -188,7 +188,9 @@ def _model_split_impl(
             pieces_expected=total,
             pieces_built=len(built),
             parts=pieces,
-            error=(failed[0].get("error") if failed else "") or "; ".join(errors) or "split incomplete",
+            error=(failed[0].get("error") if failed else "")
+            or "; ".join(errors)
+            or "split incomplete",
             hint=(
                 "The split is incomplete: earlier pieces stay as their own assets. "
                 "Read the failed piece's stderr, fix the cuts, then split the parent again."

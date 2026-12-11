@@ -150,9 +150,7 @@ def validate_http_config(config: dict[str, Any]) -> dict[str, Any]:
                 hint=f'Add "http"."{section}" with a path.',
             )
         if not isinstance(value.get("path"), str) or not value["path"].strip():
-            raise InvalidArgument(
-                f"The http adapter's {section!r} section needs a 'path' string"
-            )
+            raise InvalidArgument(f"The http adapter's {section!r} section needs a 'path' string")
         method = value.get("method")
         if method is not None and not isinstance(method, str):
             raise InvalidArgument(f"The http adapter's {section!r} method must be a string")
@@ -257,9 +255,7 @@ class HttpPrinter(_HttpPrinter):
         values.update(extra)
         return values
 
-    def _op(
-        self, name: str, values: Mapping[str, str]
-    ) -> tuple[dict[str, Any], httpx.Response]:
+    def _op(self, name: str, values: Mapping[str, str]) -> tuple[dict[str, Any], httpx.Response]:
         section = self.http[name]
         path = _render_path(str(section["path"]), values, label=f"http.{name}.path")
         method = str(section.get("method") or ("GET" if name == "status" else "POST")).upper()

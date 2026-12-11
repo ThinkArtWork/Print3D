@@ -749,9 +749,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
         stored_input = assets.stored_input(asset_id, target)
         routing = route_check(assets.revision_record(assets.load(asset_id), target))
         if result.ok and routing and routing["status"] == "warn":
-            hint += (
-                " Route check: geometry differs from the recorded decision; read route_check."
-            )
+            hint += " Route check: geometry differs from the recorded decision; read route_check."
         return tool_payload(
             ok=result.ok,
             writes=True,
@@ -761,7 +759,9 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             duration_s=round(result.duration_s, 2),
             timed_out=result.timed_out,
             checks=result.checks,
-            validation=_trim_validation_report(validation, drop_evidence=True) if validation else validation,
+            validation=_trim_validation_report(validation, drop_evidence=True)
+            if validation
+            else validation,
             print_gate=_print_gate_view(print_gate) if print_gate else print_gate,
             status="built" if result.ok else "failed",
             artifacts=sorted(stored),
@@ -796,9 +796,7 @@ def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
         validate_asset_id(asset_id)
         expected = f"DRAWING {asset_id}"
         confirm_or_raise(confirm, expected)
-        assets, manifest, target = written_revision(
-            rt, asset_id, revision, latest="usable"
-        )
+        assets, manifest, target = written_revision(rt, asset_id, revision, latest="usable")
         record = revision_row(manifest, target)
         if "model.step" not in (record.get("artifacts") or {}):
             raise NotFound(
@@ -909,9 +907,7 @@ def _register_model_view(server: FastMCP, rt: Runtime) -> None:
         expected = f"VIEW {token}"
         confirm_or_raise(confirm, expected)
 
-        assets, manifest, target = written_revision(
-            rt, token, revision, latest="usable"
-        )
+        assets, manifest, target = written_revision(rt, token, revision, latest="usable")
         directory = assets.revision_dir(token, target)
         stl = directory / "model.stl"
         if not stl.is_file():

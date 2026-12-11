@@ -381,9 +381,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(png)
-    _print_json(
-        _asset_payload(args, target, image_path=str(out), bytes=len(png))
-    )
+    _print_json(_asset_payload(args, target, image_path=str(out), bytes=len(png)))
     return 0
 
 
@@ -517,13 +515,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = _command(sub, "status", "print system status (JSON)", cmd_status, [common])
 
     p = _command(
-        sub, "doctor", "check Python, workspace, CAD, Blender, slicer and printers",
-        cmd_doctor, [common],
+        sub,
+        "doctor",
+        "check Python, workspace, CAD, Blender, slicer and printers",
+        cmd_doctor,
+        [common],
     )
 
     p = _command(
-        sub, "install-mcp", "show or write this server into common agent client configs",
-        cmd_install_mcp, [common],
+        sub,
+        "install-mcp",
+        "show or write this server into common agent client configs",
+        cmd_install_mcp,
+        [common],
     )
     p.add_argument(
         "--client",
@@ -544,7 +548,9 @@ def build_parser() -> argparse.ArgumentParser:
     rp = _command(rsub, "show", "show one recipe", cmd_recipe)
     rp.add_argument("name")
     rp = _command(
-        rsub, "render", "render a recipe to a script (cad or blender) plus a spec",
+        rsub,
+        "render",
+        "render a recipe to a script (cad or blender) plus a spec",
         cmd_recipe,
     )
     rp.add_argument("name")

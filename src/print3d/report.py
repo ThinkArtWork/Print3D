@@ -24,6 +24,7 @@ from .runtime import Runtime
 
 REPORT_NAME = "report.html"
 
+
 def _esc(value: Any) -> str:
     if value is None:
         return "—"

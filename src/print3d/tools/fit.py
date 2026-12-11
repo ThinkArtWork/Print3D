@@ -22,7 +22,9 @@ DEFAULT_CHECKS: list[dict[str, Any]] = [
 
 
 def _number(check: dict[str, Any], key: str, default: float, *, minimum: float = 0.0) -> float:
-    return number_value(check.get(key, default), f"check {check.get('id', '?')}: {key}", minimum=minimum)
+    return number_value(
+        check.get(key, default), f"check {check.get('id', '?')}: {key}", minimum=minimum
+    )
 
 
 def _parse_checks(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -123,7 +125,8 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         measured = _measurement(payload, "min_distance_mm")
         if measured is None:
             return _needs_evidence(
-                spec, "minimum distance is unavailable" + _measurement_error(payload, "min_distance_mm")
+                spec,
+                "minimum distance is unavailable" + _measurement_error(payload, "min_distance_mm"),
             )
         nominal = float(spec["nominal_mm"])
         tolerance = float(spec["tolerance_mm"])
@@ -146,7 +149,8 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         if measured is None:
             return _needs_evidence(
                 spec,
-                "interference volume is unavailable" + _measurement_error(payload, "interference_volume_mm3"),
+                "interference volume is unavailable"
+                + _measurement_error(payload, "interference_volume_mm3"),
             )
         limit = float(spec["max_volume_mm3"])
         if measured > limit:
@@ -166,7 +170,8 @@ def _evaluate(spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     pairs = payload.get("pairs") or []
     if not pairs:
         return _needs_evidence(
-            spec, "no parallel hole/shaft pair was found; place both parts in the same assembly frame"
+            spec,
+            "no parallel hole/shaft pair was found; place both parts in the same assembly frame",
         )
     pair = min(
         pairs, key=lambda item: (item.get("axis_offset_mm", 0.0), -item.get("clearance_mm", 0.0))

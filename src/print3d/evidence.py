@@ -75,7 +75,13 @@ def printability_verdict(
         thin_wall_mm=thin_wall_mm,
     )
     issues = report["issues"]
-    verdict = "fail" if any(item["severity"] == "error" for item in issues) else "warn" if issues else "pass"
+    verdict = (
+        "fail"
+        if any(item["severity"] == "error" for item in issues)
+        else "warn"
+        if issues
+        else "pass"
+    )
     return {
         "verdict": verdict,
         "score": report["score"],

@@ -514,7 +514,11 @@ class AssetStore:
             "stored_at": _iso_from_mtime(target),
         }
         item = next(
-            (row for row in self.load(asset_id).get("revisions", []) if row.get("revision") == revision),
+            (
+                row
+                for row in self.load(asset_id).get("revisions", [])
+                if row.get("revision") == revision
+            ),
             None,
         )
         recorded = ((item or {}).get("build") or {}).get("input") or {}

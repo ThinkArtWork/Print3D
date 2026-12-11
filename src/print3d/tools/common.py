@@ -698,7 +698,9 @@ def _image_input(raw: str, *, hint: str) -> Path:
     return validate_external_image(raw, hint=hint, label="image")
 
 
-def _trim_validation_report(report: dict[str, Any], *, drop_evidence: bool = False) -> dict[str, Any]:
+def _trim_validation_report(
+    report: dict[str, Any], *, drop_evidence: bool = False
+) -> dict[str, Any]:
     """Report copy without labels/empty notes the rest of the payload already conveys."""
 
     view = dict(report)

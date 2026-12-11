@@ -109,7 +109,9 @@ def _targets_check(loaded: LoadedConfig, caps: dict[str, Any]) -> list[dict[str,
             f"{item['slicer']} for {item['printer_model']}"
             if item["available"]
             else ("; ".join(item["problems"]) or "target is not usable"),
-            fix=None if item["available"] else "Fix slicer_path/profiles_root, or install OrcaSlicer.",
+            fix=None
+            if item["available"]
+            else "Fix slicer_path/profiles_root, or install OrcaSlicer.",
         )
         for item in slicers
     ]
@@ -183,9 +185,7 @@ def run_doctor(
             "workspace",
             PASS if workspace_ok else FAIL,
             str(workspace.root),
-            fix=None
-            if workspace_ok
-            else "Fix permissions on the workspace directory.",
+            fix=None if workspace_ok else "Fix permissions on the workspace directory.",
         ),
         _config_check(loaded),
         _secrets_check(secrets),
