@@ -56,6 +56,13 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
+## 0.7.1 优化与修复（已发布）
+
+- **更快**：建模/测量/切片新增按内容寻址的缓存，POSIX 上的子进程改用常驻解释器池；本机基准 `model_build` 预热后约 0.08 s（此前约 2.1 s），重复 `model_measure` 约 0.002 s，相同切片请求命中缓存约 0.05 s。
+- **更省上下文**：工具 JSON Schema、MCP instructions 与技能文档全面精简，静态上下文从 52,299 降到 36,151 字符（−30.9%），单次会话采样 73,630 → 56,079（−23.8%）；工具名、参数与 `confirm` 字符串不变。
+- **审计修复**：缓存键纳入 STL/STEP 指纹与代码版本；降级特征不缓存；`download_model` 拒绝解析到私网/回环的地址；超时/取消退出码统一为 `None`；`model_drawing`/`model_view` 默认取已构建 revision；切片前复核 STL 哈希；热池故障自动回退冷路径。
+- **兼容性**：首次调用因缓存为空会冷启动；本地 provider 下载需显式 `providers.cloud.<id>.allow_private=true`；切片命中缓存时结果 metadata 增加 `reused` / `cache` 字段。
+
 ## 0.7.0 新增（已发布）
 
 - **装配接口判定**：`model_assembly` 新增 `pairs=[{id, a, b, min_gap_mm, allow_overlap, required}]`，对声明的接口逐对判定间隙与互穿；`a`/`b` 支持 `asset_id@revision` 与一对多组合（间隙取最小、干涉求和），`required=false` 只记 warning；未列出的关系只测量、不判定。
@@ -155,7 +162,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from "print3d[cad]==0.7.0" print3d init。
+2. 运行 uvx --python 3.11 --from "print3d[cad]==0.7.1" print3d init。
 3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告 CAD、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
@@ -165,25 +172,25 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 ### 推荐：uvx
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.7.0" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.7.0" print3d capabilities
-uvx --python 3.11 --from "print3d[cad]==0.7.0" print3d doctor
+uvx --python 3.11 --from "print3d[cad]==0.7.1" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.7.1" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.7.1" print3d doctor
 ```
 
 只做切片/打印时，把上面的 `print3d[cad]` 换成 `print3d`，可省掉约 250 MB 的 CAD 依赖。
 
-`uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install "print3d[cad]==0.7.0"` 预热，然后把 `command` 改成 `print3d`。
+`uvx` 在隔离环境运行，不会全局安装。首次启动要下载 Python/CAD 依赖（约 250 MB），可能超过某些客户端的默认超时；可以先用 `uv tool install "print3d[cad]==0.7.1"` 预热，然后把 `command` 改成 `print3d`。
 
 ### 备选：npx
 
-已安装 Node 18+ 时可用 npm 启动器（内部回退到同一个 `print3d==0.7.0`）：
+已安装 Node 18+ 时可用 npm 启动器（内部回退到同一个 `print3d==0.7.1`）：
 
 ```bash
 npx -y print3d-mcp init
 npx -y print3d-mcp doctor
 ```
 
-MCP 客户端把 `command` 设为 `npx`、`args` 设为 `["-y", "print3d-mcp", "serve", "--stdio"]`。npm 包默认不带 CAD 依赖；需要建模时设 `PRINT3D_SPEC="print3d[cad]==0.7.0"`。
+MCP 客户端把 `command` 设为 `npx`、`args` 设为 `["-y", "print3d-mcp", "serve", "--stdio"]`。npm 包默认不带 CAD 依赖；需要建模时设 `PRINT3D_SPEC="print3d[cad]==0.7.1"`。
 
 从 0.3.0 起，PyPI 包拆成核心与 CAD 扩展：`print3d` 只装 MCP 服务、切片和打印控制，`print3d[cad]` 额外装 build123d/OCP（约 250 MB）用于参数化建模。源码开发用 `uv sync --extra dev --extra cad`；只做切片/打印可省略 `cad`，`model_build` 会返回 `cad_extra_missing` 并给出安装命令。安装后先跑 `print3d doctor` 自检。
 
@@ -194,7 +201,7 @@ MCP 客户端把 `command` 设为 `npx`、`args` 设为 `["-y", "print3d-mcp", "
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.7.0", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.7.1", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -255,7 +262,7 @@ uv sync --extra dev --extra cad
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
 - **Bambu LAN / PrusaLink 的真机验证**：Bambu LAN 已在 Bambu Lab A1 上验证连接、状态读取、切片与上传（启动打印尚未实机验证）；PrusaLink 仍只有模拟测试。完成完整真机打印验证的硬件目前是 Snapmaker U1。
-- **正式发行版**：项目仍是 Alpha；GitHub Release、PyPI 与 npm 最新均为 `0.7.0`。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
+- **正式发行版**：项目仍是 Alpha；GitHub Release、PyPI 与 npm 最新均为 `0.7.1`。Alpha 版本之间可能有破坏性变更，升级前请看 Release notes。
 
 ## 历史版本
 
@@ -263,6 +270,7 @@ uv sync --extra dev --extra cad
 
 | 版本 | 发布 | 安装 | 说明 |
 | --- | --- | --- | --- |
+| 0.7.1 | 2026-12-12 | `print3d[cad]==0.7.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.7.1) |
 | 0.7.0 | 2026-12-11 | `print3d[cad]==0.7.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.7.0) |
 | 0.6.2 | 2026-12-10 | `print3d[cad]==0.6.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.2) |
 | 0.6.1 | 2026-12-10 | `print3d[cad]==0.6.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.6.1) |
@@ -275,7 +283,7 @@ uv sync --extra dev --extra cad
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.7.0 已同时发布到 GitHub Release、PyPI 与 npm；0.6.2 同样三处发布；0.6.1 同样三处发布；0.6.0 同样三处发布。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
+0.7.1 已同时发布到 GitHub Release、PyPI 与 npm；0.7.0 同样三处发布；0.6.2 同样三处发布；0.6.1 同样三处发布；0.6.0 同样三处发布。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。
 
 ## 致谢
 
