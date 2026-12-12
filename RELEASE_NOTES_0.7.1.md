@@ -60,4 +60,6 @@
 - `print3d tools --check`：通过（30 个工具，core 12 / standard 28 / all 30）。
 - macOS 全量 pytest（`PRINT3D_REQUIRE_BLENDER=1`）：**891 passed / 12 skipped / 0 failed**（237.05 s），Blender 真机构建与渲染用例全部执行。
 - 真实 BambuStudio 端到端切片（见“性能”）：冷切、缓存命中、参数变更失效三种路径均验证。
-- 本版未重新执行、留给 Windows 回归单独确认：Windows 10 x64 全量 pytest（0.7.0 结果见其 Release notes）、真实打印机 basic-auth、真实 Orca 端到端（本机 Snapmaker Orca 无头运行 segfault，见 MANUAL §8.5 环境限制）。
+- Windows 10.0.26300 x64（Python 3.11.18，Blender 5.3.0）全量 pytest：**859 passed / 44 skipped / 0 failed**（340.03 s）；带 `PRINT3D_REQUIRE_BLENDER=1` 同结果（339.50 s），Blender 构建与渲染用例全部执行；`ruff check` / `ruff format --check` 通过；`tools --tier` 为 12 / 28 / 30、`tools --check` 无漂移；Blender benchmark 20/20 watertight。热池在 Windows 按设计自动禁用，CAD 构建用例全部通过（功能等价，不含热池加速）。
+- Windows 首轮全量发现测试侧一处跨平台缺陷：`tests/test_warm_pool.py` 的 `warm_env` fixture 未按平台 skip，热池禁用平台产生 7 个 setup error；已在测试源码修复（测试不在发布树内，不影响 wheel）。修复后两轮全量均 0 failed。
+- 本版未覆盖：真实打印机 basic-auth / AMS、Bambu LAN MQTT、云端生成、GUI attach、代码签名；Windows 未安装真实 slicer，切片缓存的真实切片路径未在 Windows 复跑（单元层通过，macOS 真实 BambuStudio 已验证）；真实 Orca 端到端受本机 Snapmaker Orca 无头 segfault 阻塞（见 MANUAL §8.5 环境限制）。
