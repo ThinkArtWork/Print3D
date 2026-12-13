@@ -20,7 +20,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -40,6 +40,11 @@ class ServerSettings(BaseModel):
     token_env: str = "PRINT3D_TOKEN"
     # core / standard / all; see print3d.tiers.  "all" keeps the old surface.
     tool_tier: str = "all"
+    # JSON text blocks returned to the host: "full" is the historical
+    # pretty-printed form, "compact" re-serialises the same JSON without
+    # indentation (smaller model context, identical parsed value).  The
+    # structuredContent block is untouched either way.
+    payload_mode: Literal["full", "compact"] = "full"
 
 
 class ProvidersSettings(BaseModel):

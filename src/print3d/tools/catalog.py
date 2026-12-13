@@ -144,12 +144,24 @@ def register(server: FastMCP, rt: Runtime) -> None:
         description=(
             "Return one asset's manifest, revision history (prompt, model, geometry summary,"
             " STEP input, drawing files, viewer) and its stored script. The script is omitted"
-            " by default; pass include_script=True to read it. Read-only."
+            " by default; pass include_script=True to read it. history_limit keeps only the"
+            " newest N revisions (0 = all); include_params=False omits the params block."
+            " Read-only."
         ),
     )
     def model_show(
-        asset_id: str, revision: str = "", include_script: bool = False
+        asset_id: str,
+        revision: str = "",
+        include_script: bool = False,
+        include_params: bool = True,
+        history_limit: int = 0,
     ) -> dict[str, Any]:
+        if history_limit < 0:
+            raise InvalidArgument(
+                "history_limit must be >= 0",
+                hint="0 returns every revision; a positive number keeps the newest ones.",
+                details={"history_limit": history_limit},
+            )
         assets, manifest = load_asset(rt, asset_id)
         target = revision or assets.latest_revision(manifest)
         script = ""
@@ -192,37 +204,73 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 for key, value in build.items()
                 if not (key in ("stdout", "stderr", "hint", "error", "error_code") and not value)
             }
+        params_chars = len(json.dumps(params, ensure_ascii=False)) if params else 0
+        revisions = [
+            {
+                "revision": item.get("revision"),
+                "created_at": item.get("created_at"),
+                "checks": item.get("checks", {}),
+                "build_ok": (item.get("build") or {}).get("ok"),
+                "built": item.get("status") == "built" or bool((item.get("build") or {}).get("ok")),
+                "bbox_mm": ((item.get("build") or {}).get("checks") or {}).get("bbox_mm"),
+                "volume_mm3": ((item.get("build") or {}).get("checks") or {}).get("volume_mm3"),
+                "volume_cm3": ((item.get("build") or {}).get("checks") or {}).get("volume_cm3"),
+                "artifacts": sorted(item.get("artifacts", {})),
+                "drawing": sorted((item.get("drawing") or {}).get("files") or {}),
+                "input": (item.get("build") or {}).get("input"),
+                "reference": (item.get("reference") or {}).get("file"),
+                "prompt": item.get("prompt"),
+                "model": item.get("model"),
+                "modeler": item.get("modeler"),
+                "viewer": viewer_rel,
+            }
+            for item in manifest.get("revisions", [])
+        ]
+        revisions_total = len(revisions)
+        revisions_truncated = False
+        if history_limit and revisions_total > history_limit:
+            start = revisions_total - history_limit
+            target_index = None
+            if target:
+                target_index = next(
+                    (
+                        index
+                        for index, item in enumerate(revisions)
+                        if item.get("revision") == target
+                    ),
+                    None,
+                )
+            if target_index is not None and target_index < start:
+                # The selected revision is older than the newest window: keep it
+                # plus the newest ``limit - 1`` revisions, capped at the limit.
+                keep = (
+                    [target_index]
+                    if history_limit == 1
+                    else [
+                        target_index,
+                        *range(revisions_total - (history_limit - 1), revisions_total),
+                    ]
+                )
+                revisions = [revisions[index] for index in keep]
+            else:
+                revisions = revisions[start:]
+            revisions_truncated = True
         payload = tool_payload(
             asset_id=asset_id,
             name=manifest.get("name"),
             revision=target,
             viewer=viewer_rel,
-            revisions=[
-                {
-                    "revision": item.get("revision"),
-                    "created_at": item.get("created_at"),
-                    "checks": item.get("checks", {}),
-                    "build_ok": (item.get("build") or {}).get("ok"),
-                    "built": item.get("status") == "built"
-                    or bool((item.get("build") or {}).get("ok")),
-                    "bbox_mm": ((item.get("build") or {}).get("checks") or {}).get("bbox_mm"),
-                    "volume_mm3": ((item.get("build") or {}).get("checks") or {}).get("volume_mm3"),
-                    "volume_cm3": ((item.get("build") or {}).get("checks") or {}).get("volume_cm3"),
-                    "artifacts": sorted(item.get("artifacts", {})),
-                    "drawing": sorted((item.get("drawing") or {}).get("files") or {}),
-                    "input": (item.get("build") or {}).get("input"),
-                    "reference": (item.get("reference") or {}).get("file"),
-                    "prompt": item.get("prompt"),
-                    "model": item.get("model"),
-                    "modeler": item.get("modeler"),
-                    "viewer": viewer_rel,
-                }
-                for item in manifest.get("revisions", [])
-            ],
+            revisions=revisions,
             script=script,
-            params=params,
+            params=params if include_params else {},
             reference=reference,
         )
+        if history_limit:
+            payload["revisions_total"] = revisions_total
+            payload["revisions_truncated"] = revisions_truncated
+        if not include_params:
+            payload["params_chars"] = params_chars
+            payload["params_omitted"] = True
         if not include_script:
             payload["script_chars"] = script_chars
             payload["script_hint"] = (
@@ -234,18 +282,35 @@ def register(server: FastMCP, rt: Runtime) -> None:
         name="job_status",
         description=(
             "Look up one async job id (j_<timestamp>_<hex>): state, progress, timestamps,"
-            " result, artifacts. Pass include_result=False to omit the result payload."
+            " result, artifacts. Pass include_result=False to omit the result payload, or"
+            " view='summary' to omit result/artifacts/params and report their sizes instead."
             " Read-only."
         ),
     )
-    def job_status(job_id: str, include_result: bool = True) -> dict[str, Any]:
+    def job_status(job_id: str, include_result: bool = True, view: str = "full") -> dict[str, Any]:
         if not isinstance(job_id, str) or not job_id.strip():
             raise InvalidArgument(
                 "job_id must be a non-empty string",
                 hint="Use the id returned when the job was created.",
             )
+        if view not in {"full", "summary"}:
+            raise InvalidArgument(
+                "view must be 'full' or 'summary'",
+                hint="summary keeps state/timings and replaces the payloads with their sizes.",
+                details={"view": view},
+            )
         job = job_payload(rt.store.load(job_id.strip()))
-        if not include_result:
+        if view == "summary":
+            result = job.pop("result", None)
+            if result is not None:
+                job["result_chars"] = len(json.dumps(result, ensure_ascii=False))
+            params = job.pop("params", None)
+            if params is not None:
+                job["params_chars"] = len(json.dumps(params, ensure_ascii=False))
+            artifacts = job.pop("artifacts", None)
+            if artifacts is not None:
+                job["artifacts_count"] = len(artifacts)
+        elif not include_result:
             job.pop("result", None)
         return tool_payload(job=job)
 

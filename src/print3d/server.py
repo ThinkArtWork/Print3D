@@ -15,6 +15,7 @@ import sys
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import TextContent
 
 from . import __version__
 from .config import (
@@ -47,8 +48,55 @@ def _strip_schema_titles(schema: Any) -> Any:
     return schema
 
 
+def _compact_json_text(text: str) -> str | None:
+    """Return ``text`` re-serialised as compact JSON, or ``None`` if it is not JSON.
+
+    Tools return dicts; FastMCP renders them as pretty-printed JSON text blocks
+    (indentation and spaces) next to ``structuredContent``.  The parsed value is
+    identical either way, but the indentation is pure context cost for a model
+    reading the text block.
+    """
+
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return content
+    compacted = []
+    for block in content:
+        if isinstance(block, TextContent):
+            text = _compact_json_text(block.text)
+            if text is not None:
+                block = block.model_copy(update={"text": text})
+        compacted.append(block)
+    return compacted
+
+
+def _compact_result(result: Any) -> Any:
+    """Shrink JSON text blocks in a FastMCP tool result; keep structure intact."""
+    if isinstance(result, tuple) and len(result) == 2:
+        content, structured = result
+        return _compact_content(content), structured
+    return _compact_content(result)
+
+
 class Print3DFastMCP(FastMCP):
-    """FastMCP with token-lean tool schemas."""
+    """FastMCP with token-lean tool schemas and optional compact JSON payloads."""
+
+    #: ``full`` (default) keeps the historical pretty-printed JSON text; the
+    #: ``compact`` mode re-serialises the same JSON without indentation.
+    payload_mode: str = "full"
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        result = await super().call_tool(name, arguments)
+        if self.payload_mode == "compact":
+            return _compact_result(result)
+        return result
 
     async def list_tools(self) -> list[Any]:
         tools = await super().list_tools()
@@ -106,6 +154,10 @@ def build_server(
     # string in their server list, so report Print3D's own version instead.
     if hasattr(server, "_mcp_server"):
         server._mcp_server.version = __version__
+
+    # JSON text blocks are rendered on every tool response.  ``compact`` drops
+    # the indentation without changing the parsed payload or structuredContent.
+    server.payload_mode = rt.loaded.config.server.payload_mode
 
     register_all(server, rt, tier=resolved_tier)
     register_resources(server, rt)

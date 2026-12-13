@@ -333,7 +333,7 @@ print3d cad run model.py --workdir /tmp/print3d-build
 | `job_id` | `j_…` | 云端生成、本地生成、切片、发送 | 后台任务 |
 | `slice_id` | `s_…` | `slice(action="run")` | 一次切片产物 |
 
-`asset(action="list")` 看资产和最新版本；`model_show(asset_id, revision=...)` 查看指定版本的信息（脚本默认省略，传 `include_script=True` 才返回），并在 `revisions` 里列出每版的 prompt、参考图、几何检查、图纸和 viewer。
+`asset(action="list")` 看资产和最新版本；`model_show(asset_id, revision=...)` 查看指定版本的信息（脚本默认省略，传 `include_script=True` 才返回；`history_limit=N` 只保留最新 N 个版本，`include_params=False` 省略 params 块），并在 `revisions` 里列出每版的 prompt、参考图、几何检查、图纸和 viewer。
 
 ### 4.2 版本怎么产生
 
@@ -355,7 +355,7 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
   → success 后拿 result（asset_id / slice_id / 上传结果）
 ```
 
-`job_status` 返回 `state`、`progress`、`message`、`result` 和错误。任务失败时不要只看 `state`，`error.message` 和 `error.hint` 通常已经说明下一步。
+`job_status` 返回 `state`、`progress`、`message`、`result` 和错误。`view="summary"` 省略 result/params/artifacts，只回报它们的字符数/数量；`include_result=False` 只省略 result。任务失败时不要只看 `state`，`error.message` 和 `error.hint` 通常已经说明下一步。
 
 ---
 
@@ -1055,6 +1055,8 @@ provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_A
 ```
 
 密钥**不写进 config.json**。`print3d config` 只报告 `has_key`，日志和工具输出会脱敏。
+
+`server.payload_mode` 可选 `"full"`（默认，历史缩进 JSON）或 `"compact"`（同一份 JSON 去掉缩进；`structuredContent` 不变），只影响返回给 Agent 的文本体积。
 
 ### 10.3 secrets.json
 
