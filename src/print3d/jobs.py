@@ -191,6 +191,28 @@ def sha256_file(path: Path, *, chunk: int = 1 << 20) -> str:
     return digest.hexdigest()
 
 
+def _read_job_state(path: Path) -> str | None:
+    """Read only the top-level state from one job record.
+
+    ``counts`` uses this instead of ``Job.from_dict`` so a status/health check
+    does not materialise ``Job``/``Artifact`` objects for every record; params
+    and result payloads can be large and are irrelevant to a count.
+
+    Returns ``None`` for records the full loader would skip as corrupt, and for
+    structurally incomplete records (no ``job_id``/``kind``) that the full
+    loader would instead raise on.  An absent ``state`` defaults to ``queued``
+    exactly like ``Job.from_dict``.
+    """
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or "job_id" not in data or "kind" not in data:
+        return None
+    return str(data.get("state", "queued"))
+
+
 class JobStore:
     """Filesystem-backed job store rooted in one workspace."""
 
@@ -424,9 +446,24 @@ class JobStore:
         return items[: max(0, limit)]
 
     def counts(self) -> dict[str, int]:
+        """Count jobs per state without loading full job records.
+
+        ``system_status`` calls this on every host connect, so it only reads the
+        top-level ``state`` field of each ``job.json``.  Unreadable/corrupt
+        records are skipped exactly like ``iter_jobs``; structurally incomplete
+        records (no ``job_id``/``kind``) are skipped as well because there is no
+        meaningful state to count.  Ordering is irrelevant here, so the sorted
+        directory walk from ``iter_jobs`` is skipped too.
+        """
+
         counts = {state: 0 for state in STATES}
-        for job in self.iter_jobs():
-            counts[job.state] = counts.get(job.state, 0) + 1
+        for entry in self.root.iterdir():
+            if not (entry.is_dir() and JOB_ID_RE.match(entry.name)):
+                continue
+            state = _read_job_state(entry / JOB_FILE)
+            if state is None:
+                continue
+            counts[state] = counts.get(state, 0) + 1
         return counts
 
     def interrupt_stale(self) -> list[str]:

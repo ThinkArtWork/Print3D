@@ -6,7 +6,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..capabilities import build_capabilities
+from ..capabilities import probe_readiness
 from ..errors import InvalidArgument
 from ..routing import ACCEPTANCE, REFERENCES, ROUTES, SCHEMA, decide
 from ..runtime import Runtime, tool_error
@@ -14,13 +14,18 @@ from .common import tool_payload
 
 
 def availability(rt: Runtime) -> dict[str, Any]:
-    """What this install can actually run, plus the tier it was started with."""
+    """What this install can actually run, plus the tier it was started with.
 
-    caps = build_capabilities(rt.loaded, rt.secrets, rt.registry)
+    Same values as the corresponding ``build_capabilities`` fields, but the
+    expensive CAD/Blender probes are cached by ``probe_readiness`` so a route
+    call is cheap after the first one.
+    """
+
+    readiness = probe_readiness(rt.loaded, rt.secrets)
     return {
-        "cad": bool(caps["cad"]["available"]),
-        "blender": bool(caps["render"]["available"]),
-        "cloud": list(caps["providers"].get("usable") or []),
+        "cad": readiness["cad"],
+        "blender": readiness["blender"],
+        "cloud": list(readiness["cloud"]),
         "tier": str(getattr(rt, "tier", "all")),
     }
 
