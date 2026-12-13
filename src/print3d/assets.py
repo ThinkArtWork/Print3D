@@ -114,6 +114,63 @@ def _require_image(source: Path | str, label: str, hint: str) -> Path:
     return path
 
 
+class GeometryRef:
+    """Request-scoped identity for one STL file.
+
+    The content digest stays the cache and verification key; this object only
+    avoids reading the same bytes again inside one synchronous request. A caller
+    creates one empty reference, passes it through the manifest check, the
+    print-gate cache key and the slice source record, and binds it once to the
+    revision's ``model.stl``; those three consumers then share one hash.
+
+    The digest is trusted only while the file's size and mtime stay unchanged,
+    so an in-place replacement is re-hashed instead of silently reused. Callers
+    that cross an asynchronous boundary (prepare now, slice later) must not rely
+    on this reference: ``slicer_execution.slice_stl`` still re-hashes the file
+    right before execution and compares it with the recorded digest.
+    """
+
+    __slots__ = ("path", "size", "mtime_ns", "_digest")
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path: Path | None = None
+        self.size = -1
+        self.mtime_ns = -1
+        self._digest: str | None = None
+        if path is not None:
+            self.bind(path)
+
+    def bind(self, path: str | Path) -> None:
+        """Point the reference at a file and forget any digest from another file."""
+        self.path = Path(path)
+        stat = self.path.stat()
+        self.size = stat.st_size
+        self.mtime_ns = stat.st_mtime_ns
+        self._digest = None
+
+    def _unchanged(self) -> bool:
+        if self.path is None:
+            return False
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return False
+        return stat.st_size == self.size and stat.st_mtime_ns == self.mtime_ns
+
+    def sha256(self) -> str:
+        """Digest of the bytes on disk, hashed once per unchanged file."""
+        if self.path is None:
+            raise ValueError("GeometryRef is not bound to a file")
+        if self._digest is not None and self._unchanged():
+            return self._digest
+        stat = self.path.stat()
+        digest = sha256_file(self.path)
+        self.size = stat.st_size
+        self.mtime_ns = stat.st_mtime_ns
+        self._digest = digest
+        return digest
+
+
 class AssetStore:
     def __init__(self, workspace: Workspace) -> None:
         self.workspace = workspace
@@ -233,6 +290,7 @@ class AssetStore:
         revision: str,
         *,
         not_found: bool = False,
+        geometry: GeometryRef | None = None,
     ) -> dict[str, Any]:
         """Require a built revision with a verified ``model.stl``.
 
@@ -240,6 +298,12 @@ class AssetStore:
         consumes geometry.  A pending/rolled-back revision, a missing or empty
         STL, or a manifest checksum mismatch is refused up front instead of
         failing later inside a renderer or slicer.
+
+        When a request-scoped :class:`GeometryRef` is given it is bound to the
+        verified file here, so the digest computed for the manifest check is
+        reused by the print gate and the slice source record instead of hashing
+        the same bytes again.  Without a reference the behaviour (including
+        hashing only when the manifest records a checksum) is unchanged.
         """
 
         item = self.revision_record(manifest, revision)
@@ -270,13 +334,17 @@ class AssetStore:
                 hint="Rebuild the revision; the STL contains no triangles.",
                 details={"status": status, "bytes": path.stat().st_size},
             )
+        if geometry is not None:
+            geometry.bind(path)
         expected = (item.get("artifacts") or {}).get("model.stl")
-        if isinstance(expected, str) and expected and sha256_file(path) != expected:
-            raise InvalidArgument(
-                f"Revision {revision} model.stl does not match the manifest checksum",
-                hint="Rebuild it; the file may have been replaced outside Print3D.",
-                details={"status": status},
-            )
+        if isinstance(expected, str) and expected:
+            digest = geometry.sha256() if geometry is not None else sha256_file(path)
+            if digest != expected:
+                raise InvalidArgument(
+                    f"Revision {revision} model.stl does not match the manifest checksum",
+                    hint="Rebuild it; the file may have been replaced outside Print3D.",
+                    details={"status": status},
+                )
         return item
 
     def is_usable(self, manifest: dict[str, Any], revision: str) -> bool:

@@ -16,7 +16,7 @@ from typing import Any
 
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from ..assets import AssetStore, validate_asset_id
+from ..assets import AssetStore, GeometryRef, validate_asset_id
 from ..config import (
     ImageProviderSettings,
     PrinterSettings,
@@ -56,12 +56,18 @@ def resolve_revision(
     not_found: bool = False,
     no_revisions_hint: str = "Call model_write first.",
     no_revisions_message: str = "",
+    geometry: GeometryRef | None = None,
 ) -> tuple[dict[str, Any], str, Path]:
     """Load one readable asset revision without changing the caller's error contract.
 
     Callers that permit legacy or failed-revision analysis keep their existing
     policy and do not use this helper. Here failed revisions stay unreadable even
     when named explicitly, so printable evidence cannot use a failed build.
+
+    ``geometry`` is an optional request-scoped reference that
+    :meth:`AssetStore.require_geometry` binds to the verified STL; later steps in
+    the same synchronous request (print gate, slice source) then reuse its digest
+    instead of hashing the file again.
     """
 
     manifest = assets.load(asset_id)
@@ -72,7 +78,7 @@ def resolve_revision(
             no_revisions_message or f"Asset {asset_id} has no revisions",
             hint=no_revisions_hint,
         )
-    assets.require_geometry(manifest, target, not_found=not_found)
+    assets.require_geometry(manifest, target, not_found=not_found, geometry=geometry)
     return manifest, target, assets.revision_dir(asset_id, target)
 
 
@@ -91,6 +97,7 @@ def load_revision(
     not_found: bool = False,
     no_revisions_hint: str = "Call model_write first.",
     no_revisions_message: str = "",
+    geometry: GeometryRef | None = None,
 ) -> tuple[AssetStore, dict[str, Any], str, Path]:
     """Validate an asset id, resolve one usable revision and require its geometry."""
     validate_asset_id(asset_id)
@@ -102,6 +109,7 @@ def load_revision(
         not_found=not_found,
         no_revisions_hint=no_revisions_hint,
         no_revisions_message=no_revisions_message,
+        geometry=geometry,
     )
     return assets, manifest, target, directory
 
@@ -563,17 +571,25 @@ def tool_errors(
     return wrapper
 
 
-def _print_gate(stl: str | Path, *, workspace: Any | None = None) -> dict[str, Any]:
+def _print_gate(
+    stl: str | Path, *, workspace: Any | None = None, geometry: GeometryRef | None = None
+) -> dict[str, Any]:
     """Cheap blocking gate for the print pipeline: empty or open meshes.
 
     Re-parsing a mesh costs ~0.1 s even for a small part and the verdict is a pure
     function of the STL bytes, the mesh readers and the gate logic here.  When
     ``workspace`` is given the verdict is cached by content hash (namespace
     ``printgate``) so build, slice and send share one parse instead of one per call.
+
+    ``geometry`` is the optional request-scoped digest reference from
+    :func:`load_revision`; when it carries the verified STL digest the cache key
+    is built from that instead of hashing the file again in the same request.
     """
     from ..printability import mesh_from_stl, printability_report
 
     path = Path(stl)
+    if geometry is not None and geometry.path is not None and geometry.path != path:
+        raise ValueError(f"geometry reference points at {geometry.path}, not {path}")
     cache = None
     key = ""
     if workspace is not None:
@@ -583,8 +599,9 @@ def _print_gate(stl: str | Path, *, workspace: Any | None = None) -> dict[str, A
             from .. import printability as printability_module
             from ..cache import content_key, file_sha256, open_cache
 
+            stl_digest = geometry.sha256() if geometry is not None else file_sha256(path)
             key = content_key(
-                file_sha256(path),
+                stl_digest,
                 file_sha256(Path(__file__)),
                 file_sha256(Path(printability_module.__file__)),
                 file_sha256(Path(preview_module.__file__)),
@@ -624,9 +641,10 @@ def _require_printable(
     allow_open: bool,
     action: str,
     workspace: Any | None = None,
+    geometry: GeometryRef | None = None,
 ) -> dict[str, Any]:
     """Return the print gate, refusing an open or empty mesh unless the caller opts in."""
-    gate = _print_gate(stl, workspace=workspace)
+    gate = _print_gate(stl, workspace=workspace, geometry=geometry)
     if allow_open or gate["status"] != "fail":
         return gate
     from ..errors import ErrorCode, Print3DError
