@@ -10,10 +10,9 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..assets import validate_asset_id
+from ..assets import GeometryRef, validate_asset_id
 from ..config import TargetSettings
 from ..errors import AdapterUnavailable, ErrorCode, InvalidArgument, Print3DError
-from ..jobs import sha256_file
 from ..runner import JobRunner
 from ..runtime import Runtime
 from ..slicer_execution import cached_mesh_stats
@@ -87,9 +86,21 @@ def prepare_slice(
 
     validate_asset_id(asset_id)
     target = rt.loaded.config.target(target_name)
-    assets, _, rev, directory = load_revision(rt, asset_id, revision, not_found=True)
+    # One request-scoped reference: the manifest check hashes the STL once and
+    # the print gate and slice source record reuse that digest instead of
+    # reading the same bytes again.  slicer_execution re-hashes at execution.
+    geometry = GeometryRef()
+    assets, _, rev, directory = load_revision(
+        rt, asset_id, revision, not_found=True, geometry=geometry
+    )
     stl = directory / "model.stl"
-    gate = _require_printable(stl, allow_open=allow_open, action=action, workspace=rt.workspace)
+    gate = _require_printable(
+        stl,
+        allow_open=allow_open,
+        action=action,
+        workspace=rt.workspace,
+        geometry=geometry,
+    )
     checkpoint = assets.validation_state(asset_id, rev)
     if require_checkpoint:
         state = checkpoint.get("checkpoint")
@@ -106,7 +117,7 @@ def prepare_slice(
                 details={"validation": checkpoint},
             )
     source = {
-        "stl_sha256": sha256_file(stl),
+        "stl_sha256": geometry.sha256(),
         "allow_open": allow_open,
         "watertight": bool(gate["watertight"]),
         "validation": {

@@ -23,6 +23,98 @@ from ..printability import (
 from ..runtime import Runtime, tool_error
 from .common import _bed_for_target, load_revision, tool_payload
 
+# orientation_plan evaluates 24 candidate orientations (plus the current pose)
+# per call; the table is a pure function of the mesh bytes, the bed size and the
+# code that produces it, so it is worth caching whole.  ``limit`` only truncates
+# the ranked table and never changes which candidates are considered.
+ORIENTATION_CACHE_NAMESPACE = "orientation"
+ORIENTATION_CACHE_SCHEMA = "orientation-v1"
+# Canonical field order: a cache hit re-serialises every row in this order, so
+# its payload is byte-identical to a freshly evaluated miss.
+ORIENTATION_CURRENT_FIELDS = ("score", "fits_bed", "metrics")
+ORIENTATION_ROW_FIELDS = ("score", "fits_bed", "rotation", "down_axis", "spin_deg", "metrics")
+ORIENTATION_ROW_KEYS = frozenset(ORIENTATION_ROW_FIELDS)
+
+
+def _valid_orientation_plan(value: Any) -> bool:
+    """Whether a cached orientation table has the shape this module writes."""
+
+    if not isinstance(value, dict):
+        return False
+    current = value.get("current")
+    rows = value.get("rows")
+    if not isinstance(current, dict) or not isinstance(rows, list):
+        return False
+    if not {"score", "fits_bed", "metrics"} <= current.keys():
+        return False
+    if len(rows) != len(candidate_orientations()):
+        return False
+    return all(isinstance(row, dict) and row.keys() >= ORIENTATION_ROW_KEYS for row in rows)
+
+
+def _cached_orientation_plan(
+    rt: Runtime, stl: Path, bed: tuple[float, float] | None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return ``(current, sorted_rows)`` for one STL, caching the full 24-row table.
+
+    The key covers the STL content, the bed size and both code files that decide
+    the verdict, so a rebuilt model, a different target or a code change miss the
+    cache.  Any cache problem (unreadable cache, corrupt JSON, wrong shape, stale
+    schema) is a miss: the table is recomputed and the request still succeeds.
+    """
+
+    cache = None
+    cache_key = ""
+    cached: Any = None
+    try:
+        from ..cache import content_key, file_sha256, open_cache
+
+        cache = open_cache(
+            rt.workspace.root, ORIENTATION_CACHE_NAMESPACE, schema=ORIENTATION_CACHE_SCHEMA
+        )
+        cache_key = content_key(
+            file_sha256(stl),
+            json.dumps(bed, sort_keys=True, default=str),
+            file_sha256(Path(printability_module.__file__)),
+            file_sha256(Path(__file__)),
+        )
+        cached = cache.get_json(cache_key)
+    except (OSError, ValueError):
+        cache = None
+        cached = None
+    if _valid_orientation_plan(cached):
+        return (
+            {field: cached["current"][field] for field in ORIENTATION_CURRENT_FIELDS},
+            [{field: row[field] for field in ORIENTATION_ROW_FIELDS} for row in cached["rows"]],
+        )
+
+    triangles, normals, areas = mesh_from_stl(stl)
+    evaluated_current = evaluate_orientation(triangles, normals, areas, np.eye(3), bed=bed)
+    rows: list[dict[str, Any]] = []
+    for down, angle, rotation in candidate_orientations():
+        evaluated = evaluate_orientation(triangles, normals, areas, rotation, bed=bed)
+        rows.append(
+            {
+                "score": evaluated["score"],
+                "fits_bed": evaluated["fits_bed"],
+                "rotation": evaluated["rotation"],
+                "down_axis": down,
+                "spin_deg": angle,
+                "metrics": evaluated["metrics"],
+            }
+        )
+    rows.sort(key=lambda item: (-item["score"], item["metrics"]["bbox_mm"][2]))
+    current = {
+        "score": evaluated_current["score"],
+        "fits_bed": evaluated_current["fits_bed"],
+        "metrics": evaluated_current["metrics"],
+    }
+    if cache is not None:
+        with contextlib.suppress(OSError, ValueError):
+            cache.put_json(cache_key, {"current": current, "rows": rows})
+            cache.maybe_prune()
+    return current, rows
+
 
 def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
@@ -94,22 +186,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
             _, _, rev, directory = load_revision(rt, asset_id, revision, not_found=True)
             stl = directory / "model.stl"
             bed = _bed_for_target(rt, target)
-            triangles, normals, areas = mesh_from_stl(stl)
-            current = evaluate_orientation(triangles, normals, areas, np.eye(3), bed=bed)
-            rows: list[dict[str, Any]] = []
-            for down, angle, rotation in candidate_orientations():
-                evaluated = evaluate_orientation(triangles, normals, areas, rotation, bed=bed)
-                rows.append(
-                    {
-                        "score": evaluated["score"],
-                        "fits_bed": evaluated["fits_bed"],
-                        "rotation": evaluated["rotation"],
-                        "down_axis": down,
-                        "spin_deg": angle,
-                        "metrics": evaluated["metrics"],
-                    }
-                )
-            rows.sort(key=lambda item: (-item["score"], item["metrics"]["bbox_mm"][2]))
+            current, rows = _cached_orientation_plan(rt, stl, bed)
             top = rows[: int(limit)]
             for index, row in enumerate(top, start=1):
                 row["rank"] = index
