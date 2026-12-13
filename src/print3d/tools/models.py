@@ -899,7 +899,8 @@ def _register_model_view(server: FastMCP, rt: Runtime) -> None:
         name="model_view",
         description=(
             "Write one self-contained interactive HTML viewer (orbit/pan/zoom, no server)"
-            " embedding every built revision. WRITES one file: confirm='VIEW <asset_id>'."
+            " embedding the newest built revisions that fit the viewer budget."
+            " WRITES one file: confirm='VIEW <asset_id>'."
         ),
     )
     def model_view(asset_id: str, confirm: str, revision: str = "") -> dict[str, Any]:
@@ -924,7 +925,7 @@ def _register_model_view(server: FastMCP, rt: Runtime) -> None:
                 f"Cannot build the 3D viewer: {viewer['viewer_error']}",
                 hint="Reduce the triangle count or inspect the STL.",
             )
-        return tool_payload(
+        payload = tool_payload(
             writes=True,
             asset_id=token,
             revision=target,
@@ -941,3 +942,6 @@ def _register_model_view(server: FastMCP, rt: Runtime) -> None:
                 "give the user an open action in DSH."
             ),
         )
+        if "viewer_skipped_revisions" in viewer:
+            payload["viewer_skipped_revisions"] = viewer["viewer_skipped_revisions"]
+        return payload
