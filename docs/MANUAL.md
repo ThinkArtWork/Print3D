@@ -333,14 +333,14 @@ print3d cad run model.py --workdir /tmp/print3d-build
 | `job_id` | `j_…` | 云端生成、本地生成、切片、发送 | 后台任务 |
 | `slice_id` | `s_…` | `slice(action="run")` | 一次切片产物 |
 
-`asset(action="list")` 看资产和最新版本；`model_show(asset_id, revision=...)` 读指定版本的脚本，并在 `revisions` 里列出每版的 prompt、参考图、几何检查、图纸和 viewer。
+`asset(action="list")` 看资产和最新版本；`model_show(asset_id, revision=...)` 查看指定版本的信息（脚本默认省略，传 `include_script=True` 才返回），并在 `revisions` 里列出每版的 prompt、参考图、几何检查、图纸和 viewer。
 
 ### 4.2 版本怎么产生
 
 - 第一次 `model_write(script, name="parts-tray", confirm="WRITE parts-tray")` 创建资产和 `v001`；
 - 传 `asset_id` 再写一次，得到 `v002`，旧版本原样保留；
 - `model_build` 只构建指定版本，不创建新版本；
-- 想回到旧版本：`model_show` 读出旧脚本，再 `model_write` 成一个新版本（保留历史），或直接用 `model_view(..., revision="v001")` 查看旧几何。
+- 想回到旧版本：`model_show(..., include_script=True)` 读出旧脚本，再 `model_write` 成一个新版本（保留历史），或直接用 `model_view(..., revision="v001")` 查看旧几何。
 
 同一个资产不要混用建模后端：`model_build` 建的是 `build123d` 资产，`blender_scene` 建的是 `blender` 资产，`generate_*` 建的是 `cloud` / `local` 资产。混用会报类型错误。
 

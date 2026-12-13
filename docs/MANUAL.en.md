@@ -333,14 +333,14 @@ It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the sa
 | `job_id` | `j_…` | Cloud generation, local generation, slicing, sending | Background job |
 | `slice_id` | `s_…` | `slice(action="run")` | The output of one slicing run |
 
-`asset(action="list")` lists assets and their latest revision; `model_show(asset_id, revision=...)` reads the script of a given revision and lists each revision's prompt, reference image, geometry checks, drawing and viewer under `revisions`.
+`asset(action="list")` lists assets and their latest revision; `model_show(asset_id, revision=...)` inspects a given revision (the script is omitted by default; pass `include_script=True` to read it) and lists each revision's prompt, reference image, geometry checks, drawing and viewer under `revisions`.
 
 ### 4.2 How revisions are created
 
 - The first `model_write(script, name="parts-tray", confirm="WRITE parts-tray")` creates the asset and `v001`;
 - Pass `asset_id` and write again to get `v002`; old revisions are kept as they are;
 - `model_build` only builds the given revision; it does not create a new one;
-- To go back to an old revision: read the old script with `model_show` and `model_write` it as a new revision (history preserved), or just look at the old geometry with `model_view(..., revision="v001")`.
+- To go back to an old revision: read the old script with `model_show(..., include_script=True)` and `model_write` it as a new revision (history preserved), or just look at the old geometry with `model_view(..., revision="v001")`.
 
 Do not mix modelling backends within one asset: `model_build` creates `build123d` assets, `blender_scene` creates `blender` assets, and `generate_*` creates `cloud` / `local` assets. Mixing them raises a type error.
 

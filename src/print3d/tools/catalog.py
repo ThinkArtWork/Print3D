@@ -143,12 +143,12 @@ def register(server: FastMCP, rt: Runtime) -> None:
         name="model_show",
         description=(
             "Return one asset's manifest, revision history (prompt, model, geometry summary,"
-            " STEP input, drawing files, viewer) and its stored script (latest by default)."
-            " Pass include_script=False to omit the script text. Read-only."
+            " STEP input, drawing files, viewer) and its stored script. The script is omitted"
+            " by default; pass include_script=True to read it. Read-only."
         ),
     )
     def model_show(
-        asset_id: str, revision: str = "", include_script: bool = True
+        asset_id: str, revision: str = "", include_script: bool = False
     ) -> dict[str, Any]:
         assets, manifest = load_asset(rt, asset_id)
         target = revision or assets.latest_revision(manifest)
@@ -225,6 +225,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
         )
         if not include_script:
             payload["script_chars"] = script_chars
+            payload["script_hint"] = (
+                "Script omitted; call model_show with include_script=True to read it."
+            )
         return payload
 
     @server.tool(
