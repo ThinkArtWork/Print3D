@@ -38,7 +38,7 @@ from ..local_mesh import DEFAULT_TIMEOUT_S as LOCAL_GENERATION_TIMEOUT
 from ..local_mesh import run_local
 from ..mesh import stats_for_stl
 from ..mesh_fit import DEFAULT_MAX_TRIANGLES, SUPPORTED_SUFFIXES, fit_script, target_spec
-from ..multiview import check_views, normalise_views
+from ..multiview import check_views, collect_references, normalise_views, reference_meta
 from ..numbers import is_finite_number
 from ..render import render_spec
 from ..routing import normalise_route, route_check
@@ -174,33 +174,6 @@ def _script_issues(script: str, *, message: str) -> list[Any]:
     if errors:
         raise InvalidArgument(message, details={"issues": errors})
     return issues
-
-
-def _reference_meta(
-    rt: Runtime,
-    image_path: Path | None,
-    entries: list[tuple[str, Path]],
-    *,
-    mode: str = "",
-    relative: bool = False,
-) -> dict[str, Any] | None:
-    """Reference image metadata; ``relative`` stores workspace paths (Blender assets)."""
-    if image_path is None:
-        return None
-    source = rt.workspace.rel(image_path) if relative else str(image_path)
-    meta: dict[str, Any] = {"source_path": source}
-    if mode:
-        meta["mode"] = mode
-    if entries:
-        meta["views"] = [
-            {
-                "view": view,
-                "file": f"reference-{view}{path.suffix.lower()}",
-                "source_path": rt.workspace.rel(path) if relative else str(path),
-            }
-            for view, path in entries
-        ]
-    return meta
 
 
 def _provider_secret(rt: Runtime, entry: dict[str, Any], provider: str, field: str) -> str | None:
@@ -427,7 +400,7 @@ def generate_cloud(
                 usage={"provider": provider, "task_id": task_id, "credits": task.credits},
                 checks=checks,
                 reference=image_path,
-                reference_meta=_reference_meta(rt, image_path, views, mode=mode),
+                reference_meta=reference_meta(image_path, views, mode=mode),
                 artifacts=artifacts,
                 kind="cloud",
                 status="built",
@@ -555,7 +528,7 @@ def generate_local(
             usage={"command": result.command, "duration_s": round(result.duration_s, 2)},
             checks=checks,
             reference=image_path,
-            reference_meta=_reference_meta(rt, image_path, [], mode=mode),
+            reference_meta=reference_meta(image_path, mode=mode),
             artifacts={"model.stl": Path(result.mesh)},
             kind="local",
             status="built",
@@ -1009,37 +982,37 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                     hint="Use model_write/model_build for build123d assets, or pass name= to create a new Blender asset.",
                 )
 
-            image_path: Path | None = None
-            if image:
-                image_path = _image_input(image, hint="Pass a PNG/JPEG/WebP path or omit image=.")
-            view_entries: list[tuple[str, Path]] = []
-            if images:
-                if image:
-                    raise InvalidArgument(
-                        "Pass either image (one reference) or images (2-4 views), not both",
-                        hint="Use images=[front, left, back, right] with view names, or image= for one picture.",
-                    )
+            def _blender_image(raw: str, view: str | None, hint: str, label: str) -> Path:
+                if view is None:
+                    return _image_input(raw, hint=hint)
                 try:
-                    wanted = normalise_views(images)
-                except ValueError as exc:
-                    raise InvalidArgument(
-                        str(exc),
-                        hint="Use the same view names as generate(images=...): front, left, back, right (front required).",
-                    ) from exc
-                for view, raw in wanted:
-                    try:
-                        view_path = rt.workspace.safe_path(raw, must_exist=True)
-                    except Print3DError:
-                        view_path = Path(raw).expanduser().resolve()
-                    view_path = validate_image_file(
-                        view_path,
-                        hint=(
-                            "Pass a workspace-relative path or call image(action='import') first."
-                        ),
-                        label=f"reference view {view!r}",
-                    )
-                    view_entries.append((view, view_path))
-                image_path = view_entries[0][1]
+                    path = rt.workspace.safe_path(raw, must_exist=True)
+                except Print3DError:
+                    path = Path(raw).expanduser().resolve()
+                return validate_image_file(path, hint=hint, label=label)
+
+            refs = collect_references(
+                image,
+                images,
+                resolve=_blender_image,
+                hints=(
+                    "Pass a PNG/JPEG/WebP path or omit image=.",
+                    "Pass a workspace-relative path or call image(action='import') first.",
+                    (
+                        "Use the same view names as generate(images=...): front, left, "
+                        "back, right (front required)."
+                    ),
+                ),
+                conflict=(
+                    "Pass either image (one reference) or images (2-4 views), not both",
+                    "Use images=[front, left, back, right] with view names, or image= for one picture.",
+                ),
+                single_label="image",
+                source=rt.workspace.rel,
+                single_meta=reference_meta,
+            )
+            image_path = refs.path
+            view_entries = refs.views
 
             checks = summarise(issues)
             spec_doc = normalise_spec(spec) if spec else None
@@ -1058,17 +1031,8 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 modeler="blender",
                 checks={"policy": checks},
                 reference=image_path,
-                reference_meta=_reference_meta(
-                    rt,
-                    image_path,
-                    view_entries,
-                    mode="multiview" if view_entries else "",
-                    relative=bool(view_entries),
-                ),
-                artifacts={
-                    f"reference-{view}{path.suffix.lower()}": path for view, path in view_entries
-                }
-                or None,
+                reference_meta=refs.meta,
+                artifacts=refs.artifacts or None,
                 spec=spec_doc,
                 kind="blender",
                 route=route_record,
@@ -1304,7 +1268,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
             modeler="mesh_fit",
             checks={"policy": summarise(issues)},
             reference=image_path,
-            reference_meta={"source_path": str(image_path)} if image_path else None,
+            reference_meta=reference_meta(image_path),
             kind="blender",
         )
         revision = record["revision"]
