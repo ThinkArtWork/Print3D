@@ -333,7 +333,7 @@ It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the sa
 | `job_id` | `j_…` | Cloud generation, local generation, slicing, sending | Background job |
 | `slice_id` | `s_…` | `slice(action="run")` | The output of one slicing run |
 
-`asset(action="list")` lists assets and their latest revision; `model_show(asset_id, revision=...)` inspects a given revision (the script is omitted by default; pass `include_script=True` to read it) and lists each revision's prompt, reference image, geometry checks, drawing and viewer under `revisions`.
+`asset(action="list")` lists assets and their latest revision; `model_show(asset_id, revision=...)` inspects a given revision (the script is omitted by default; pass `include_script=True` to read it; `history_limit=N` keeps only the newest N revisions and `include_params=False` omits the params block) and lists each revision's prompt, reference image, geometry checks, drawing and viewer under `revisions`.
 
 ### 4.2 How revisions are created
 
@@ -355,7 +355,7 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
   → on success, take result (asset_id / slice_id / upload result)
 ```
 
-`job_status` returns `state`, `progress`, `message`, `result` and any error. When a job fails, do not look at `state` alone: `error.message` and `error.hint` usually already say what to do next.
+`job_status` returns `state`, `progress`, `message`, `result` and any error. `view="summary"` omits result/params/artifacts and reports only their sizes/counts; `include_result=False` omits just the result. When a job fails, do not look at `state` alone: `error.message` and `error.hint` usually already say what to do next.
 
 ---
 
@@ -1055,6 +1055,8 @@ Provider key resolution order: the variable named by `api_key_env` → `PRINT3D_
 ```
 
 Secrets are **not written into config.json**. `print3d config` reports only `has_key`, and logs and tool output are redacted.
+
+`server.payload_mode` is either `"full"` (default, the historical indented JSON) or `"compact"` (the same JSON without indentation; `structuredContent` is unchanged) and only affects the text size returned to the Agent.
 
 ### 10.3 secrets.json
 
