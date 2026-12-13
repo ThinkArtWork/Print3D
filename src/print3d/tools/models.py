@@ -31,7 +31,7 @@ from ..evaluation import (
 from ..features import measure_features
 from ..images import sniff_image_mime, validate_workspace_image
 from ..jobs import sha256_file
-from ..multiview import normalise_views
+from ..multiview import collect_references
 from ..preview import render_views
 from ..render import RenderSpec, render_spec
 from ..routing import normalise_route, route_check
@@ -473,62 +473,33 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 label="mask",
             )
 
-        if images and reference:
-            raise InvalidArgument(
+        refs = collect_references(
+            reference,
+            images,
+            resolve=lambda raw, view, hint, label: validate_workspace_image(
+                rt.workspace, raw, hint=hint, label=label
+            ),
+            hints=(
+                "Use the image_path returned by image(action='generate').",
+                "Use image(action='import') to register a file first.",
+                (
+                    "Use the same view names as generate(images=...): front, left, "
+                    "back, right (front required; a single picture counts as front)."
+                ),
+            ),
+            conflict=(
                 "Pass either reference (one image) or images (2-4 views), not both",
-                hint="images uses front/left/back/right view names; reference is a single picture.",
-            )
-        view_entries: list[tuple[str, Path]] = []
-        if images:
-            try:
-                wanted = normalise_views(images, minimum=1, front_required=True)
-            except ValueError as exc:
-                raise InvalidArgument(
-                    str(exc),
-                    hint=(
-                        "Use the same view names as generate(images=...): front, left, "
-                        "back, right (front required; a single picture counts as front)."
-                    ),
-                ) from exc
-            for view, raw in wanted:
-                view_path = validate_workspace_image(
-                    rt.workspace,
-                    raw,
-                    hint="Use image(action='import') to register a file first.",
-                    label=f"reference view {view!r}",
-                )
-                view_entries.append((view, view_path))
-
-        reference_path: Path | None = None
-        reference_meta: dict[str, Any] = {}
-        view_artifacts: dict[str, Path] = {}
-        if view_entries:
-            reference_path = view_entries[0][1]
-            reference_meta = {
-                "source_path": rt.workspace.rel(reference_path),
-                "mode": "multiview",
-                "views": [
-                    {
-                        "view": view,
-                        "file": f"reference-{view}{path.suffix.lower()}",
-                        "source_path": rt.workspace.rel(path),
-                    }
-                    for view, path in view_entries
-                ],
-            }
-            view_artifacts = {
-                f"reference-{view}{path.suffix.lower()}": path for view, path in view_entries
-            }
-        if reference:
-            reference_path = validate_workspace_image(
-                rt.workspace,
-                reference,
-                hint="Use the image_path returned by image(action='generate').",
-                label="reference",
-            )
-            reference_meta = _reference_meta(rt, reference_path)
-            if not prompt.strip():
-                prompt = str(reference_meta.get("prompt") or "")
+                "images uses front/left/back/right view names; reference is a single picture.",
+            ),
+            single_label="reference",
+            source=rt.workspace.rel,
+            single_meta=lambda path: _reference_meta(rt, path),
+        )
+        reference_path = refs.path
+        reference_meta = refs.meta or {}
+        view_artifacts = refs.artifacts
+        if reference and not prompt.strip():
+            prompt = refs.prompt
 
         if manifest is None:
             manifest = assets.create(name)

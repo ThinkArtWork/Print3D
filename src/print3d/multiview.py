@@ -13,17 +13,24 @@ local signals that survive rotation:
 No vision model is required and nothing leaves the machine.  This is a
 screening check, not proof: it refuses obvious mismatches and asks for a human
 look when the evidence is weak.
+
+The module also owns the shared reference-picture orchestration of the writing
+routes (:func:`collect_references`): view validation, per-picture checks, the
+first-view reference and the revision metadata/artifacts.  Each route keeps its
+own path policy and error copy, passed in explicitly.
 """
 
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from PIL import Image
 
+from .errors import InvalidArgument
 from .images import validate_image_file
 from .likeness import derive_mask
 
@@ -241,3 +248,99 @@ def normalise_views(
     if front_required and "front" not in seen:
         raise ValueError('A front view is required; name it {"view": "front", ...} or put it first')
     return ordered
+
+
+_REFERENCE_ARTIFACT_PREFIX = "reference-"
+
+
+class ReferenceViews(NamedTuple):
+    """Reference pictures of one writing route, normalised by ``collect_references``."""
+
+    path: Path | None
+    views: list[tuple[str, Path]]
+    meta: dict[str, Any] | None
+    artifacts: dict[str, Path]
+
+    @property
+    def prompt(self) -> str:
+        """Prompt saved with the reference picture, for model_write's prompt recovery."""
+
+        return str((self.meta or {}).get("prompt") or "")
+
+
+def reference_meta(
+    path: Path | None,
+    views: Sequence[tuple[str, Path]] = (),
+    *,
+    mode: str = "",
+    source: Callable[[Path], str] = str,
+) -> dict[str, Any] | None:
+    """Revision metadata for one reference picture or a set of views.
+
+    ``source`` records each path as the route reports it: absolute for generated
+    and imported references, workspace-relative for the writing tools.
+    """
+
+    if path is None:
+        return None
+    meta: dict[str, Any] = {"source_path": source(path)}
+    if mode:
+        meta["mode"] = mode
+    if views:
+        meta["views"] = [
+            {
+                "view": view,
+                "file": f"{_REFERENCE_ARTIFACT_PREFIX}{view}{entry.suffix.lower()}",
+                "source_path": source(entry),
+            }
+            for view, entry in views
+        ]
+    return meta
+
+
+def collect_references(
+    single: str,
+    images: Any,
+    *,
+    resolve: Callable[[str, str | None, str, str], Path],
+    hints: tuple[str, str, str],
+    conflict: tuple[str, str],
+    single_label: str,
+    source: Callable[[Path], str] = str,
+    front_required: bool = True,
+    single_meta: Callable[[Path], dict[str, Any] | None] | None = None,
+) -> ReferenceViews:
+    """Normalise one writing route's single picture and ``images=`` views.
+
+    The route keeps its own security policy and error copy: ``resolve(raw, view,
+    hint, label)`` returns the checked path (``view`` is ``None`` for the single
+    picture), ``hints`` are the single-picture hint, the per-view hint and the
+    view-name hint, ``conflict`` is the (message, hint) pair for passing both,
+    ``source`` renders recorded paths and ``single_meta`` may enrich a single
+    picture's metadata (model_write recovers the prompt from it).
+    """
+
+    if single and images:
+        raise InvalidArgument(conflict[0], hint=conflict[1])
+    single_hint, view_hint, normalise_hint = hints
+    entries: list[tuple[str, Path]] = []
+    if images:
+        try:
+            wanted = normalise_views(images, front_required=front_required)
+        except ValueError as exc:
+            raise InvalidArgument(str(exc), hint=normalise_hint) from exc
+        entries = [
+            (view, resolve(raw, view, view_hint, f"reference view {view!r}"))
+            for view, raw in wanted
+        ]
+    if entries:
+        path: Path | None = entries[0][1]
+        meta = reference_meta(path, entries, mode="multiview", source=source)
+    else:
+        path = resolve(single, None, single_hint, single_label) if single else None
+        meta = (single_meta or reference_meta)(path) if path else None
+    artifacts = {
+        f"{_REFERENCE_ARTIFACT_PREFIX}{view}{entry.suffix.lower()}": entry
+        for view, entry in entries
+    }
+    return ReferenceViews(path, entries, meta, artifacts)
