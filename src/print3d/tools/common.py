@@ -38,6 +38,8 @@ from ..slicers import (
     resolve_profiles,
 )
 from ..viewer import (
+    MAX_VIEW_TRIANGLES,
+    entries_within_budget,
     entry_from_stl,
     write_collection_viewer,
     write_legacy_redirect,
@@ -565,9 +567,9 @@ def _print_gate(stl: str | Path, *, workspace: Any | None = None) -> dict[str, A
     """Cheap blocking gate for the print pipeline: empty or open meshes.
 
     Re-parsing a mesh costs ~0.1 s even for a small part and the verdict is a pure
-    function of the STL bytes and the printability code.  When ``workspace`` is
-    given the verdict is cached by content hash (namespace ``printgate``) so
-    build, slice and send share one parse instead of one per call.
+    function of the STL bytes, the mesh readers and the gate logic here.  When
+    ``workspace`` is given the verdict is cached by content hash (namespace
+    ``printgate``) so build, slice and send share one parse instead of one per call.
     """
     from ..printability import mesh_from_stl, printability_report
 
@@ -576,11 +578,18 @@ def _print_gate(stl: str | Path, *, workspace: Any | None = None) -> dict[str, A
     key = ""
     if workspace is not None:
         try:
+            from .. import mesh as mesh_module
+            from .. import preview as preview_module
             from .. import printability as printability_module
             from ..cache import content_key, file_sha256, open_cache
 
-            printability_source = Path(printability_module.__file__)
-            key = content_key(file_sha256(path), file_sha256(printability_source))
+            key = content_key(
+                file_sha256(path),
+                file_sha256(Path(__file__)),
+                file_sha256(Path(printability_module.__file__)),
+                file_sha256(Path(preview_module.__file__)),
+                file_sha256(Path(mesh_module.__file__)),
+            )
             cache = open_cache(workspace.root, "printgate")
             cached = cache.get_json(key)
             if cached is not None:
@@ -637,7 +646,7 @@ def _require_printable(
 def _asset_viewer(
     rt: Runtime, assets: AssetStore, manifest: dict[str, Any], *, selected: str = ""
 ) -> dict[str, Any]:
-    """Best-effort version-switchable viewer for every built revision of an asset."""
+    """Best-effort version-switchable viewer for the revisions that fit its budget."""
 
     asset_id = manifest["asset_id"]
     entries: list[dict[str, Any]] = []
@@ -662,19 +671,33 @@ def _asset_viewer(
             continue
     if not entries:
         return {}
+    view_entries = entries_within_budget(entries, selected=selected)
+    if not view_entries:
+        newest = entries[-1]
+        return {
+            "viewer_error": (
+                f"the newest revision has {int(newest['triangles']):,} triangles; "
+                f"the interactive viewer supports at most {MAX_VIEW_TRIANGLES:,}. "
+                "Reduce the mesh density (mesh_fit max_triangles) and rebuild."
+            )
+        }
+    omitted = len(entries) - len(view_entries)
+    included = {str(entry.get("revision") or "") for entry in view_entries}
+    if selected not in included:
+        selected = ""
     name = str(manifest.get("name") or "")
     try:
         info = write_collection_viewer(
             assets.asset_dir(asset_id),
-            entries,
+            view_entries,
             title=name or asset_id,
-            subtitle=f"{len(entries)} revision(s) · interactive 3D",
+            subtitle=f"{len(view_entries)} revision(s) · interactive 3D",
             name=name,
             selected=selected,
         )
     except (OSError, ValueError) as exc:
         return {"viewer_error": f"{type(exc).__name__}: {exc}"}
-    for entry in entries:
+    for entry in view_entries:
         legacy_dir = assets.revision_dir(asset_id, entry["revision"])
         if (legacy_dir / "viewer.html").is_file():
             try:
@@ -682,14 +705,17 @@ def _asset_viewer(
             except OSError:
                 continue
     viewer_file = info.get("alias_path") or info["path"]
-    return {
+    viewer = {
         "viewer_path": rt.workspace.rel(viewer_file),
         "viewer_file": str(viewer_file),
-        "viewer_revision": selected or entries[-1]["revision"],
-        "viewer_revisions": len(entries),
+        "viewer_revision": selected or view_entries[-1]["revision"],
+        "viewer_revisions": len(view_entries),
         "viewer_triangles": info["triangles"],
         "viewer_bytes": info["bytes"],
     }
+    if omitted:
+        viewer["viewer_skipped_revisions"] = omitted
+    return viewer
 
 
 def _image_input(raw: str, *, hint: str) -> Path:

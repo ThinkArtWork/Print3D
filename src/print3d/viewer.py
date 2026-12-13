@@ -143,6 +143,46 @@ def _mesh_entry(
     }
 
 
+def entries_within_budget(
+    entries: list[dict],
+    *,
+    max_triangles: int | None = None,
+    selected: str = "",
+) -> list[dict]:
+    """Keep the newest revisions that fit the viewer triangle budget.
+
+    The viewer embeds every revision's geometry, so a long history can exceed
+    :data:`MAX_VIEW_TRIANGLES` even when each revision is small.  Prefer the
+    selected revision when it fits, then the newest revisions, and return the
+    subset in manifest order.  An empty list means even the newest revision
+    alone is too heavy to embed.
+    """
+
+    limit = MAX_VIEW_TRIANGLES if max_triangles is None else max_triangles
+    if not entries:
+        return []
+    by_revision = {str(entry.get("revision") or ""): entry for entry in entries}
+    chosen: list[dict] = []
+    chosen_revisions: set[str] = set()
+    budget = limit
+    picked = by_revision.get(selected)
+    if picked is not None and int(picked["triangles"]) <= budget:
+        chosen.append(picked)
+        chosen_revisions.add(str(picked.get("revision") or ""))
+        budget -= int(picked["triangles"])
+    for entry in reversed(entries):
+        revision = str(entry.get("revision") or "")
+        if revision in chosen_revisions:
+            continue
+        triangles = int(entry["triangles"])
+        if triangles <= budget:
+            chosen.append(entry)
+            chosen_revisions.add(revision)
+            budget -= triangles
+    order = {str(entry.get("revision") or ""): index for index, entry in enumerate(entries)}
+    return sorted(chosen, key=lambda entry: order[str(entry.get("revision") or "")])
+
+
 def collection_html(
     entries: list[dict],
     *,

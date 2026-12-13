@@ -144,16 +144,22 @@ def register(server: FastMCP, rt: Runtime) -> None:
         description=(
             "Return one asset's manifest, revision history (prompt, model, geometry summary,"
             " STEP input, drawing files, viewer) and its stored script (latest by default)."
-            " Read-only."
+            " Pass include_script=False to omit the script text. Read-only."
         ),
     )
-    def model_show(asset_id: str, revision: str = "") -> dict[str, Any]:
+    def model_show(
+        asset_id: str, revision: str = "", include_script: bool = True
+    ) -> dict[str, Any]:
         assets, manifest = load_asset(rt, asset_id)
         target = revision or assets.latest_revision(manifest)
         script = ""
+        script_chars = 0
         params: dict[str, Any] = {}
         if target:
             _, script = assets.read_script(asset_id, target)
+            script_chars = len(script)
+            if not include_script:
+                script = ""
             params_path = assets.revision_dir(asset_id, target) / "params.json"
             try:
                 params = (
@@ -186,7 +192,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 for key, value in build.items()
                 if not (key in ("stdout", "stderr", "hint", "error", "error_code") and not value)
             }
-        return tool_payload(
+        payload = tool_payload(
             asset_id=asset_id,
             name=manifest.get("name"),
             revision=target,
@@ -217,22 +223,28 @@ def register(server: FastMCP, rt: Runtime) -> None:
             params=params,
             reference=reference,
         )
+        if not include_script:
+            payload["script_chars"] = script_chars
+        return payload
 
     @server.tool(
         name="job_status",
         description=(
             "Look up one async job id (j_<timestamp>_<hex>): state, progress, timestamps,"
-            " result, artifacts. Read-only."
+            " result, artifacts. Pass include_result=False to omit the result payload."
+            " Read-only."
         ),
     )
-    def job_status(job_id: str) -> dict[str, Any]:
+    def job_status(job_id: str, include_result: bool = True) -> dict[str, Any]:
         if not isinstance(job_id, str) or not job_id.strip():
             raise InvalidArgument(
                 "job_id must be a non-empty string",
                 hint="Use the id returned when the job was created.",
             )
-        job = rt.store.load(job_id.strip())
-        return tool_payload(job=job_payload(job))
+        job = job_payload(rt.store.load(job_id.strip()))
+        if not include_result:
+            job.pop("result", None)
+        return tool_payload(job=job)
 
     @server.tool(
         name="asset",

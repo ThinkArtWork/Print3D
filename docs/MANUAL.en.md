@@ -765,7 +765,7 @@ assets/<asset_id>/viewer.html
 assets/<asset_id>/<model-name>-viewer.html   # hard link with the same name; the tab title shows the model name
 ```
 
-One asset has exactly one viewer, with **every built revision** embedded and a dropdown in the top-right corner to switch. Once open it supports rotate, pan, zoom, double-click to reset, spin, screenshot and STL export. It is a single file with no CDN and no server, so you can send it to someone directly.
+One asset has exactly one viewer. Every built revision is embedded while the combined triangle count fits the viewer budget; a longer history keeps the newest revisions that fit, and the dropdown in the top-right corner switches between them. Once open it supports rotate, pan, zoom, double-click to reset, spin, screenshot and STL export. It is a single file with no CDN and no server, so you can send it to someone directly.
 
 To refresh it by hand or pick a default revision:
 
