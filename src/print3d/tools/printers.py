@@ -7,6 +7,8 @@ action functions are internal helpers and must not be registered directly.
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -57,6 +59,27 @@ from .common import (
 )
 
 
+def _close_adapter(adapter: Any) -> None:
+    """Release an adapter's pooled HTTP client.
+
+    ``close`` is looked up dynamically because test doubles and third-party
+    adapters are not required to implement it.
+    """
+    close = getattr(adapter, "close", None)
+    if callable(close):
+        close()
+
+
+@contextmanager
+def _open_adapter(rt: Runtime, entry: PrinterSettings) -> Iterator[Any]:
+    """Build one adapter for one tool call and always release its client."""
+    adapter = build_printer(entry, secrets=rt.secrets)
+    try:
+        yield adapter
+    finally:
+        _close_adapter(adapter)
+
+
 def printer_list(rt: Runtime) -> dict[str, Any]:
     entries = []
     for entry in rt.loaded.config.printers:
@@ -98,8 +121,8 @@ def printer_list(rt: Runtime) -> dict[str, Any]:
 def printer_probe_slots(rt: Runtime, printer_id: str) -> dict[str, Any]:
     validate_printer_id(printer_id)
     entry = _printer_entry(rt, printer_id)
-    adapter = build_printer(entry, secrets=rt.secrets)
-    report = adapter.filament_slots()
+    with _open_adapter(rt, entry) as adapter:
+        report = adapter.filament_slots()
     slots = list(report.get("slots") or [])
     arguments: dict[str, Any] = {
         "printer_id": entry.id,
@@ -132,19 +155,20 @@ def printer_probe_slots(rt: Runtime, printer_id: str) -> dict[str, Any]:
 def printer_status(rt: Runtime, printer_id: str) -> dict[str, Any]:
     validate_printer_id(printer_id)
     entry = _printer_entry(rt, printer_id)
-    adapter = build_printer(entry, secrets=rt.secrets)
-    state = adapter.status()
-    calibration = None
-    reader = getattr(adapter, "flow_calibration", None)
-    if callable(reader):
-        try:
-            calibration = reader()
-        except Print3DError as exc:
-            calibration = {
-                "source": None,
-                "factors": {},
-                "error": error_payload(exc),
-            }
+    with _open_adapter(rt, entry) as adapter:
+        state = adapter.status()
+        calibration = None
+        reader = getattr(adapter, "flow_calibration", None)
+        if callable(reader):
+            try:
+                calibration = reader()
+            except Print3DError as exc:
+                calibration = {
+                    "source": None,
+                    "factors": {},
+                    "error": error_payload(exc),
+                }
+    capabilities = _printer_capabilities(entry, adapter=adapter)
     return tool_payload(
         printer={
             "id": entry.id,
@@ -156,7 +180,7 @@ def printer_status(rt: Runtime, printer_id: str) -> dict[str, Any]:
             "build_plate": entry.build_plate or None,
             "build_plates": list(entry.build_plates or []),
         },
-        capabilities=_printer_capabilities(entry, adapter=adapter),
+        capabilities=capabilities,
         state=state.to_dict(),
         build_plate=entry.build_plate or state.build_plate,
         build_plate_source="config"
@@ -362,8 +386,8 @@ def printer_cancel(rt: Runtime, printer_id: str, confirm: str) -> dict[str, Any]
     expected = f"CANCEL PRINT {printer_id}"
     confirm_or_raise(confirm, expected)
     entry = _printer_entry(rt, printer_id)
-    adapter = build_printer(entry, secrets=rt.secrets)
-    adapter.cancel()
+    with _open_adapter(rt, entry) as adapter:
+        adapter.cancel()
     return tool_payload(
         writes=True,
         printer_id=printer_id,
@@ -508,6 +532,8 @@ def _send_impl(
     start: bool = True,
     flow_calibrate: bool = False,
 ) -> dict[str, Any]:
+    adapter: Any = None
+    submitted = False
     try:
         validate_slice_id(slice_id)
         validate_printer_id(printer_id)
@@ -615,7 +641,6 @@ def _send_impl(
             if prior is not None and prior.state in {"queued", "running", "succeeded"}:
                 return _duplicate_send(printer_id, slice_id, prior, in_flight=True)
             raise
-        submitted = False
         try:
             state = adapter.status()
             if state.busy:
@@ -710,7 +735,13 @@ def _send_impl(
                         "idempotency_key": key,
                     }
                 finally:
-                    release(lock, token)
+                    try:
+                        release(lock, token)
+                    finally:
+                        # The worker owns the adapter once the job is queued;
+                        # close the client here so the pool is released even
+                        # if the upload/start fails.
+                        _close_adapter(adapter)
 
             job = runner.submit(
                 "print.send",
@@ -744,6 +775,11 @@ def _send_impl(
                 release(lock, token)
     except Print3DError as exc:
         return tool_error(exc)
+    finally:
+        # Failures before the job is queued never hand the adapter to the
+        # worker, so this is the only chance to release its client.
+        if adapter is not None and not submitted:
+            _close_adapter(adapter)
 
 
 def register(server: FastMCP, rt: Runtime) -> None:

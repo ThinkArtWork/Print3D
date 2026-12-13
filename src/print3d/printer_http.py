@@ -78,6 +78,9 @@ class _HttpPrinter:
         self._transport = transport
         self.flow_calibration_cfg = dict(flow_calibration or {})
         self.plate_keys = list(plate_keys or [])
+        # One client per adapter instance: it lives as long as the tool call
+        # that built the adapter, and close() (or the context manager) ends it.
+        self._client_instance: httpx.Client | None = None
 
     # -- plumbing ---------------------------------------------------------
     def _client_auth(self) -> httpx.Auth | None:
@@ -85,7 +88,7 @@ class _HttpPrinter:
 
         return None
 
-    def _client(self) -> httpx.Client:
+    def _new_client(self) -> httpx.Client:
         headers = {"Accept": "application/json"}
         if self.api_key:
             headers["X-Api-Key"] = self.api_key
@@ -98,10 +101,32 @@ class _HttpPrinter:
             follow_redirects=False,
         )
 
+    def _client(self) -> httpx.Client:
+        """Return the adapter's client, creating it on first use.
+
+        Multi-request operations (OctoPrint status reads ``/api/printer`` and
+        ``/api/job``, a send does status/upload/start) share one client and its
+        connection pool; :meth:`close` releases it.
+        """
+        if self._client_instance is None:
+            self._client_instance = self._new_client()
+        return self._client_instance
+
+    def close(self) -> None:
+        """Close the pooled client. Idempotent, and a no-op when never used."""
+        client, self._client_instance = self._client_instance, None
+        if client is not None:
+            client.close()
+
+    def __enter__(self) -> _HttpPrinter:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
-            with self._client() as client:
-                response = client.request(method, path, **kwargs)
+            response = self._client().request(method, path, **kwargs)
         except httpx.TimeoutException as exc:
             raise AdapterUnavailable(
                 f"{self.id}: {self.adapter} timed out after {self.timeout_s:g}s",
