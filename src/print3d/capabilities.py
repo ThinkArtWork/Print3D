@@ -15,6 +15,9 @@ import platform
 import shutil
 import subprocess
 import sys
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,141 @@ def _exists(raw: str | None) -> bool:
     if not raw:
         return False
     return Path(raw).expanduser().exists()
+
+
+# -- short-lived probe caches ------------------------------------------------
+#
+# `route` asks the same three questions on every call while the underlying
+# probes can be slow: a subprocess into a configured CAD interpreter, or a
+# `blender --version` run.  The caches below are deliberately small, in-process
+# and time limited — a long-running server must still notice an upgraded
+# Blender or a freshly installed build123d without a restart.
+#
+# Cache keys are built from the on-disk identity of what was probed (config
+# file mtime/size, interpreter stat, Blender executable stat), so replacing a
+# file bypasses the cache even before the TTL expires.  A LoadedConfig without
+# a path has no stable identity to invalidate against, so nothing is cached in
+# that case.  `refresh=True` / `reset_capability_caches()` force a re-probe.
+_READINESS_TTL_S = 60.0
+_CAD_VERSION_TTL_S = 300.0
+_CACHE_MAX_ENTRIES = 8
+
+_CACHE_MISS = object()
+
+_cache_lock = threading.Lock()
+_readiness_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+_cad_version_cache: OrderedDict[tuple[Any, ...], tuple[float, tuple[str | None, str]]] = (
+    OrderedDict()
+)
+_blender_identities: dict[str | None, tuple[Any, ...]] = {}
+
+
+def _cache_get(
+    cache: OrderedDict[tuple[Any, ...], tuple[float, Any]],
+    key: tuple[Any, ...],
+    ttl: float,
+) -> Any:
+    with _cache_lock:
+        try:
+            expires_at, value = cache[key]
+        except KeyError:
+            return _CACHE_MISS
+        if time.monotonic() >= expires_at:
+            del cache[key]
+            return _CACHE_MISS
+        cache.move_to_end(key)
+        return value
+
+
+def _cache_put(
+    cache: OrderedDict[tuple[Any, ...], tuple[float, Any]],
+    key: tuple[Any, ...],
+    value: Any,
+    ttl: float,
+) -> None:
+    with _cache_lock:
+        cache[key] = (time.monotonic() + ttl, value)
+        cache.move_to_end(key)
+        while len(cache) > _CACHE_MAX_ENTRIES:
+            cache.popitem(last=False)
+
+
+def _path_identity(path: Path) -> tuple[Any, ...]:
+    try:
+        info = path.stat()
+    except OSError:
+        return ("missing", str(path))
+    return ("stat", str(path), info.st_mtime_ns, info.st_size)
+
+
+def _interpreter_identity(python: str | None) -> tuple[Any, ...]:
+    if not python:
+        return ("current interpreter", sys.executable, *_path_identity(Path(sys.executable)))
+    resolved = python
+    if not os.path.isabs(resolved):
+        located = shutil.which(resolved)
+        if located:
+            resolved = located
+    target = Path(resolved).expanduser()
+    return ("cad.python", str(python), str(resolved), *_path_identity(target))
+
+
+def _blender_executable_identity(configured: str | None) -> tuple[Any, ...]:
+    from .blender import find_blender
+    from .errors import InvalidArgument
+
+    try:
+        found = find_blender(configured)
+    except (InvalidArgument, OSError) as exc:
+        return ("unresolved", configured, str(exc))
+    if found is None:
+        return ("not found", configured)
+    return ("found", *_path_identity(Path(found)))
+
+
+def _config_identity(loaded: LoadedConfig) -> tuple[Any, ...] | None:
+    """Identity of everything the readiness probes depend on, or None to skip caching."""
+
+    if loaded.path is None:
+        return None
+    config = loaded.config
+    return (
+        *_path_identity(Path(loaded.path)),
+        config.cad.backend,
+        config.cad.python,
+        *_interpreter_identity(config.cad.python),
+        config.render.backend,
+        config.render.blender_path,
+        *_blender_executable_identity(config.render.blender_path),
+    )
+
+
+def _clear_blender_version_cache() -> None:
+    from .blender import blender_version
+
+    clear = getattr(blender_version, "cache_clear", None)
+    if clear is not None:
+        clear()
+
+
+def _note_blender_executable(configured: str | None) -> bool:
+    """Record the executable identity; True when the cached version must be re-read."""
+
+    identity = _blender_executable_identity(configured)
+    with _cache_lock:
+        previous = _blender_identities.get(configured, _CACHE_MISS)
+        _blender_identities[configured] = identity
+    return previous is _CACHE_MISS or previous != identity
+
+
+def reset_capability_caches() -> None:
+    """Drop cached probe results so the next call re-reads the real environment."""
+
+    with _cache_lock:
+        _readiness_cache.clear()
+        _cad_version_cache.clear()
+        _blender_identities.clear()
+    _clear_blender_version_cache()
 
 
 def probe_providers(cfg: LoadedConfig, secrets: Secrets) -> dict[str, Any]:
@@ -124,15 +262,31 @@ def _build123d_version(python: str | None) -> tuple[str | None, str]:
 
     The default is the interpreter running Print3D; ``cad.python`` can point at a
     separate environment, in which case the version is read in a subprocess with
-    the same scrubbed environment the worker will get.
+    the same scrubbed environment the worker will get.  That subprocess is
+    cached per interpreter identity: it is the expensive part of ``route`` once
+    ``cad.python`` is configured.
     """
 
     if not python:
-        try:
-            version = importlib.metadata.version("build123d")
-        except importlib.metadata.PackageNotFoundError:
-            return None, "current interpreter"
-        return version, "current interpreter"
+        return _build123d_version_here()
+    key = _interpreter_identity(python)
+    cached = _cache_get(_cad_version_cache, key, _CAD_VERSION_TTL_S)
+    if cached is not _CACHE_MISS:
+        return cached
+    result = _probe_build123d_version(python)
+    _cache_put(_cad_version_cache, key, result, _CAD_VERSION_TTL_S)
+    return result
+
+
+def _build123d_version_here() -> tuple[str | None, str]:
+    try:
+        version = importlib.metadata.version("build123d")
+    except importlib.metadata.PackageNotFoundError:
+        return None, "current interpreter"
+    return version, "current interpreter"
+
+
+def _probe_build123d_version(python: str) -> tuple[str | None, str]:
     try:
         from .cad import clean_env
 
@@ -231,6 +385,54 @@ def probe_render(cfg: LoadedConfig) -> dict[str, Any]:
         "reason": reason,
         "hint": hint,
     }
+
+
+def probe_readiness(
+    loaded: LoadedConfig,
+    secrets: Secrets,
+    *,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Lightweight readiness used by ``route``: which backends this host can run.
+
+    Mirrors ``build_capabilities(...)["cad"]["available"]``,
+    ``["render"]["available"]`` and ``["providers"]["usable"]`` without building
+    the full report.  The expensive CAD/Blender probes are cached (see the cache
+    notes at the top); cloud providers are still probed live because a key can
+    appear in the server environment at any time.
+    """
+
+    if refresh:
+        reset_capability_caches()
+    key = _config_identity(loaded)
+    cached = _CACHE_MISS
+    if key is not None:
+        cached = _cache_get(_readiness_cache, key, _READINESS_TTL_S)
+    if cached is not _CACHE_MISS:
+        snapshot = dict(cached)
+        # Provider readiness is cheap and env-sensitive (a key can appear in the
+        # server environment at any time), so it is never served from the cache.
+        providers = probe_providers(loaded, secrets)
+        snapshot["cloud"] = list(providers.get("usable") or [])
+        return snapshot
+
+    # A cache miss may be caused by an upgraded/replaced Blender, so drop the
+    # version memo before probing; otherwise the stale subprocess result wins.
+    configured = loaded.config.render.blender_path
+    if _note_blender_executable(configured):
+        _clear_blender_version_cache()
+
+    providers = probe_providers(loaded, secrets)
+    cad = probe_cad(loaded)
+    render = probe_render(loaded)
+    snapshot = {
+        "cad": bool(cad["available"]),
+        "blender": bool(render["available"]),
+        "cloud": list(providers.get("usable") or []),
+    }
+    if key is not None:
+        _cache_put(_readiness_cache, key, snapshot, _READINESS_TTL_S)
+    return dict(snapshot)
 
 
 def probe_slicers(cfg: LoadedConfig, registry: Registry) -> list[dict[str, Any]]:
