@@ -56,4 +56,7 @@
 - `print3d tools --check`：通过（30 个工具，core 12 / standard 28 / all 30）。
 - macOS 全量 pytest（`PRINT3D_REQUIRE_BLENDER=1`）：**951 passed / 12 skipped / 0 failed**（254.38 s），Blender 真机构建与渲染用例全部执行。
 - 真实资产基准：查看器恢复、`model_show` / `job_status` 响应体积、`route` / `orientation_plan` / `prepare_slice` / 任务计数均以本机 `.print3d` 下的真实资产与 job 记录实测（数据见上表）。
-- Windows 10/11 x64 回归：待本轮发布前在真机执行并记录（`PRINT3D_REQUIRE_BLENDER=1` 全量 + `tools --tier` / `tools --check` + 安装与 CLI 冒烟）。
+- Windows 10.0.26300 x64（Python 3.11.18，Blender 5.3.0）全量 pytest：**919 passed / 44 skipped / 0 failed**（376.24 s）；带 `PRINT3D_REQUIRE_BLENDER=1` 同结果（350.29 s），Blender 构建与渲染用例全部执行；`ruff check` / `ruff format --check` 通过；`tools --tier` 为 12 / 28 / 30、`tools --check` 无漂移。
+- Windows 重点用例：`test_response_modes.py` 12 passed；`test_viewer.py` / `test_analysis.py` / `test_jobs.py` 34 passed；`test_reference_views.py` / `test_model_tools.py` / `test_blender.py` 82 passed；`test_printer_http.py` / `test_printers.py` / `test_bambu.py` 49 passed；0.7.1 缓存/热池/切片组 20 passed / 23 skipped（Windows 无 POSIX 切片器替身与热池）。
+- Windows 手动 MCP 验证：`model_show` 默认 `script=""` + `script_chars` / `script_hint`，`include_script=True` 返回完整脚本；`history_limit=2` 返回最近 2 个 revision 且 revision 总数正确；`include_params=False` 生效；`payload_mode="compact"` 文本去缩进且 `structuredContent` 与 full 一致；`job_status` 的 `view="summary"` 返回字符数；同一进程第二次 `route` 4.4 ms（首次 191.5 ms）；`orientation_plan` 重复调用结果一致；`warm_enabled()` 为 `False`（Windows 设计预期）。
+- Windows 未覆盖：真实切片器/打印机、云端生成、Blender GUI attach、代码签名（与回归包口径一致）。
