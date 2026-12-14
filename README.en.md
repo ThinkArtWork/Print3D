@@ -63,6 +63,9 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Smaller context**: new `server.payload_mode: "compact"` emits the same JSON without indentation (`structuredContent` and fields unchanged); `model_show` paging/parameter omission and the `job_status` summary can shrink 23k-65k-character responses to 0.6k-2.3k.
 - **Compatibility**: defaults stay on the full payload and full history; `model_show` omitting the script by default makes the default response smaller while keeping the fields, and the script is one explicit parameter away.
 
+<details>
+<summary>Earlier versions (0.4.2 – 0.7.1)</summary>
+
 ## Improved and fixed in 0.7.1 (released)
 
 - **Faster**: content-addressed caches for modelling, measurement and slicing, plus a warm interpreter pool for POSIX child processes. On this machine `model_build` takes about 0.08 s once warm (about 2.1 s before), a repeated `model_measure` about 0.002 s, and a repeated identical slice request about 0.05 s from cache.
@@ -153,6 +156,8 @@ Released 2026-12-07. The focus is an agent-ready surface that can be served in t
 - **Slicers**: new PrusaSlicer and Bambu Studio adapters; Bambu JSON presets merge `inherits`, Prusa reads `bed_shape` from the `.ini`, A1/MK4 beds are regression-tested.
 - **New tools**: `design_rules` (sourced rules), `model_assembly` (STEP contact graph) and `model_report` notes/before-after; `blender_scene` adds renders, `.blend`, facts, rollback and optional GUI attach.
 - **Verification and boundaries**: full tests and ruff pass; real PrusaSlicer 2.9.7 and Bambu Studio 02.09.02.62 binaries sliced successfully; Windows x64 passed 488 / 0 failed including GUI attach. Prusa/Bambu have not printed on hardware yet; see the [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2).
+
+</details>
 
 ## Install
 
