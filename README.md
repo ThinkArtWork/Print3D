@@ -63,6 +63,9 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **更省上下文**：新增 `server.payload_mode: "compact"`（同一份 JSON 去缩进，`structuredContent` 与字段不变）；`model_show` 分页/省略参数、`job_status` 摘要可把 2.3 万–6.5 万字符的响应压到 0.6k–2.3k。
 - **兼容性**：默认仍是完整 payload 与全量历史；`model_show` 默认省略脚本属于默认响应变小、字段仍在的变化，需要脚本时显式传参。
 
+<details>
+<summary>历史版本（0.4.2 – 0.7.1）</summary>
+
 ## 0.7.1 优化与修复（已发布）
 
 - **更快**：建模/测量/切片新增按内容寻址的缓存，POSIX 上的子进程改用常驻解释器池；本机基准 `model_build` 预热后约 0.08 s（此前约 2.1 s），重复 `model_measure` 约 0.002 s，相同切片请求命中缓存约 0.05 s。
@@ -153,6 +156,8 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片器**：新增 PrusaSlicer / Bambu Studio 适配；Bambu JSON 预设继承合并、Prusa 读 `.ini` 的 `bed_shape`，A1/MK4 床尺寸已回归。
 - **新工具**：`design_rules`（带出处规则）、`model_assembly`（STEP 装配接触图）、`model_report` 批注/before-after；`blender_scene` 支持渲染、`.blend`、facts、回退和可选 GUI attach。
 - **验证与边界**：全量测试与 ruff 通过；PrusaSlicer 2.9.7、Bambu Studio 02.09.02.62 真实二进制跑通切片；Windows x64 回归 488 passed / 0 failed（含 GUI attach）。Prusa/Bambu 尚未实机打印，详见 [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.4.2)。
+
+</details>
 
 ## 安装
 
