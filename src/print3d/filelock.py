@@ -30,8 +30,9 @@ def acquire(path: str | Path, *, blocking: bool = True) -> int | None:
         if os.name == "nt":
             import msvcrt
 
-            if os.fstat(fd).st_size == 0:
-                os.write(fd, b"\0")
+            # msvcrt.locking accepts a range beyond EOF.  Never initialise the
+            # file with a write here: another process may already hold the
+            # lock on that first byte, and the write would fail with EACCES.
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
         else:

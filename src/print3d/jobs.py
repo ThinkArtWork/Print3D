@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -30,6 +31,28 @@ from .workspace import Workspace
 
 JOB_ID_RE = re.compile(r"^j_[A-Za-z0-9_]{4,64}$")
 JOB_FILE = "job.json"
+
+_READ_ATTEMPTS = 6
+_READ_BACKOFF_S = 0.02
+
+
+def _read_job_text(path: Path) -> str:
+    """Read a job record, retrying a transient Windows sharing violation.
+
+    Writers replace ``job.json`` atomically.  On Windows a reader can briefly
+    see ``PermissionError`` while the replace is in flight; retry that here
+    rather than reporting a corrupt record.  (The writer's ``os.replace`` has
+    its own retry in ``workspace._replace``.)
+    """
+
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except PermissionError:
+            if attempt + 1 == _READ_ATTEMPTS:
+                raise
+            time.sleep(_READ_BACKOFF_S * (attempt + 1))
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 STATES: tuple[str, ...] = ("queued", "running", "succeeded", "failed", "cancelled")
@@ -205,7 +228,7 @@ def _read_job_state(path: Path) -> str | None:
     """
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(_read_job_text(path))
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict) or "job_id" not in data or "kind" not in data:
@@ -262,7 +285,7 @@ class JobStore:
                 details={"job_id": job_id},
             )
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(_read_job_text(path))
         except (OSError, json.JSONDecodeError) as exc:
             raise JobStateError(
                 f"Corrupt job record: {path}",
