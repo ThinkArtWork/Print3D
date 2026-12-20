@@ -175,7 +175,9 @@ def _readiness(availability: Mapping[str, Any]) -> dict[str, tuple[bool, list[st
         if not tier_ok(route):
             missing.append(f"{ROUTE_INFO[route]['tool']} is not registered in the {tier} tier")
         if route == "parametric" and not scripting:
-            missing.append("no modelling engine is available; install build123d or put Sculta on PATH")
+            missing.append(
+                "no modelling engine is available; install build123d or put Sculta on PATH"
+            )
         if route in {"step", "hybrid"} and not cad:
             missing.append("build123d is not installed in the CAD interpreter")
         if route in {"blender", "mesh", "hybrid"} and not blender:

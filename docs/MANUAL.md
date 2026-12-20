@@ -691,7 +691,7 @@ print3d engines install sculta      # 全局安装或升级 sculta-3d（npm）
 print3d engines install freecad     # 不会自动安装：只给出下载地址的提示
 ```
 
-`print3d engines` 复用 `capabilities.engines` 的探针，并额外给出 `executable`（build123d 是解释器）与 `install`（可自动安装的引擎才有）。可自动安装/升级的只有两个引擎：`build123d`（`pip install --upgrade "build123d>=0.9,<1"`，只更新引擎、不动 Print3D 本身；当前解释器没有 pip 时改用 `uv pip install --python <python> --upgrade "build123d>=0.9,<1"`）和 `sculta`（`npm install --global sculta-3d`）。FreeCAD 是桌面应用：`print3d engines install freecad` 返回 `invalid_argument` 并给出下载地址；`cad.engines` 的第三方引擎也由各自的安装方式处理。**安装命令只在显式运行这条 CLI 时执行**——`print3d serve` 和任何 MCP 工具都不会自动安装软件。
+`print3d engines` 复用 `capabilities.engines` 的探针，并额外给出 `executable`（build123d 是解释器）与 `install`（可自动安装的引擎才有）。可自动安装/升级的只有两个引擎：`build123d`（`pip install --upgrade "build123d>=0.9,<0.15"`，只更新引擎、不动 Print3D 本身；当前解释器没有 pip 时改用 `uv pip install --python <python> --upgrade "build123d>=0.9,<0.15"`）和 `sculta`（`npm install --global sculta-3d`）。FreeCAD 是桌面应用：`print3d engines install freecad` 返回 `invalid_argument` 并给出下载地址；`cad.engines` 的第三方引擎也由各自的安装方式处理。**安装命令只在显式运行这条 CLI 时执行**——`print3d serve` 和任何 MCP 工具都不会自动安装软件。
 
 `print3d doctor` 在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
 

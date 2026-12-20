@@ -22,7 +22,7 @@ from .registry import Registry
 INSTALL_TIMEOUT_S = 900.0
 _OUTPUT_TAIL = 2000
 _FREECAD_URL = "https://www.freecad.org/downloads.php"
-_BUILD123D_SPEC = "build123d>=0.9,<1"  # mirrors [project.optional-dependencies].cad
+_BUILD123D_SPEC = "build123d>=0.9,<0.15"  # mirrors [project.optional-dependencies].cad
 
 
 def install_command(name: str) -> list[str] | None:
@@ -63,7 +63,9 @@ def startup_notice(loaded: LoadedConfig, registry: Registry) -> str | None:
     """One stderr line when no engine is usable; ``None`` otherwise."""
     if any(row["available"] for row in probe_engines(loaded, registry)):
         return None
-    return "Print3D: no modelling engine is available. Run `print3d engines` to see what is missing."
+    return (
+        "Print3D: no modelling engine is available. Run `print3d engines` to see what is missing."
+    )
 
 
 def install_engine(loaded: LoadedConfig, registry: Registry, name: str) -> dict[str, Any]:
