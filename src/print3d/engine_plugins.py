@@ -126,7 +126,11 @@ class ConfiguredEngine:
             }
         if len(source.encode("utf-8")) > script_policy.MAX_SCRIPT_BYTES:
             message = f"script is larger than {script_policy.MAX_SCRIPT_BYTES} bytes"
-            return {"ok": False, "errors": [{"severity": "error", "message": message}], "warnings": []}
+            return {
+                "ok": False,
+                "errors": [{"severity": "error", "message": message}],
+                "warnings": [],
+            }
         bounded = _call(
             self._command,
             _req("check", source=source),
@@ -135,13 +139,21 @@ class ConfiguredEngine:
         payload, error = _reply(bounded)
         if payload is None:
             message = f"{self.name} check failed: {error}"
-            return {"ok": False, "errors": [{"severity": "error", "message": message}], "warnings": []}
+            return {
+                "ok": False,
+                "errors": [{"severity": "error", "message": message}],
+                "warnings": [],
+            }
         errors = _issues(payload.get("errors"), "error")
         warnings = _issues(payload.get("warnings"), "warning")
         if not payload.get("ok") and not errors:
             message = str(payload.get("error") or f"{self.name} rejected the script")
             errors = [{"severity": "error", "message": message}]
-        return {"ok": bool(payload.get("ok")) and not errors, "errors": errors, "warnings": warnings}
+        return {
+            "ok": bool(payload.get("ok")) and not errors,
+            "errors": errors,
+            "warnings": warnings,
+        }
 
     def probe(self) -> dict[str, Any]:
         key = (self.name, tuple(self._command))
@@ -152,7 +164,11 @@ class ConfiguredEngine:
         try:
             bounded = _call(self._command, _req("probe"), timeout_s=_CONTROL_TIMEOUT_S)
         except OSError as exc:
-            record = {"available": False, "reason": f"could not start the engine: {exc}", "hint": None}
+            record = {
+                "available": False,
+                "reason": f"could not start the engine: {exc}",
+                "hint": None,
+            }
         else:
             payload, error = _reply(bounded)
             if payload is None:

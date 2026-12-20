@@ -32,8 +32,10 @@ dependencies = [
 [project.optional-dependencies]
 # Core install can serve, slice and print without a CAD kernel.  Parametric
 # modelling (model_build / cad run / model_drawing) needs the CAD extra.
+# build123d 0.15 drops OCP for nanocct; feature_worker/fit_worker still import
+# OCP directly, so stay on the 0.9 through 0.14 line until they are ported.
 cad = [
-  "build123d>=0.9,<1",
+  "build123d>=0.9,<0.15",
 ]
 # Blender is a system application, not a Python package.  The extra exists so
 # `pip install 'print3d[blender]'` stays a valid, documented install recipe;

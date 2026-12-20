@@ -65,17 +65,13 @@ def _stl_mesh_stats(path: Path) -> dict[str, Any] | None:
     parsed: list[tuple[tuple[float, float, float], ...]] | None = None
     if len(data) >= 84:
         triangles = struct.unpack_from("<I", data, 80)[0]
-        if (
-            0 < triangles <= MAX_STL_TRIANGLES
-            and len(data) == 84 + triangles * 50
-        ):
+        if 0 < triangles <= MAX_STL_TRIANGLES and len(data) == 84 + triangles * 50:
             parsed = []
             for index in range(triangles):
                 base = 84 + index * 50 + 12
                 parsed.append(
                     tuple(
-                        struct.unpack_from("<3f", data, base + corner * 12)
-                        for corner in range(3)
+                        struct.unpack_from("<3f", data, base + corner * 12) for corner in range(3)
                     )
                 )
     if parsed is None and data.lstrip().startswith(b"solid"):
