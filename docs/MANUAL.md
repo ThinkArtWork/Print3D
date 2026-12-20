@@ -233,6 +233,7 @@ system_status()     # 版本、工作区、任务计数；writes_performed: fals
 `capabilities` 里重点看：
 
 - `cad.available: true`：build123d 可用；
+- `engines[]`：已注册的建模引擎 —— `name`、`available`、`default`、`parametric`、`outputs`；`name` 就是 `model_write(..., engine=...)` 的可选值，默认是 `build123d`；
 - `providers.cloud[].ready`：云端生成是否配置了 key；`views` 是该 provider 支持的多视图视角（空表示不支持多视图）；
 - `targets`：切片目标是否解析到预设；
 - `printers`：打印机是否配置。
@@ -342,7 +343,7 @@ print3d cad run model.py --workdir /tmp/print3d-build
 - `model_build` 只构建指定版本，不创建新版本；
 - 想回到旧版本：`model_show(..., include_script=True)` 读出旧脚本，再 `model_write` 成一个新版本（保留历史），或直接用 `model_view(..., revision="v001")` 查看旧几何。
 
-同一个资产不要混用建模后端：`model_build` 建的是 `build123d` 资产，`blender_scene` 建的是 `blender` 资产，`generate_*` 建的是 `cloud` / `local` 资产。混用会报类型错误。
+同一个资产不要混用建模后端：`model_write` 默认创建 `build123d` 资产（传 `engine=` 可选别的建模引擎，见 5.7；一个资产固定用一个引擎），`blender_scene` 建的是 `blender` 资产，`generate_*` 建的是 `cloud` / `local` 资产。混用会报类型错误。
 
 ### 4.3 异步任务
 
@@ -382,6 +383,8 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 经验原则：**尺寸优先用 build123d，形状优先用 Blender/生成模型，生成模型必须 `mesh_fit` 或 `size_mm` 落到毫米。** 拿不准就先 `route`，不要靠“看起来复杂”猜。同一条路线连续两个 revision 卡在同一个检查上，或 spec 里根本没有可验的尺寸时，应该重新 `route` 换路线，而不是继续改脚本。
 
 ### 5.1 build123d：文字 → 参数化模型
+
+本节用默认的建模引擎 `build123d`（不写 `engine=`）；引擎相关见 5.7。
 
 脚本契约（`model_build` 会先做静态检查）：
 
@@ -628,6 +631,56 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 ```
 
 占位符：`{prompt}`、`{image}`、`{outdir}`、`{name}`、`{mode}`。`command` / `args` 可以是列表或字符串；字符串按 `shlex` 切分，不经过 shell。这是「用户信任本机命令」的边界，不要配置来路不明的脚本。
+
+### 5.7 建模引擎（`engine=`）
+
+`model_write` 保存的是某个**建模引擎**的脚本——真正在 `model_build` 里执行它的后端。本版内置以下引擎，5.1 的所有例子不用改（默认 `build123d`）：
+
+- `build123d`（默认）：参数化 B-rep（Python + OpenCascade），脚本规则见 5.1。
+- `sculta`（原 Forma）：外部无头多面体引擎。Sculta 脚本以毫米为单位，每个版本只产出一个 part；导出水密网格到 STL，以及用平面片回退的 STEP。它不能导入 STEP：对 `sculta` 资产传 `model_build(input=...)` 会被拒绝，要 STEP 输入就用 `build123d`。需要本机有 Sculta CLI：`npm install -g sculta-3d` 并让 `sculta` 在 PATH 中，或在 `config.json` 的 `cad.sculta_path` 填可执行文件路径。
+- `freecad`：FreeCAD 的无头 Python 引擎（`freecadcmd`）。脚本使用 FreeCAD 自带的模块（最常见是 `Part`），在毫米单位下定义 `build_part()` 并返回 Part 形状（也可以返回形状列表）。导出 `model.stl` / `model.step`，也支持 STEP 输入：`build_part()` 里用 `Part.read(INPUT_STEP)`。需要本机安装 FreeCAD（`freecadcmd --version` 可用）；macOS 会自动找 `/Applications/FreeCAD.app`，其他安装方式在 `config.json` 的 `cad.freecad_path` 填可执行文件路径。允许的 import：`FreeCAD`、`Part`、`Sketcher`、`Draft`、`Mesh`、`MeshPart`、`Import`、`ImportGui`、`PartDesign`、`BOPTools`、`math`；`build_part()` 必需，其余静态限制与 build123d 脚本相同（见 5.1）。注意 `Vector` 属于 `FreeCAD` 模块（`import FreeCAD as App; App.Vector(...)`），不在 `Part` 里。
+
+`capabilities.engines` 列出已注册引擎（默认引擎在前）：
+
+```json
+{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"]}
+{"name": "sculta", "available": false, "default": false, "parametric": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
+{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"]}
+```
+
+`reason`、`hint` 只在引擎不可用时出现。`route` 返回的 `availability` 多了一个 `engines`：本机此刻可运行的引擎名。
+
+- `model_write(script, name="cube", confirm="WRITE cube", engine="build123d")` 选择引擎。引擎名写在该版本的 `kind` 字段里，由 `model_write`、`model_build` 作为 `engine` 返回；`model_show` 的每条 revision 行也带 `engine`（非参数化版本就是它自己的 kind，例如 `blender` 或 `cloud`）。之后的 `model_write(asset_id=...)`、`model_build` 自动沿用该版本的引擎，不用再写 `engine=`。
+- 一个资产只属于一个引擎：用另一个引擎往同一资产写版本会报 `invalid_argument`，请新建资产。这样同一版本历史的评审口径保持一致。
+- 脚本语言和静态检查属于引擎：build123d 要求顶层 `from build123d import *`，只允许 import `build123d` 和 `math`（见 5.1）；其他引擎接受自己的源文件。
+- 构建之后与引擎无关：`model_build` 仍返回 `model.stl` / `model.step`（引擎能导出时）、`checks`、`validation`、`print_gate`、`viewer`；`model_measure`、`printability_check`、`slice`、打印机工具只认文件，不认引擎。
+- 未知的 `engine=` 返回 `adapter_unknown`，`details.available` 给出可选引擎。已注册但依赖缺失的引擎会以 `available: false` 留在 `capabilities.engines` 并带 `reason`、`hint`；脚本可以先存，`model_build` 会带着同样提示让该版本失败。
+
+引擎契约是 `print3d/engines.py` 里的 `Engine` 协议，引擎注册在适配器注册表的 `cad` 桶。内置引擎是该协议的 Python 实现；第三方引擎可以用 `cad.engines` 按 5.8 的 JSON 协议接入。不要和 `recipe(engine=...)`（配方种类：`cad` 或 `blender`）以及 `model_preview` 的 `engine` 字段（渲染器：`software-raster` 或 `blender-cycles`）混淆。
+
+### 5.8 配置声明第三方引擎（`cad.engines`）
+
+不用改 Print3D 源码：在 `config.json` 的 `cad.engines` 里声明一个外部命令，它就会和内置引擎一起出现在 `capabilities.engines`，用 `model_write(..., engine="mycad")` 调用。引擎可以是任何语言写的可执行程序，Print3D 通过子进程 + JSON 和它交互。
+
+```json
+{
+  "cad": {
+    "engines": {
+      "mycad": {"command": ["/absolute/path/to/mycad-bridge"], "parametric": true, "step_input": false}
+    }
+  }
+}
+```
+
+`command` 是 argv 列表（不经过 shell）；`parametric`、`step_input` 是能力声明（默认 `true` / `false`）；引擎名必须以小写字母开头、最多 32 个字符，且不能和内置引擎重名。Print3D 把请求写成一个临时 JSON 文件，执行 `<command...> <request.json>`，从 stdout 读取一个 JSON 对象（日志写 stderr）。每个请求都带 `"protocol": "print3d-engine/1"` 和 `"action"`：
+
+| action | 请求字段 | 期望的响应 / 副作用 |
+| --- | --- | --- |
+| `probe` | — | `{"available": true}`；不可用时 `{"available": false, "reason": "...", "hint": "..."}` |
+| `check` | `source`（源码文本） | `{"ok": true, "errors": [], "warnings": []}`；`errors` 非空会拒绝保存（元素可以是字符串或 `{"message": "..."}`） |
+| `build` | `source_path`、`workdir`、`input_step`（可为 `null`）、`timeout_s` | 把 STL 写到 `<workdir>/model.stl`（也可以写 `model.step`），再返回 `{"ok": true, "checks": {...}}` |
+
+`build` 失败时返回 `"ok": false`，可用 `error` / `hint` 说明原因；退出码非零、stdout 不是 JSON、或声称成功却没写 `model.stl` 都算失败。`step_input` 为 `false` 时给这个引擎传 `model_build(input=...)` 会被拒绝。源码上限 64KB 由 Print3D 统一把关；`check` 和 `probe` 各自有 15 秒超时。构建之后仍走同一套验收、`print_gate`、切片和打印流程。
 
 ---
 
@@ -1047,7 +1100,7 @@ provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_A
     "local": {}
   },
   "images": {"openai": {"adapter": "openai", "api_key_env": "OPENAI_API_KEY"}},
-  "cad": {"backend": "text2cad", "python": null, "timeout_s": 120},
+  "cad": {"backend": "text2cad", "python": null, "sculta_path": null, "freecad_path": null, "timeout_s": 120, "engines": {}},
   "render": {"backend": "blender_cli", "blender_path": null, "timeout_s": 300},
   "targets": {},
   "printers": []

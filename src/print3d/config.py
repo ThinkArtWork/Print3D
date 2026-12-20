@@ -73,12 +73,25 @@ class ImageProviderSettings(BaseModel):
     api_key_env: str = "OPENAI_API_KEY"
 
 
+class EngineSettings(BaseModel):
+    """An external modelling engine: one command speaking the engine JSON protocol."""
+
+    model_config = ConfigDict(extra="allow")
+
+    command: list[str] = Field(min_length=1)
+    parametric: bool = True
+    step_input: bool = False
+
+
 class CadSettings(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     backend: str = "text2cad"
     python: str | None = None
+    sculta_path: str | None = None
+    freecad_path: str | None = None
     timeout_s: float = Field(default=120.0, gt=1, le=600)
+    engines: dict[str, EngineSettings] = Field(default_factory=dict)
 
 
 class RenderSettings(BaseModel):

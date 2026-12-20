@@ -8,9 +8,12 @@ what is available, so an agent can recover without guessing.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .errors import AdapterUnknown, InvalidArgument
+
+if TYPE_CHECKING:
+    from .config import LoadedConfig
 
 KINDS: tuple[str, ...] = (
     "provider.cloud",
@@ -89,14 +92,20 @@ class Registry:
         return sum(len(bucket) for bucket in self._items.values())
 
 
-def builtin_registry() -> Registry:
-    """A registry with every adapter that ships in this build."""
+def builtin_registry(loaded: LoadedConfig | None = None) -> Registry:
+    """A registry with every adapter that ships plus config-declared engines."""
+    from .engines import register_adapters as register_engines
     from .images import generator_from_config
     from .printers import register_adapters as register_printers
     from .slicers import register_adapters as register_slicers
 
     registry = Registry()
     registry.register("image", "openai", generator_from_config)
+    register_engines(registry)
     register_printers(registry)
     register_slicers(registry)
+    if loaded is not None:
+        from .engine_plugins import register_configured_engines
+
+        register_configured_engines(registry, loaded)
     return registry

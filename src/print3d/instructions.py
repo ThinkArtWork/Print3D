@@ -19,7 +19,8 @@ Start with `capabilities` (backends, slicers, printers; print3d:// mirrors it);
 geometry: it picks parametric, Blender, mesh or hybrid from the shape,
 acceptance (measurement vs resemblance) and host.
 
-1. Parametric: `model_write` (confirm "WRITE <name>") stores build123d;
+1. Parametric: `model_write` (confirm "WRITE <name>") stores a modelling-engine
+   script (engine=, default build123d; capabilities.engines lists them);
    `model_build` (confirm "BUILD <asset_id>") returns checks, `print_gate` and
    spec validation; fix and write a new revision.
 2. Blender: `blender_scene(action="build", script=... or ops=[...],
