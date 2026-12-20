@@ -114,11 +114,7 @@ class ConfiguredEngine:
         self.name = name
         self._command = list(settings.command)
         self.info = EngineInfo(
-            name=name,
-            label=name,
-            description="External modelling engine declared in config.json (cad.engines).",
-            parametric=settings.parametric,
-            step_input=settings.step_input,
+            name=name, parametric=settings.parametric, step_input=settings.step_input
         )
 
     def check(self, source: str) -> dict[str, Any]:

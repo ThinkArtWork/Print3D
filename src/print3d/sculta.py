@@ -183,16 +183,7 @@ def _observation(stdout: str) -> dict[str, Any] | None:
 class ScultaEngine:
     """The external polyhedral engine, driven through the ``sculta`` CLI."""
 
-    info = EngineInfo(
-        name=ENGINE,
-        label="Sculta polyhedral script",
-        description=(
-            "Sculta-Pipe script in millimetres with one part; exports a watertight "
-            "polyhedral mesh to STL and STEP. Does not import STEP."
-        ),
-        parametric=False,
-        step_input=False,
-    )
+    info = EngineInfo(name=ENGINE, parametric=False, step_input=False)
 
     def __init__(self, cfg: LoadedConfig) -> None:
         self._cfg = cfg

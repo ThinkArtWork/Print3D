@@ -10,8 +10,7 @@ config::
 An engine exposes:
 
 ``info``
-    Static :class:`EngineInfo`: name, label, description, outputs, parametric,
-    step_input.
+    Static :class:`EngineInfo`: name, outputs, parametric, step_input.
 ``check(source)``
     The static gate that runs before a source is stored or executed.  Returns
     the same shape as :func:`print3d.script_policy.summarise`:
@@ -24,8 +23,9 @@ An engine exposes:
     :class:`print3d.cad.RunResult` whose artifacts point at ``model.stl`` (and
     ``model.step`` when the engine can export it).
 
-build123d is the default engine; ``sculta`` is the second, external engine.
-Calls without ``engine=`` behave exactly as they did before engines existed.
+build123d is the default engine; ``sculta`` and ``freecad`` are bundled
+integrations, and ``cad.engines`` adds subprocess engines.  Calls without
+``engine=`` behave exactly as they did before engines existed.
 """
 
 from __future__ import annotations
@@ -47,8 +47,6 @@ class EngineInfo:
     """Static, cheap-to-read facts about a modelling engine."""
 
     name: str
-    label: str
-    description: str
     outputs: tuple[str, ...] = ("stl", "step")
     parametric: bool = True
     step_input: bool = True
@@ -74,14 +72,7 @@ class Engine(Protocol):
 class Build123dEngine:
     """The built-in parametric engine: a build123d script on OpenCascade."""
 
-    info = EngineInfo(
-        name="build123d",
-        label="build123d parametric script (OpenCascade)",
-        description=(
-            "Python script with PARAMS (mm) and build_part(); exports STL and STEP. "
-            "Only build123d and math are importable."
-        ),
-    )
+    info = EngineInfo(name="build123d")
 
     def __init__(self, cfg: LoadedConfig) -> None:
         self._cfg = cfg
