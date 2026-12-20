@@ -643,12 +643,12 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 `capabilities.engines` 列出已注册引擎（默认引擎在前）：
 
 ```json
-{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"]}
+{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"], "version": "0.13.0"}
 {"name": "sculta", "available": false, "default": false, "parametric": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
-{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"]}
+{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"], "version": "26.3.0"}
 ```
 
-`reason`、`hint` 只在引擎不可用时出现。`route` 返回的 `availability` 多了一个 `engines`：本机此刻可运行的引擎名。
+可用的引擎带 `version`（引擎报告的版本）；`reason`、`hint` 只在引擎不可用时出现。`route` 返回的 `availability` 多了一个 `engines`：本机此刻可运行的引擎名。
 
 - `model_write(script, name="cube", confirm="WRITE cube", engine="build123d")` 选择引擎。引擎名写在该版本的 `kind` 字段里，由 `model_write`、`model_build` 作为 `engine` 返回；`model_show` 的每条 revision 行也带 `engine`（非参数化版本就是它自己的 kind，例如 `blender` 或 `cloud`）。之后的 `model_write(asset_id=...)`、`model_build` 自动沿用该版本的引擎，不用再写 `engine=`。
 - 一个资产只属于一个引擎：用另一个引擎往同一资产写版本会报 `invalid_argument`，请新建资产。这样同一版本历史的评审口径保持一致。
@@ -681,6 +681,19 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 | `build` | `source_path`、`workdir`、`input_step`（可为 `null`）、`timeout_s` | 把 STL 写到 `<workdir>/model.stl`（也可以写 `model.step`），再返回 `{"ok": true, "checks": {...}}` |
 
 `build` 失败时返回 `"ok": false`，可用 `error` / `hint` 说明原因；退出码非零、stdout 不是 JSON、或声称成功却没写 `model.stl` 都算失败。`step_input` 为 `false` 时给这个引擎传 `model_build(input=...)` 会被拒绝。源码上限 64KB 由 Print3D 统一把关；`check` 和 `probe` 各自有 15 秒超时。构建之后仍走同一套验收、`print_gate`、切片和打印流程。
+
+### 5.9 查看、安装和升级引擎
+
+```bash
+print3d engines                     # 引擎状态：版本、可执行文件、安装命令（JSON）
+print3d engines install build123d   # 安装或升级 build123d（pip 或 uv）
+print3d engines install sculta      # 全局安装或升级 sculta-3d（npm）
+print3d engines install freecad     # 不会自动安装：只给出下载地址的提示
+```
+
+`print3d engines` 复用 `capabilities.engines` 的探针，并额外给出 `executable`（build123d 是解释器）与 `install`（可自动安装的引擎才有）。可自动安装/升级的只有两个引擎：`build123d`（`pip install --upgrade "build123d>=0.9,<1"`，只更新引擎、不动 Print3D 本身；当前解释器没有 pip 时改用 `uv pip install --python <python> --upgrade "build123d>=0.9,<1"`）和 `sculta`（`npm install --global sculta-3d`）。FreeCAD 是桌面应用：`print3d engines install freecad` 返回 `invalid_argument` 并给出下载地址；`cad.engines` 的第三方引擎也由各自的安装方式处理。**安装命令只在显式运行这条 CLI 时执行**——`print3d serve` 和任何 MCP 工具都不会自动安装软件。
+
+`print3d doctor` 在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
 
 ---
 
@@ -1232,6 +1245,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 | --- | --- |
 | `print3d init [--workspace DIR] [--force]` | 创建工作区与默认配置 |
 | `print3d capabilities` | 能力报告（JSON） |
+| `print3d engines [list\|install <name>]` | 查看引擎状态；显式安装或升级 build123d / sculta |
 | `print3d status` | 系统状态（JSON） |
 | `print3d config` | 生效配置（密钥脱敏） |
 | `print3d tools [--tier core\|standard\|all]` | 已注册 MCP 工具（JSON） |

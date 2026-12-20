@@ -106,6 +106,34 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_engines(args: argparse.Namespace) -> int:
+    from .engine_setup import engine_rows, install_engine
+    from .errors import InvalidArgument
+
+    _, loaded, _ = _load(args)
+    registry = builtin_registry(loaded)
+    if getattr(args, "engines_action", None) == "install":
+        if not args.name:
+            raise InvalidArgument(
+                "`print3d engines install` needs an engine name",
+                hint="Run `print3d engines` to see the available engines.",
+            )
+        report = install_engine(loaded, registry, args.name)
+    else:
+        report = {
+            "ok": True,
+            "writes_performed": False,
+            "engines": engine_rows(loaded, registry),
+            "hint": (
+                "Install or upgrade with `print3d engines install <name>` "
+                "(build123d or sculta). FreeCAD is installed separately from "
+                "https://www.freecad.org/downloads.php."
+            ),
+        }
+    _print_json(report)
+    return 0 if report["ok"] else 1
+
+
 def cmd_install_mcp(args: argparse.Namespace) -> int:
     from .install import install, plan_clients
 
@@ -527,10 +555,26 @@ def build_parser() -> argparse.ArgumentParser:
     p = _command(
         sub,
         "doctor",
-        "check Python, workspace, CAD, Blender, slicer and printers",
+        "check Python, workspace, CAD, other engines, Blender, slicer and printers",
         cmd_doctor,
         [common],
     )
+
+    p = _command(
+        sub,
+        "engines",
+        "list modelling engines, or install/upgrade one (JSON)",
+        cmd_engines,
+        [common],
+    )
+    p.add_argument(
+        "engines_action",
+        nargs="?",
+        choices=("list", "install"),
+        default="list",
+        help="list engine status (default) or install/upgrade an engine",
+    )
+    p.add_argument("name", nargs="?", help="engine name for `install`")
 
     p = _command(
         sub,

@@ -90,6 +90,29 @@ def _render_check(render: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _engines_check(caps: dict[str, Any]) -> list[dict[str, Any]]:
+    """One check per optional engine: a missing engine is a warning, not a failure."""
+
+    checks: list[dict[str, Any]] = []
+    for engine in caps.get("engines") or []:
+        name = engine["name"]
+        if name == "build123d":
+            continue  # the "cad" check above covers the default engine
+        if engine["available"]:
+            version = engine.get("version")
+            checks.append(_check(f"engine:{name}", PASS, f"{name} {version}".strip()))
+        else:
+            checks.append(
+                _check(
+                    f"engine:{name}",
+                    WARN,
+                    engine.get("reason") or f"{name} is unavailable",
+                    fix=engine.get("hint"),
+                )
+            )
+    return checks
+
+
 def _targets_check(loaded: LoadedConfig, caps: dict[str, Any]) -> list[dict[str, Any]]:
     slicers = caps.get("slicers") or []
     if not slicers:
@@ -192,6 +215,7 @@ def run_doctor(
         _cad_check(caps["cad"]),
         _render_check(caps["render"]),
     ]
+    checks.extend(_engines_check(caps))
     checks.extend(_targets_check(loaded, caps))
     checks.extend(_printers_check(caps))
 

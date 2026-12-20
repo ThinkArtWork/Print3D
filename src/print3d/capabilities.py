@@ -534,8 +534,18 @@ def build_capabilities(
     }
 
 
-def probe_engines(loaded: LoadedConfig, registry: Registry) -> list[dict[str, Any]]:
-    """Every registered modelling engine, the default one first."""
+def probe_engines(
+    loaded: LoadedConfig,
+    registry: Registry,
+    *,
+    detail: bool = False,
+) -> list[dict[str, Any]]:
+    """Every registered modelling engine, the default one first.
+
+    Available engines carry the version they report.  Unavailable ones carry
+    the reason and hint instead.  ``detail`` is for the CLI report only: it
+    also includes the executable (or interpreter) path.
+    """
     out: list[dict[str, Any]] = []
     names = sorted(registry.names("cad"), key=lambda name: (name != DEFAULT_ENGINE, name))
     for name in names:
@@ -549,10 +559,18 @@ def probe_engines(loaded: LoadedConfig, registry: Registry) -> list[dict[str, An
             "parametric": bool(info.parametric),
             "outputs": list(info.outputs),
         }
-        if not entry["available"]:
+        if entry["available"]:
+            version = probe.get("version") or probe.get("build123d")
+            if version:
+                entry["version"] = str(version)
+        else:
             for key in ("reason", "hint"):
                 if probe.get(key):
                     entry[key] = probe[key]
+        if detail:
+            executable = probe.get("executable") or probe.get("interpreter")
+            if executable:
+                entry["executable"] = str(executable)
         out.append(entry)
     return out
 
