@@ -24,6 +24,7 @@ from typing import Any
 from . import __version__, processes
 from .cloud import multiview_slots
 from .config import LoadedConfig, Secrets
+from .engines import DEFAULT_ENGINE
 from .jobs import JobStore
 from .registry import Registry
 from .slicers import normalise_slicer
@@ -66,7 +67,6 @@ _blender_identities: dict[str | None, tuple[Any, ...]] = {}
 def _cache_get(
     cache: OrderedDict[tuple[Any, ...], tuple[float, Any]],
     key: tuple[Any, ...],
-    ttl: float,
 ) -> Any:
     with _cache_lock:
         try:
@@ -169,6 +169,15 @@ def reset_capability_caches() -> None:
         _cad_version_cache.clear()
         _blender_identities.clear()
     _clear_blender_version_cache()
+    from .sculta import clear_sculta_caches
+
+    clear_sculta_caches()
+    from .freecad import clear_freecad_caches
+
+    clear_freecad_caches()
+    from .engine_plugins import clear_configured_engine_caches
+
+    clear_configured_engine_caches()
 
 
 def probe_providers(cfg: LoadedConfig, secrets: Secrets) -> dict[str, Any]:
@@ -270,7 +279,7 @@ def _build123d_version(python: str | None) -> tuple[str | None, str]:
     if not python:
         return _build123d_version_here()
     key = _interpreter_identity(python)
-    cached = _cache_get(_cad_version_cache, key, _CAD_VERSION_TTL_S)
+    cached = _cache_get(_cad_version_cache, key)
     if cached is not _CACHE_MISS:
         return cached
     result = _probe_build123d_version(python)
@@ -407,7 +416,7 @@ def probe_readiness(
     key = _config_identity(loaded)
     cached = _CACHE_MISS
     if key is not None:
-        cached = _cache_get(_readiness_cache, key, _READINESS_TTL_S)
+        cached = _cache_get(_readiness_cache, key)
     if cached is not _CACHE_MISS:
         snapshot = dict(cached)
         # Provider readiness is cheap and env-sensitive (a key can appear in the
@@ -491,6 +500,7 @@ def build_capabilities(
     providers = probe_providers(loaded, secrets)
     images = probe_images(loaded, secrets)
     cad = probe_cad(loaded)
+    engines = probe_engines(loaded, registry)
     render = probe_render(loaded)
     slicers = probe_slicers(loaded, registry)
     printers = probe_printers(loaded, registry)
@@ -501,6 +511,7 @@ def build_capabilities(
         "providers": providers,
         "images": images,
         "cad": cad,
+        "engines": engines,
         "render": render,
         "slicers": slicers,
         "printers": printers,
@@ -521,6 +532,29 @@ def build_capabilities(
         },
         "warnings": loaded.warnings,
     }
+
+
+def probe_engines(loaded: LoadedConfig, registry: Registry) -> list[dict[str, Any]]:
+    """Every registered modelling engine, the default one first."""
+    out: list[dict[str, Any]] = []
+    names = sorted(registry.names("cad"), key=lambda name: (name != DEFAULT_ENGINE, name))
+    for name in names:
+        engine = registry.create("cad", name, cfg=loaded)
+        info = engine.info
+        probe = engine.probe()
+        entry: dict[str, Any] = {
+            "name": info.name,
+            "available": bool(probe.get("available")),
+            "default": name == DEFAULT_ENGINE,
+            "parametric": bool(info.parametric),
+            "outputs": list(info.outputs),
+        }
+        if not entry["available"]:
+            for key in ("reason", "hint"):
+                if probe.get(key):
+                    entry[key] = probe[key]
+        out.append(entry)
+    return out
 
 
 def build_system_status(

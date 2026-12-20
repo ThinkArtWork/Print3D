@@ -141,18 +141,22 @@ _ROUTE_TOOL_TIER: dict[str, str] = {
 
 def _normalise_availability(value: Mapping[str, Any] | None) -> dict[str, Any]:
     raw = dict(value or {})
-    return {
+    out: dict[str, Any] = {
         "cad": bool(raw.get("cad")),
         "blender": bool(raw.get("blender")),
         "cloud": [str(item) for item in raw.get("cloud") or []],
         "tier": str(raw.get("tier") or "all"),
     }
+    if "engines" in raw:
+        out["engines"] = [str(item) for item in raw.get("engines") or []]
+    return out
 
 
 def _readiness(availability: Mapping[str, Any]) -> dict[str, tuple[bool, list[str]]]:
     """Route -> (runnable here, what is missing).  Ordered as :data:`ROUTES`."""
 
     cad = bool(availability["cad"])
+    scripting = cad or bool(availability.get("engines"))
     blender = bool(availability["blender"])
     cloud = list(availability["cloud"])
     tier = str(availability["tier"])
@@ -170,7 +174,9 @@ def _readiness(availability: Mapping[str, Any]) -> dict[str, tuple[bool, list[st
         missing: list[str] = []
         if not tier_ok(route):
             missing.append(f"{ROUTE_INFO[route]['tool']} is not registered in the {tier} tier")
-        if route in {"parametric", "step", "hybrid"} and not cad:
+        if route == "parametric" and not scripting:
+            missing.append("no modelling engine is available; install build123d or put Sculta on PATH")
+        if route in {"step", "hybrid"} and not cad:
             missing.append("build123d is not installed in the CAD interpreter")
         if route in {"blender", "mesh", "hybrid"} and not blender:
             missing.append("Blender 4.2+ was not found")
@@ -536,7 +542,9 @@ def family(record: Mapping[str, Any]) -> str:
         return "mesh"
     if modeler == "blender" or kind == "blender":
         return "blender"
-    if modeler in {"mcp-client", ""} and kind in {"build123d", ""}:
+    if modeler in {"mcp-client", ""}:
+        # model_write stores the engine name in ``kind``; every modelling engine
+        # builds the script-editable parametric family (build123d, Sculta, ...).
         return "parametric"
     return kind or modeler or "unknown"
 

@@ -208,6 +208,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         revisions = [
             {
                 "revision": item.get("revision"),
+                "engine": item.get("kind") or manifest.get("kind") or "build123d",
                 "created_at": item.get("created_at"),
                 "checks": item.get("checks", {}),
                 "build_ok": (item.get("build") or {}).get("ok"),

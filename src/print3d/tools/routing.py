@@ -6,7 +6,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..capabilities import probe_readiness
+from ..capabilities import probe_engines, probe_readiness
 from ..errors import InvalidArgument
 from ..routing import ACCEPTANCE, REFERENCES, ROUTES, SCHEMA, decide
 from ..runtime import Runtime, tool_error
@@ -22,11 +22,18 @@ def availability(rt: Runtime) -> dict[str, Any]:
     """
 
     readiness = probe_readiness(rt.loaded, rt.secrets)
+    registry = getattr(rt, "registry", None)
+    engines = (
+        [item["name"] for item in probe_engines(rt.loaded, registry) if item["available"]]
+        if registry is not None
+        else []
+    )
     return {
         "cad": readiness["cad"],
         "blender": readiness["blender"],
         "cloud": list(readiness["cloud"]),
         "tier": str(getattr(rt, "tier", "all")),
+        "engines": engines,
     }
 
 

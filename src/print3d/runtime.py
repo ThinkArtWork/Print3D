@@ -65,7 +65,7 @@ class Runtime:
             loaded=loaded,
             secrets=secrets,
             store=store,
-            registry=registry or builtin_registry(),
+            registry=registry or builtin_registry(loaded),
             runner=JobRunner(store),
             startup_recovery=recovery,
         )

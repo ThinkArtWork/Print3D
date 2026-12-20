@@ -233,6 +233,7 @@ system_status()     # version, workspace, job counts; writes_performed: false
 In `capabilities`, look mainly at:
 
 - `cad.available: true`: build123d is available;
+- `engines[]`: registered modelling engines — `name`, `available`, `default`, `parametric`, `outputs`; `name` is the value for `model_write(..., engine=...)`. `build123d` is the default;
 - `providers.cloud[].ready`: whether cloud generation has a key configured; `views` lists the multi-view angles that provider accepts (empty means no multi-view);
 - `targets`: whether slicing targets resolve to presets;
 - `printers`: whether printers are configured.
@@ -342,7 +343,7 @@ It writes `model.stl` / `model.step` into `/tmp/print3d-build` and prints the sa
 - `model_build` only builds the given revision; it does not create a new one;
 - To go back to an old revision: read the old script with `model_show(..., include_script=True)` and `model_write` it as a new revision (history preserved), or just look at the old geometry with `model_view(..., revision="v001")`.
 
-Do not mix modelling backends within one asset: `model_build` creates `build123d` assets, `blender_scene` creates `blender` assets, and `generate_*` creates `cloud` / `local` assets. Mixing them raises a type error.
+Do not mix modelling backends within one asset: `model_write` creates a `build123d` asset by default (pass `engine=` for another modelling engine — see 5.7 — and the asset keeps that engine), `blender_scene` creates `blender` assets, and `generate_*` creates `cloud` / `local` assets. Mixing them raises a type error.
 
 ### 4.3 Async jobs
 
@@ -382,6 +383,8 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 Rule of thumb: **dimensions first → build123d; shape first → Blender or a generation model; a generated model must land in millimetres via `mesh_fit` or `size_mm`.** If you are unsure, call `route` instead of guessing from "this looks complex". If two consecutive revisions of one asset fail the same check, or the spec has no dimension that can be validated, re-run `route` and change the route instead of patching the script again.
 
 ### 5.1 build123d: text → parametric model
+
+This section uses the default modelling engine, `build123d` (`engine=` omitted); see 5.7 for engines.
 
 The script contract (`model_build` runs static checks first):
 
@@ -628,6 +631,56 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 ```
 
 Placeholders: `{prompt}`, `{image}`, `{outdir}`, `{name}`, `{mode}`. `command` / `args` may be lists or strings; strings are split with `shlex` and never go through a shell. This is the "you trust local commands" boundary: do not configure scripts of unknown origin.
+
+### 5.7 Modelling engines (`engine=`)
+
+`model_write` stores a script for a **modelling engine** — the backend that executes it in `model_build`. This build ships the following engines and every example in 5.1 works unchanged (the default is `build123d`):
+
+- `build123d` (default): parametric B-rep (Python + OpenCascade); script rules are in 5.1.
+- `sculta` (formerly Forma): an external headless polyhedral engine. A Sculta script is in millimetres and must produce one part per revision; it exports a watertight mesh to STL and a planar-facet fallback to STEP. It does not import STEP: passing `model_build(input=...)` for a `sculta` asset is rejected; use `build123d` when you need STEP input. Requires a local Sculta CLI: `npm install -g sculta-3d` with `sculta` on PATH, or set `cad.sculta_path` in `config.json` to the executable.
+- `freecad`: FreeCAD's headless Python engine (`freecadcmd`). A script uses FreeCAD's own modules (most often `Part`), works in millimetres and defines `build_part()` returning a Part shape (or a list of shapes). It exports `model.stl` / `model.step` and also accepts STEP input: use `Part.read(INPUT_STEP)` inside `build_part()`. Requires a local FreeCAD (`freecadcmd --version` working); on macOS `/Applications/FreeCAD.app` is found automatically, otherwise set `cad.freecad_path` in `config.json` to the executable. Allowed imports: `FreeCAD`, `Part`, `Sketcher`, `Draft`, `Mesh`, `MeshPart`, `Import`, `ImportGui`, `PartDesign`, `BOPTools`, `math`; `build_part()` is required and the other static limits match build123d scripts (see 5.1). Note that `Vector` comes from the `FreeCAD` module (`import FreeCAD as App; App.Vector(...)`), not `Part.Vector`.
+
+`capabilities.engines` lists the registered engines (default first):
+
+```json
+{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"]}
+{"name": "sculta", "available": false, "default": false, "parametric": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
+{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"]}
+```
+
+`reason` and `hint` appear only when the engine is unavailable. The `availability` block of `route` includes `engines`, the engine names runnable on this machine right now.
+
+- `model_write(script, name="cube", confirm="WRITE cube", engine="build123d")` picks the engine. The name is stored on the revision (`kind`) and returned as `engine` by `model_write` and `model_build`; every `model_show` revision row also carries `engine` (for non-parametric revisions it is that revision's kind, e.g. `blender` or `cloud`). Later `model_write(asset_id=...)` and `model_build` calls use that revision's engine — you do not repeat `engine=`.
+- One asset belongs to one engine: a revision written with another engine is refused with `invalid_argument`; start a new asset instead. This keeps reviews within one revision history comparable.
+- The engine owns its script language and static gate: build123d requires a top-level `from build123d import *` and allows only `build123d` and `math` (see 5.1); another engine accepts its own source.
+- Everything after the build is engine-neutral: `model_build` still returns `model.stl` / `model.step` (when the engine exports it), `checks`, `validation`, `print_gate`, `viewer`; `model_measure`, `printability_check`, `slice` and the printer tools work on the files, not on the engine.
+- An unknown `engine=` returns `adapter_unknown` with `details.available`. A registered engine whose dependency is missing stays in `capabilities.engines` with `available: false`, `reason` and `hint`; you can still store a script for it, but `model_build` fails that revision with the same hint.
+
+The engine contract is the `Engine` protocol in `print3d/engines.py`; engines are registered in the `cad` bucket of the adapter registry. The built-in engines implement that protocol in Python; third-party engines join through `cad.engines` using the JSON protocol in 5.8. Do not confuse this with `recipe(engine=...)` (a recipe kind: `cad` or `blender`) or the `engine` field of `model_preview` (the renderer: `software-raster` or `blender-cycles`).
+
+### 5.8 Config-declared third-party engines (`cad.engines`)
+
+No Print3D source change is needed: declare an external command under `cad.engines` in `config.json` and it joins the built-in engines in `capabilities.engines`; call it with `model_write(..., engine="mycad")`. An engine can be an executable written in any language; Print3D talks to it through a subprocess and JSON.
+
+```json
+{
+  "cad": {
+    "engines": {
+      "mycad": {"command": ["/absolute/path/to/mycad-bridge"], "parametric": true, "step_input": false}
+    }
+  }
+}
+```
+
+`command` is an argv list (no shell); `parametric` and `step_input` are capability declarations (defaults `true` / `false`); a name starts with a lowercase letter and is at most 32 characters, and cannot shadow a built-in engine. Print3D writes each request to a temporary JSON file and runs `<command...> <request.json>`, reading one JSON object from stdout (logs go to stderr). Every request carries `"protocol": "print3d-engine/1"` and `"action"`:
+
+| action | request fields | expected response / side effect |
+| --- | --- | --- |
+| `probe` | — | `{"available": true}`, or `{"available": false, "reason": "...", "hint": "..."}` |
+| `check` | `source` (the source text) | `{"ok": true, "errors": [], "warnings": []}`; non-empty `errors` rejects the save (items may be strings or `{"message": "..."}`) |
+| `build` | `source_path`, `workdir`, `input_step` (nullable), `timeout_s` | write STL to `<workdir>/model.stl` (optionally also `model.step`), then return `{"ok": true, "checks": {...}}` |
+
+A failed `build` returns `"ok": false` and may explain with `error` / `hint`; a non-zero exit, non-JSON stdout, or success without `model.stl` is a failure. Passing `model_build(input=...)` to an engine with `step_input: false` is rejected. Print3D enforces a 64KB source cap for every engine; `check` and `probe` each have a 15-second timeout. After the build, the same validation, `print_gate`, slicing and printing flow applies.
 
 ---
 
@@ -1047,7 +1100,7 @@ Provider key resolution order: the variable named by `api_key_env` → `PRINT3D_
     "local": {}
   },
   "images": {"openai": {"adapter": "openai", "api_key_env": "OPENAI_API_KEY"}},
-  "cad": {"backend": "text2cad", "python": null, "timeout_s": 120},
+  "cad": {"backend": "text2cad", "python": null, "sculta_path": null, "freecad_path": null, "timeout_s": 120, "engines": {}},
   "render": {"backend": "blender_cli", "blender_path": null, "timeout_s": 300},
   "targets": {},
   "printers": []

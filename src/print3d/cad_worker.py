@@ -44,7 +44,7 @@ def _load_module(path: Path, input_step: Path | None = None) -> Any:
 
 
 def _stl_mesh_stats(path: Path) -> dict[str, Any] | None:
-    """Watertightness from the exported binary STL, without extra dependencies.
+    """Watertightness from the exported binary or ASCII STL, without extra dependencies.
 
     A printable mesh has every edge shared by exactly two triangles.  We quantise
     vertices to 0.1 µm before counting, which removes float noise from the CAD
@@ -62,23 +62,51 @@ def _stl_mesh_stats(path: Path) -> dict[str, Any] | None:
         data = path.read_bytes()
     except OSError:
         return None
-    if len(data) < 84:
+    parsed: list[tuple[tuple[float, float, float], ...]] | None = None
+    if len(data) >= 84:
+        triangles = struct.unpack_from("<I", data, 80)[0]
+        if (
+            0 < triangles <= MAX_STL_TRIANGLES
+            and len(data) == 84 + triangles * 50
+        ):
+            parsed = []
+            for index in range(triangles):
+                base = 84 + index * 50 + 12
+                parsed.append(
+                    tuple(
+                        struct.unpack_from("<3f", data, base + corner * 12)
+                        for corner in range(3)
+                    )
+                )
+    if parsed is None and data.lstrip().startswith(b"solid"):
+        # FreeCAD's exportStl writes ASCII by default. Each facet has three
+        # "vertex x y z" lines; anything else is malformed or truncated.
+        parsed = []
+        vertices: list[tuple[float, float, float]] = []
+        for line in data.splitlines():
+            parts = line.split()
+            if parts[:1] != [b"vertex"]:
+                continue
+            if len(parts) != 4:
+                return None
+            try:
+                vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            except ValueError:
+                return None
+            if len(vertices) == 3:
+                parsed.append(tuple(vertices))
+                vertices.clear()
+        if vertices or not parsed or len(parsed) > MAX_STL_TRIANGLES:
+            return None
+    if not parsed:
         return None
-    triangles = struct.unpack_from("<I", data, 80)[0]
-    if triangles == 0 or triangles > MAX_STL_TRIANGLES:
-        return None
-    if len(data) != 84 + triangles * 50:  # ASCII STL or truncated file
-        return None
+    triangles = len(parsed)
 
     edges: dict[tuple[tuple[float, float, float], tuple[float, float, float]], int] = {}
     degenerate = 0
     used = 0
-    for index in range(triangles):
-        base = 84 + index * 50 + 12
-        points = []
-        for corner in range(3):
-            x, y, z = struct.unpack_from("<3f", data, base + corner * 12)
-            points.append((round(x, 4), round(y, 4), round(z, 4)))
+    for triangle in parsed:
+        points = [(round(x, 4), round(y, 4), round(z, 4)) for x, y, z in triangle]
         if len(set(points)) < 3:
             degenerate += 1
             continue

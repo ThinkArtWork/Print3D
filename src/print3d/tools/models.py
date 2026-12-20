@@ -15,8 +15,8 @@ from mcp.server.fastmcp import FastMCP
 
 from ..assets import INPUT_STEP, AssetStore, validate_asset_id, validate_name
 from ..blender import blender_version, run_blender
-from ..cad import run_script
 from ..drawing import run_drawing
+from ..engines import DEFAULT_ENGINE, resolve_engine
 from ..errors import (
     InvalidArgument,
     NotFound,
@@ -36,7 +36,6 @@ from ..preview import render_views
 from ..render import RenderSpec, render_spec
 from ..routing import normalise_route, route_check
 from ..runtime import Runtime
-from ..script_policy import check_script, summarise
 from ..viewer import (
     viewer_alias_path,
 )
@@ -399,10 +398,11 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_write",
         description=(
-            "Store a build123d script as a new revision (nothing runs). Contract: PARAMS in mm,"
-            " base z=0, build_part() returns one solid. name= creates, asset_id= appends;"
-            " spec/reference/images/mask/route recorded. WRITES files: confirm='WRITE <name>'"
-            " or 'WRITE <asset_id>', then model_build."
+            "Store a modelling-engine script as a new revision (nothing runs). engine= picks the"
+            " engine (default build123d; capabilities.engines lists them). build123d contract:"
+            " PARAMS in mm, base z=0, build_part() returns one solid. name= creates, asset_id="
+            " appends; spec/reference/images/mask/route recorded. WRITES files:"
+            " confirm='WRITE <name>' or 'WRITE <asset_id>', then model_build."
         ),
     )
     def model_write(
@@ -417,6 +417,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
         mask: str = "",
         route: dict[str, Any] | None = None,
         images: list[Any] | None = None,
+        engine: str = "build123d",
     ) -> dict[str, Any]:
         target = asset_id or name
         expected = f"WRITE {target}"
@@ -426,6 +427,8 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 "script must not be empty",
                 hint="Send the complete Python source of model.py.",
             )
+        engine_name = str(engine or DEFAULT_ENGINE).strip() or DEFAULT_ENGINE
+        engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
         try:
             route_record = normalise_route(route)
         except ValueError as exc:
@@ -445,7 +448,16 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             name = validate_name(name)
             manifest = None
 
-        checks = summarise(check_script(script))
+        if manifest is not None:
+            owner = str(manifest.get("kind") or DEFAULT_ENGINE)
+            if owner != engine_name:
+                raise InvalidArgument(
+                    f"Asset {asset_id} was created with engine {owner!r};"
+                    f" start a new asset for {engine_name!r}",
+                    hint="An asset keeps one modelling engine so its revisions stay comparable.",
+                )
+
+        checks = engine_impl.check(script)
         if not checks["ok"]:
             raise InvalidArgument(
                 "The script failed Print3D's safety checks; nothing was stored",
@@ -502,7 +514,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             prompt = refs.prompt
 
         if manifest is None:
-            manifest = assets.create(name)
+            manifest = assets.create(name, kind=engine_name)
 
         record = assets.add_revision(
             manifest["asset_id"],
@@ -517,6 +529,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             mask=mask_path,
             route=route_record,
             artifacts=view_artifacts or None,
+            kind=engine_name,
         )
         return tool_payload(
             writes=True,
@@ -528,6 +541,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             ),
             sha256=record["sha256"],
             checks=checks,
+            engine=engine_name,
             reference=record["reference"],
             spec=record.get("spec") or {},
             mask=record.get("mask") or {},
@@ -548,9 +562,9 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_build",
         description=(
-            "Run a stored revision in the sandboxed build123d interpreter; returns checks,"
-            " model.stl/model.step and viewer.html. input= imports a .step as INPUT_STEP."
-            " WRITES files: confirm='BUILD <asset_id>'."
+            "Run a stored revision in its modelling engine (build123d by default; the engine"
+            " comes from the revision); returns checks, model.stl/model.step and viewer.html."
+            " input= imports a .step as INPUT_STEP. WRITES files: confirm='BUILD <asset_id>'."
         ),
     )
     def model_build(
@@ -563,21 +577,27 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
         expected = f"BUILD {asset_id}"
         confirm_or_raise(confirm, expected)
         assets, manifest = load_asset(rt, asset_id)
-        if manifest.get("kind", "build123d") != "build123d":
-            raise InvalidArgument(
-                f"Asset {asset_id} was produced by {manifest.get('kind')} and has no build123d script",
-                hint='Use model_preview, then blender_scene(action="build") or generate(action="local") to add a revision.',
-            )
         target = revision or assets.latest_written(manifest)
         if not target:
             raise InvalidArgument(
                 f"Asset {asset_id} has no revisions",
                 hint="Call model_write first.",
             )
-        if revision:
-            assets.revision_record(manifest, revision)
+        record = assets.revision_record(manifest, target)
+        engine_name = str(record.get("kind") or manifest.get("kind") or DEFAULT_ENGINE)
+        if not rt.registry.has("cad", engine_name):
+            raise InvalidArgument(
+                f"Asset {asset_id} was produced by {engine_name} and has no modelling-engine script",
+                hint='Use model_preview, then blender_scene(action="build") or generate(action="local") to add a revision.',
+            )
+        engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
+        if input and not getattr(engine_impl.info, "step_input", True):
+            raise InvalidArgument(
+                f"Engine {engine_name!r} does not accept input= (STEP) yet",
+                hint="Call model_build without input=, or use build123d for STEP input.",
+            )
         script_path, script = assets.read_script(asset_id, target)
-        checks = summarise(check_script(script))
+        checks = engine_impl.check(script)
         if not checks["ok"]:
             raise InvalidArgument(
                 "The stored script failed safety checks; refusing to execute it",
@@ -596,12 +616,11 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             create_parents=True,
         )
         try:
-            result = run_script(
+            result = engine_impl.build(
                 script_path,
-                workdir=workdir,
+                workdir,
                 input_step=input_step,
                 timeout_s=cad.timeout_s,
-                python=cad.python,
             )
         except Exception as exc:
             # A revision that never produced geometry must not stay
@@ -726,6 +745,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             writes=True,
             asset_id=asset_id,
             revision=target,
+            engine=engine_name,
             exit_code=result.exit_code,
             duration_s=round(result.duration_s, 2),
             timed_out=result.timed_out,

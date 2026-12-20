@@ -13,15 +13,16 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
-from .capabilities import build_capabilities, build_system_status
-from .config import Secrets, load_all, write_config
 from .errors import Print3DError, error_payload
 from .jobs import JobStore
 from .registry import builtin_registry
 from .workspace import DEFAULT_WORKSPACE, Workspace
+
+if TYPE_CHECKING:
+    from .config import Secrets
 
 
 def _print_json(data: Any) -> None:
@@ -33,6 +34,8 @@ def _workspace(args: argparse.Namespace) -> Workspace:
 
 
 def _load(args: argparse.Namespace) -> tuple[Workspace, Any, Secrets]:
+    from .config import load_all
+
     ws = _workspace(args)
     loaded, secrets = load_all(path=args.config, workspace=ws.root)
     return ws, loaded, secrets
@@ -43,6 +46,8 @@ def _load(args: argparse.Namespace) -> tuple[Workspace, Any, Secrets]:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    from .config import load_all, write_config
+
     ws = _workspace(args)
     target = Path(args.config).expanduser() if args.config else ws.config_path
     if target.exists() and not args.force:
@@ -70,19 +75,24 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_capabilities(args: argparse.Namespace) -> int:
+    from .capabilities import build_capabilities
+
     _, loaded, secrets = _load(args)
-    _print_json(build_capabilities(loaded, secrets, builtin_registry()))
+    _print_json(build_capabilities(loaded, secrets, builtin_registry(loaded)))
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from .capabilities import build_system_status
+
     ws, loaded, secrets = _load(args)
     store = JobStore(ws)
-    _print_json(build_system_status(loaded, secrets, ws, store, builtin_registry()))
+    _print_json(build_system_status(loaded, secrets, ws, store, builtin_registry(loaded)))
     return 0
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    from .config import load_all
     from .doctor import doctor_from_error, run_doctor
 
     ws = _workspace(args)
@@ -91,7 +101,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except Print3DError as exc:
         _print_json(doctor_from_error(exc, ws))
         return 1
-    report = run_doctor(loaded, secrets, ws, JobStore(ws), builtin_registry())
+    report = run_doctor(loaded, secrets, ws, JobStore(ws), builtin_registry(loaded))
     _print_json(report)
     return 0 if report["ok"] else 1
 
