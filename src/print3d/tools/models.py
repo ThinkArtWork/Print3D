@@ -591,7 +591,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 hint='Use model_preview, then blender_scene(action="build") or generate(action="local") to add a revision.',
             )
         engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
-        if input and not getattr(engine_impl.info, "step_input", True):
+        if input and not engine_impl.info.step_input:
             raise InvalidArgument(
                 f"Engine {engine_name!r} does not accept input= (STEP) yet",
                 hint="Call model_build without input=, or use build123d for STEP input.",

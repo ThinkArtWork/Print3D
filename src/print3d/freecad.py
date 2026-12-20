@@ -213,14 +213,7 @@ def check_freecad(source: str) -> dict[str, Any]:
 class FreecadEngine:
     """FreeCAD's command-line Python, driven with one script per revision."""
 
-    info = EngineInfo(
-        name=ENGINE,
-        label="FreeCAD Python script",
-        description=(
-            "FreeCAD Python script in millimetres; build_part() returns a Part "
-            "shape. Exports STL and STEP and imports STEP through INPUT_STEP."
-        ),
-    )
+    info = EngineInfo(name=ENGINE)
 
     def __init__(self, cfg: LoadedConfig) -> None:
         self._cfg = cfg
