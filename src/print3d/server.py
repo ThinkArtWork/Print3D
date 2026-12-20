@@ -234,6 +234,12 @@ def serve(
     the design's security section calls out.
     """
 
+    from .engine_setup import startup_notice
+
+    notice = startup_notice(runtime.loaded, runtime.registry)
+    if notice:
+        print(notice, file=sys.stderr)
+
     server = build_server(runtime, tier=tier)
     if transport == "stdio":
         server.run("stdio")

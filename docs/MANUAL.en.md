@@ -643,12 +643,12 @@ Placeholders: `{prompt}`, `{image}`, `{outdir}`, `{name}`, `{mode}`. `command` /
 `capabilities.engines` lists the registered engines (default first):
 
 ```json
-{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"]}
+{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"], "version": "0.13.0"}
 {"name": "sculta", "available": false, "default": false, "parametric": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
-{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"]}
+{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"], "version": "26.3.0"}
 ```
 
-`reason` and `hint` appear only when the engine is unavailable. The `availability` block of `route` includes `engines`, the engine names runnable on this machine right now.
+An available engine carries the `version` it reports; `reason` and `hint` appear only when it is unavailable. The `availability` block of `route` includes `engines`, the engine names runnable on this machine right now.
 
 - `model_write(script, name="cube", confirm="WRITE cube", engine="build123d")` picks the engine. The name is stored on the revision (`kind`) and returned as `engine` by `model_write` and `model_build`; every `model_show` revision row also carries `engine` (for non-parametric revisions it is that revision's kind, e.g. `blender` or `cloud`). Later `model_write(asset_id=...)` and `model_build` calls use that revision's engine — you do not repeat `engine=`.
 - One asset belongs to one engine: a revision written with another engine is refused with `invalid_argument`; start a new asset instead. This keeps reviews within one revision history comparable.
@@ -681,6 +681,19 @@ No Print3D source change is needed: declare an external command under `cad.engin
 | `build` | `source_path`, `workdir`, `input_step` (nullable), `timeout_s` | write STL to `<workdir>/model.stl` (optionally also `model.step`), then return `{"ok": true, "checks": {...}}` |
 
 A failed `build` returns `"ok": false` and may explain with `error` / `hint`; a non-zero exit, non-JSON stdout, or success without `model.stl` is a failure. Passing `model_build(input=...)` to an engine with `step_input: false` is rejected. Print3D enforces a 64KB source cap for every engine; `check` and `probe` each have a 15-second timeout. After the build, the same validation, `print_gate`, slicing and printing flow applies.
+
+### 5.9 See, install and upgrade engines
+
+```bash
+print3d engines                     # engine status: version, executable, install command (JSON)
+print3d engines install build123d   # install or upgrade build123d (pip or uv)
+print3d engines install sculta      # install or upgrade sculta-3d globally (npm)
+print3d engines install freecad     # no automatic install: prints the download hint
+```
+
+`print3d engines` reuses the `capabilities.engines` probe and adds `executable` (the interpreter for build123d) and `install` (only for engines we can install automatically). Only two engines can be installed/upgraded automatically: `build123d` (`pip install --upgrade "build123d>=0.9,<1"`, which updates the engine only and leaves Print3D itself alone; when the current interpreter has no pip it uses `uv pip install --python <python> --upgrade "build123d>=0.9,<1"`) and `sculta` (`npm install --global sculta-3d`). FreeCAD is a desktop application: `print3d engines install freecad` returns `invalid_argument` with the download URL; third-party engines declared in `cad.engines` are installed by their own means. **Install commands run only when this CLI command is invoked explicitly** — `print3d serve` and MCP tools never install software.
+
+Besides the existing `cad` check, `print3d doctor` adds an `engine:<name>` check for every non-default engine: `pass` when available, `warn` when missing (it does not affect the doctor's `ok`). If **no** modelling engine is available at startup, `print3d serve` prints one hint to stderr (telling the user to run `print3d engines`) without polluting the stdio JSON-RPC stream.
 
 ---
 
@@ -1242,6 +1255,7 @@ When troubleshooting, keep the job and asset directories around; do not delete t
 | --- | --- |
 | `print3d init [--workspace DIR] [--force]` | Create the workspace and default configuration |
 | `print3d capabilities` | Capability report (JSON) |
+| `print3d engines [list\|install <name>]` | Show engine status; explicitly install/upgrade build123d or sculta |
 | `print3d status` | System status (JSON) |
 | `print3d config` | Effective configuration (secrets redacted) |
 | `print3d tools [--tier core\|standard\|all]` | Registered MCP tools (JSON) |
