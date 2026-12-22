@@ -73,10 +73,10 @@ def find_freecad(configured: str | None) -> Path | None:
     if configured:
         candidate = Path(configured).expanduser()
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+            return candidate.resolve()
         found = shutil.which(configured)
         if found:
-            return Path(found)
+            return Path(found).resolve()
         raise InvalidArgument(
             f"FreeCAD executable not found at {configured}",
             hint="Set cad.freecad_path to the FreeCADCmd/freecadcmd executable.",
@@ -84,10 +84,10 @@ def find_freecad(configured: str | None) -> Path | None:
     for name in ("freecadcmd", "FreeCADCmd", "FreeCADCmd.exe", "freecadcmd.exe"):
         found = shutil.which(name)
         if found:
-            return Path(found)
+            return Path(found).resolve()
     for candidate in _mac_candidates():
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+            return candidate.resolve()
     return None
 
 
@@ -105,6 +105,8 @@ def _cached_version(executable: str, mtime_ns: int, size: int) -> str:
                 [executable, "--version"], timeout=_VERSION_TIMEOUT_S, env=env
             )
     except (OSError, subprocess.SubprocessError):
+        return ""
+    if done.returncode != 0:
         return ""
     match = _VERSION_RE.search((done.stdout or "") + "\n" + (done.stderr or ""))
     return match.group(1) if match else ""
@@ -267,7 +269,11 @@ class FreecadEngine:
         env["FREECAD_USER_HOME"] = str(home)
         env["PRINT3D_FREECAD_REQUEST"] = str(request_path)
         bounded = processes.run_bounded(
-            [str(executable), str(WORKER)], cwd=str(outdir), env=env, timeout=timeout_s
+            [str(executable), str(WORKER)],
+            cwd=str(outdir),
+            env=env,
+            timeout=timeout_s,
+            limits=True,
         )
         base: dict[str, Any] = {
             "exit_code": bounded.exit_code,
@@ -300,10 +306,24 @@ class FreecadEngine:
             except (OSError, ValueError):
                 payload = None
         if not isinstance(payload, dict):
+            if bounded.exit_code not in (0, None):
+                return cad.RunResult(
+                    ok=False,
+                    error=processes.exit_description(bounded.exit_code, "FreeCAD"),
+                    hint="Check that FreeCADCmd works (`freecadcmd --version`); `print3d capabilities` shows the probe.",
+                    **base,
+                )
             return cad.RunResult(
                 ok=False,
-                error=f"FreeCAD exited without a result (code {bounded.exit_code})",
+                error="FreeCAD exited without a result",
                 hint="Check that FreeCADCmd works (`freecadcmd --version`); `print3d capabilities` shows the probe.",
+                **base,
+            )
+        if bounded.exit_code not in (0, None):
+            return cad.RunResult(
+                ok=False,
+                error=str(payload.get("error") or "")
+                or processes.exit_description(bounded.exit_code, "FreeCAD"),
                 **base,
             )
         if not payload.get("ok"):

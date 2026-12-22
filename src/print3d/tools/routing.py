@@ -23,17 +23,15 @@ def availability(rt: Runtime) -> dict[str, Any]:
 
     readiness = probe_readiness(rt.loaded, rt.secrets)
     registry = getattr(rt, "registry", None)
-    engines = (
-        [item["name"] for item in probe_engines(rt.loaded, registry) if item["available"]]
-        if registry is not None
-        else []
-    )
+    rows = probe_engines(rt.loaded, registry) if registry is not None else []
+    available = [item for item in rows if item["available"]]
     return {
         "cad": readiness["cad"],
         "blender": readiness["blender"],
         "cloud": list(readiness["cloud"]),
         "tier": str(getattr(rt, "tier", "all")),
-        "engines": engines,
+        "engines": [item["name"] for item in available],
+        "step_input": [item["name"] for item in available if item.get("step_input")],
     }
 
 

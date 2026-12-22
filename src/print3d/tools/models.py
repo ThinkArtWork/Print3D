@@ -13,7 +13,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..assets import INPUT_STEP, AssetStore, validate_asset_id, validate_name
+from ..assets import AssetStore, validate_asset_id, validate_name
 from ..blender import blender_version, run_blender
 from ..drawing import run_drawing
 from ..engines import DEFAULT_ENGINE, resolve_engine
@@ -399,8 +399,9 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
         name="model_write",
         description=(
             "Store a modelling-engine script as a new revision (nothing runs). engine= picks the"
-            " engine (default build123d; capabilities.engines lists them). build123d contract:"
-            " PARAMS in mm, base z=0, build_part() returns one solid. name= creates, asset_id="
+            " engine (new assets default to build123d; an existing asset keeps its kind;"
+            " capabilities.engines lists them). build123d contract: PARAMS in mm, base z=0,"
+            " build_part() returns one solid. name= creates, asset_id="
             " appends; spec/reference/images/mask/route recorded. WRITES files:"
             " confirm='WRITE <name>' or 'WRITE <asset_id>', then model_build."
         ),
@@ -417,7 +418,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
         mask: str = "",
         route: dict[str, Any] | None = None,
         images: list[Any] | None = None,
-        engine: str = "build123d",
+        engine: str = "",
     ) -> dict[str, Any]:
         target = asset_id or name
         expected = f"WRITE {target}"
@@ -427,8 +428,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
                 "script must not be empty",
                 hint="Send the complete Python source of model.py.",
             )
-        engine_name = str(engine or DEFAULT_ENGINE).strip() or DEFAULT_ENGINE
-        engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
+        requested_engine = str(engine or "").strip()
         try:
             route_record = normalise_route(route)
         except ValueError as exc:
@@ -448,6 +448,14 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             name = validate_name(name)
             manifest = None
 
+        # An existing asset keeps its engine when a later write omits engine=;
+        # only a new asset falls back to build123d.
+        engine_name = requested_engine or (
+            str(manifest.get("kind") or DEFAULT_ENGINE)
+            if manifest is not None
+            else DEFAULT_ENGINE
+        )
+        engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
         if manifest is not None:
             owner = str(manifest.get("kind") or DEFAULT_ENGINE)
             if owner != engine_name:
@@ -605,10 +613,14 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             )
 
         input_record: dict[str, Any] = {}
+        staged_input: Path | None = None
         input_step: Path | None = None
+        previous_status = assets.revision_record(manifest, target).get("status")
         if input:
-            input_record = assets.store_input(asset_id, target, input)
-            input_step = assets.revision_dir(asset_id, target) / INPUT_STEP
+            # Stage the file first; input.step is replaced only when the build
+            # that reads this input actually succeeds.
+            input_record, staged_input = assets.stage_input(asset_id, target, input)
+            input_step = staged_input
 
         cad = rt.loaded.config.cad
         workdir = rt.workspace.safe_path(
@@ -623,16 +635,16 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 timeout_s=cad.timeout_s,
             )
         except Exception as exc:
-            # A revision that never produced geometry must not stay
-            # "pending"; a retry over an existing built revision keeps its
-            # last good geometry.
-            if assets.revision_record(manifest, target).get("status") != "built":
-                assets.fail_revision(
-                    asset_id,
-                    target,
-                    error=str(exc) or exc.__class__.__name__,
-                    hint=getattr(exc, "hint", None),
-                )
+            if staged_input is not None:
+                assets.discard_input(staged_input)
+            # fail_revision keeps a previously built revision usable and only
+            # records last_failure; a never-built revision becomes failed.
+            assets.fail_revision(
+                asset_id,
+                target,
+                error=str(exc) or exc.__class__.__name__,
+                hint=getattr(exc, "hint", None),
+            )
             raise
 
         stored: dict[str, Path] = {}
@@ -642,8 +654,15 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 if path.is_file():
                     stored[f"model{path.suffix or '.stl'}"] = path
         build = result.to_dict()
-        if input_record:
+        input_committed = False
+        if result.ok and staged_input is not None:
+            input_record = assets.commit_input(
+                asset_id, target, staged_input, input_record
+            )
+            input_committed = True
             build["input"] = input_record
+        elif staged_input is not None:
+            assets.discard_input(staged_input)
         if result.ok:
             assets.record_build(
                 asset_id,
@@ -659,6 +678,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 hint=result.hint,
                 build=build,
             )
+        preserved = not result.ok and previous_status == "built"
 
         validation: dict[str, Any] | None = None
         spec_path = assets.revision_dir(asset_id, target) / "spec.json"
@@ -702,7 +722,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             "Review the checks and viewer_file, then slice; if a check failed, fix the "
             "script with model_write then model_build."
         )
-        if input_record:
+        if input_committed:
             hint = (
                 "STEP input stored as input.step; the script reads it through the "
                 "INPUT_STEP global. " + hint
@@ -712,6 +732,11 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
                 "Build failed; read error/stderr_tail above, fix model.py and "
                 "call model_write, then model_build again."
             )
+            if preserved:
+                hint += (
+                    f" The previous built revision {target} is unchanged and still usable;"
+                    " model_preview and asset export keep reading it."
+                )
         elif print_gate and print_gate["status"] == "fail":
             hint = (
                 "Build succeeded but the mesh is not watertight; slicing will refuse it. "
@@ -755,6 +780,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
             else validation,
             print_gate=_print_gate_view(print_gate) if print_gate else print_gate,
             status="built" if result.ok else "failed",
+            preserved=preserved,
             artifacts=sorted(stored),
             **({"input": stored_input} if stored_input else {}),
             **({"route_check": routing} if routing else {}),

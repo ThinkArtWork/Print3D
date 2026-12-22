@@ -340,8 +340,14 @@ def run_step_features(
     workdir: str | os.PathLike[str],
     timeout_s: float = DEFAULT_TIMEOUT_S,
     python: str | None = None,
+    warm: bool | None = None,
 ) -> StepFeatureResult:
-    """Run :mod:`feature_worker` over a STEP file and read its JSON back."""
+    """Run :mod:`feature_worker` over a STEP file and read its JSON back.
+
+    ``warm`` mirrors :func:`print3d.cad.run_script`: the default uses the
+    preloaded zygote in :mod:`print3d.warm_pool` when the platform supports it
+    and falls back to a cold interpreter otherwise.
+    """
 
     step_path = Path(step).expanduser().resolve()
     if not step_path.is_file():
@@ -363,7 +369,15 @@ def run_step_features(
         str(step_path),
         str(result_path),
     ]
-    bounded = processes.run_bounded(command, cwd=str(outdir), env=clean_env(), timeout=timeout_s)
+    bounded: processes.Bounded | None = None
+    if warm is not False:
+        from . import warm_pool
+
+        bounded = warm_pool.run_warm(command, cwd=outdir, timeout=timeout_s, python=interpreter)
+    if bounded is None:
+        bounded = processes.run_bounded(
+            command, cwd=str(outdir), env=clean_env(), timeout=timeout_s
+        )
     if bounded.start_error is not None:
         return StepFeatureResult(
             ok=False,
@@ -414,6 +428,14 @@ def run_step_features(
     )
 
 
+def prefetch(python: str | None = None) -> None:
+    """Warm the STEP feature interpreter in the background so the first probe is fast."""
+
+    from . import warm_pool
+
+    warm_pool.prefetch(python or sys.executable, WORKER)
+
+
 def _feature_fingerprint() -> str:
     """Content hash of the measuring code, so a code edit invalidates cached results."""
 
@@ -434,6 +456,7 @@ def measure_features(
     *,
     cache_dir: Path,
     python: str | None = None,
+    include_walls: bool = True,
 ) -> dict[str, Any]:
     """Best-effort STEP holes/gaps plus the ray-cast wall distribution.
 
@@ -441,6 +464,9 @@ def measure_features(
     code and the CAD interpreter, but the STEP half pays a full OCP import per
     call (~1 s).  Successful results are therefore cached by content hash; a
     failed probe is never cached so a transient error is retried normally.
+
+    ``include_walls=False`` skips the ray-cast wall scan for callers that already
+    measured walls; the key includes the flag so both variants cache separately.
     """
 
     step = Path(directory) / "model.step"
@@ -451,6 +477,7 @@ def measure_features(
         sha256_file(stl_path) if stl_path.is_file() else "",
         _feature_fingerprint(),
         python or "",
+        include_walls,
     )
     cached = cache.get_json(key)
     if cached is not None:
@@ -496,16 +523,19 @@ def measure_features(
             holes["reason"] = (
                 f"{holes.get('reason', 'hole measurement unavailable')}; STL fallback failed: {exc}"
             )
-    try:
-        walls: dict[str, Any] = measure_walls(Path(stl))
-        walls["available"] = True
-    except Print3DError as exc:
-        walls = {"available": False, "reason": str(exc)}
-    measured = {"holes": holes, "gaps": gaps, "walls": walls}
+    measured: dict[str, Any] = {"holes": holes, "gaps": gaps}
+    if include_walls:
+        try:
+            walls: dict[str, Any] = measure_walls(Path(stl))
+            walls["available"] = True
+        except Print3DError as exc:
+            walls = {"available": False, "reason": str(exc)}
+        measured["walls"] = walls
     # A STEP probe failure is transient; caching it would hide recovery for the
     # whole freshness window.  Cache writes are best-effort and must never turn
     # a completed measurement into a tool error.
-    if holes.get("available") and walls.get("available") and not step_error:
+    walls_ok = not include_walls or bool(measured["walls"].get("available"))
+    if holes.get("available") and walls_ok and not step_error:
         with contextlib.suppress(OSError, ValueError):
             cache.put_json(key, measured)
             cache.maybe_prune()

@@ -149,6 +149,8 @@ def _normalise_availability(value: Mapping[str, Any] | None) -> dict[str, Any]:
     }
     if "engines" in raw:
         out["engines"] = [str(item) for item in raw.get("engines") or []]
+    if "step_input" in raw:
+        out["step_input"] = [str(item) for item in raw.get("step_input") or []]
     return out
 
 
@@ -157,6 +159,7 @@ def _readiness(availability: Mapping[str, Any]) -> dict[str, tuple[bool, list[st
 
     cad = bool(availability["cad"])
     scripting = cad or bool(availability.get("engines"))
+    step_capable = cad or bool(availability.get("step_input"))
     blender = bool(availability["blender"])
     cloud = list(availability["cloud"])
     tier = str(availability["tier"])
@@ -178,8 +181,10 @@ def _readiness(availability: Mapping[str, Any]) -> dict[str, tuple[bool, list[st
             missing.append(
                 "no modelling engine is available; install build123d or put Sculta on PATH"
             )
-        if route in {"step", "hybrid"} and not cad:
-            missing.append("build123d is not installed in the CAD interpreter")
+        if route in {"step", "hybrid"} and not step_capable:
+            missing.append(
+                "no STEP-capable modelling engine is available; install build123d or FreeCAD"
+            )
         if route in {"blender", "mesh", "hybrid"} and not blender:
             missing.append("Blender 4.2+ was not found")
         if route == "cloud":

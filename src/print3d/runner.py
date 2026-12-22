@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +10,8 @@ from typing import Any
 
 from .errors import Print3DError, error_payload
 from .jobs import Job, JobStore
+
+_log = logging.getLogger(__name__)
 
 
 class JobRunner:
@@ -95,8 +97,7 @@ class JobRunner:
         except Print3DError as exc:
             event = self.event(job_id)
             if event is not None and event.is_set():
-                with contextlib.suppress(Exception):
-                    self.store.cancel(job_id, reason="cancelled by request")
+                self._cancel(job_id)
             else:
                 self._fail(job_id, exc)
         except BaseException as exc:  # noqa: BLE001 - a crashing job must not kill the pool
@@ -110,15 +111,64 @@ class JobRunner:
         else:
             event = self.event(job_id)
             if event is not None and event.is_set():
-                with contextlib.suppress(Exception):
-                    self.store.cancel(job_id, reason="cancelled by request")
+                self._cancel(job_id)
             else:
-                with contextlib.suppress(Exception):
-                    self.store.succeed(job_id, result=dict(result))
+                try:
+                    payload = dict(result)
+                except Exception as exc:
+                    self._fail(
+                        job_id,
+                        Print3DError(
+                            f"job returned an invalid result: {exc}",
+                            hint="This is a bug in Print3D or in the provider command.",
+                        ),
+                    )
+                    return
+                try:
+                    self.store.succeed(job_id, result=payload)
+                except Exception as exc:
+                    # Swallowing this leaves the job "running" forever. Record
+                    # the failure instead; _fail falls back to a forced terminal
+                    # state if even the failed transition cannot be written.
+                    _log.exception("could not record success for job %s", job_id)
+                    self._fail(
+                        job_id,
+                        Print3DError(
+                            f"job finished but its result could not be saved: {exc}",
+                            hint="The job outcome could not be recorded; retry the operation.",
+                            details={"write_error": f"{type(exc).__name__}: {exc}"},
+                        ),
+                    )
+
+    def _cancel(self, job_id: str) -> None:
+        try:
+            self.store.cancel(job_id, reason="cancelled by request")
+        except Exception as exc:
+            _log.exception("could not record cancellation for job %s", job_id)
+            self._fail(
+                job_id,
+                Print3DError(
+                    f"job was cancelled but the cancellation could not be saved: {exc}",
+                    hint="The job outcome could not be recorded; retry the operation.",
+                    details={"write_error": f"{type(exc).__name__}: {exc}"},
+                ),
+            )
 
     def _fail(self, job_id: str, exc: Print3DError) -> None:
-        with contextlib.suppress(Exception):
-            self.store.fail(job_id, error_payload(exc), message=exc.message)
+        error = error_payload(exc)
+        try:
+            self.store.fail(job_id, error, message=exc.message)
+            return
+        except Exception:
+            _log.exception("could not record failure for job %s", job_id)
+        # The normal failed transition did not persist (for example the record
+        # was left in an unexpected state). Force a terminal failed state so
+        # pollers do not wait forever; a real disk failure still cannot be
+        # repaired here, so log it and leave the error visible.
+        try:
+            self.store.force_fail(job_id, error, message=exc.message)
+        except Exception:
+            _log.exception("could not force terminal failed state for job %s", job_id)
 
     def wait(self, job_id: str, *, timeout_s: float = 60.0, interval: float = 0.05) -> Job | None:
         """Block until the job is terminal (tests and CLI convenience)."""

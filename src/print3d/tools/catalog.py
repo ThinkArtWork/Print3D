@@ -79,12 +79,21 @@ def asset_export(
         raise NotFound(f"Artifact missing on disk: {source}")
 
     if out_path:
-        # Exports stay inside the workspace: an LLM-supplied path must not
-        # be able to overwrite files elsewhere on the host.
-        destination = rt.workspace.safe_path(out_path, create_parents=True)
+        # Exports stay inside the workspace exports/ subtree: an LLM-supplied
+        # path must not overwrite config.json, secrets.json or other workspace
+        # manifests. safe_path resolves symlinks and '..' before this check.
+        destination = rt.workspace.safe_path(out_path)
     else:
-        destination = rt.workspace.root / "exports" / f"{name}-{target}{suffix}"
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination = rt.workspace.safe_path(
+            rt.workspace.root / "exports" / f"{name}-{target}{suffix}"
+        )
+    if not rt.workspace.rel(destination).startswith("exports/"):
+        raise InvalidArgument(
+            "out_path must be inside the workspace exports/ directory",
+            hint="Use a relative path under exports/, for example exports/bracket.stl.",
+            details={"path": out_path or str(destination), "exports": "exports/"},
+        )
+    destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
     destination.chmod(0o644)
     return tool_payload(

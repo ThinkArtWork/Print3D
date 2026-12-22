@@ -131,8 +131,14 @@ FLOW_CALIBRATION_KEYS = (
 )
 
 
-def normalise_flow_calibration(value: dict[str, Any] | None) -> dict[str, Any]:
-    """Validate the optional vendor flow-calibration block."""
+def normalise_flow_calibration(
+    value: dict[str, Any] | None, *, allow_gcode: bool = True
+) -> dict[str, Any]:
+    """Validate the optional vendor flow-calibration block.
+
+    ``allow_gcode=False`` is used for tool input: calibration G-code can only
+    come from operator-edited config.json, never from printer(action="save").
+    """
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -142,6 +148,14 @@ def normalise_flow_calibration(value: dict[str, Any] | None) -> dict[str, Any]:
         raw = value.get(key)
         if raw in (None, ""):
             continue
+        if key in {"enable_gcode", "disable_gcode"} and not allow_gcode:
+            raise InvalidArgument(
+                f"flow_calibration.{key} is operator-only and cannot be set through printer(action='save')",
+                hint=(
+                    "Ask the operator to edit printers[].flow_calibration in config.json "
+                    "directly; tool calls cannot set calibration G-code."
+                ),
+            )
         if key in {"extruder_keys", "tool_macros"}:
             if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
                 raise InvalidArgument(f"flow_calibration.{key} must be a list of strings")

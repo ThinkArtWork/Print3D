@@ -64,6 +64,9 @@ class _ToolRegistrationPolicy:
         self.tier = tier
         self._original = server.tool
         self._supports_annotations = "annotations" in inspect.signature(self._original).parameters
+        self._supports_structured_output = (
+            "structured_output" in inspect.signature(self._original).parameters
+        )
 
     def __enter__(self) -> _ToolRegistrationPolicy:
         self.server.tool = self._dispatch  # type: ignore[method-assign]
@@ -84,6 +87,10 @@ class _ToolRegistrationPolicy:
             hint = tool_hints.annotations_for(name)
             if hint is not None:
                 kwargs["annotations"] = hint
+        if self._supports_structured_output and "structured_output" not in kwargs:
+            # Tool payloads are JSON text blocks; the duplicate structured copy
+            # doubles the response wire size without adding information.
+            kwargs["structured_output"] = False
         return self._original(*args, **kwargs)  # type: ignore[arg-type]
 
 

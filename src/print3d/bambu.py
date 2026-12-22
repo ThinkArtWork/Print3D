@@ -46,6 +46,30 @@ BAMBU_FTP_PORT = 990
 BAMBU_MQTT_USER = "bblp"
 DEFAULT_TIMEOUT_S = 30.0
 
+
+def _tls_context(
+    *, tls_ca_file: str | None = None, tls_insecure: bool = False
+) -> ssl.SSLContext:
+    """Build the TLS context for one Bambu LAN connection.
+
+    Verification and hostname checking stay on by default.  Operators can trust
+    a self-signed printer certificate with ``tls_ca_file``, or opt out entirely
+    with ``tls_insecure`` for a trusted LAN.  Neither setting is accepted from
+    the printer tool; they exist only in operator-edited config.json.
+    """
+    try:
+        context = ssl.create_default_context(cafile=tls_ca_file or None)
+    except (OSError, ssl.SSLError) as exc:
+        raise InvalidArgument(
+            f"Cannot load printer TLS CA file: {tls_ca_file}",
+            hint="Set printers[].tls_ca_file to a readable PEM file, or leave it empty.",
+        ) from exc
+    if tls_insecure:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
 #: ``gcode_state`` values reported by the printer.
 _STATE_MAP = {
     "IDLE": "idle",
@@ -149,11 +173,15 @@ class _BambuMqtt:
         access_code: str,
         *,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        tls_ca_file: str | None = None,
+        tls_insecure: bool = False,
     ) -> None:
         self.host = host
         self.serial = serial
         self.access_code = access_code
         self.timeout_s = timeout_s
+        self.tls_ca_file = tls_ca_file
+        self.tls_insecure = tls_insecure
         self._client: Any = None
         self._replies: list[dict[str, Any]] = []
 
@@ -177,9 +205,7 @@ class _BambuMqtt:
             protocol=mqtt.MQTTv311,
         )
         client.username_pw_set(BAMBU_MQTT_USER, self.access_code)
-        context = ssl.create_default_context()
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
+        context = _tls_context(tls_ca_file=self.tls_ca_file, tls_insecure=self.tls_insecure)
         client.tls_set_context(context)
         client.on_message = self._on_message
         client.connect(self.host, BAMBU_MQTT_PORT, keepalive=30)
@@ -241,16 +267,15 @@ class _ImplicitFTP_TLS(ftplib.FTP_TLS):
         *,
         port: int = BAMBU_FTP_PORT,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        tls_ca_file: str | None = None,
+        tls_insecure: bool = False,
     ) -> None:
         super().__init__(timeout=timeout_s)
         self.host = host
         self.access_code = access_code
         self.port = port
         self.timeout_s = timeout_s
-        context = ssl.create_default_context()
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        self.context = context
+        self.context = _tls_context(tls_ca_file=tls_ca_file, tls_insecure=tls_insecure)
 
     def connect(  # type: ignore[override]
         self,
@@ -316,6 +341,11 @@ class BambuLanPrinter:
     serial: str
     access_code: str
     timeout_s: float = DEFAULT_TIMEOUT_S
+    # Operator-only TLS settings (config.json): trust a self-signed printer
+    # certificate via a CA file, or explicitly disable verification for a
+    # trusted LAN.  Verification is on unless tls_insecure is set.
+    tls_ca_file: str | None = None
+    tls_insecure: bool = False
     mqtt: Any | None = None
     ftp: Any | None = None
     _last_upload: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
@@ -333,20 +363,34 @@ class BambuLanPrinter:
         if not self.access_code:
             raise AdapterUnavailable(
                 f"Printer {self.id} has no LAN access code",
-                hint="Set the access code in secrets.json or via access_code_env.",
+                hint=(
+                    "Store it as printers.<id>.access_code in secrets.json or "
+                    "PRINT3D_PRINTER_<ID>_ACCESS_CODE; access_code_env is ignored."
+                ),
             )
 
     # -- transport --------------------------------------------------------
     def _mqtt(self) -> _BambuMqtt:
         if self.mqtt is None:
             self.mqtt = _BambuMqtt(
-                self.host, self.serial, self.access_code, timeout_s=self.timeout_s
+                self.host,
+                self.serial,
+                self.access_code,
+                timeout_s=self.timeout_s,
+                tls_ca_file=self.tls_ca_file,
+                tls_insecure=self.tls_insecure,
             )
         return self.mqtt
 
     def _ftp(self) -> Any:
         if self.ftp is None:
-            self.ftp = _ImplicitFTP_TLS(self.host, self.access_code, timeout_s=self.timeout_s)
+            self.ftp = _ImplicitFTP_TLS(
+                self.host,
+                self.access_code,
+                timeout_s=self.timeout_s,
+                tls_ca_file=self.tls_ca_file,
+                tls_insecure=self.tls_insecure,
+            )
         return self.ftp
 
     # -- adapter API ------------------------------------------------------

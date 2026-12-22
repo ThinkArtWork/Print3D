@@ -56,6 +56,15 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
 
+## 2026-12-22 代码审查修订（未发布）
+
+- **安全**：打印机凭据只从 `PRINT3D_PRINTER_<ID>_<ROLE>` 或 `secrets.json` 的 `printers.<id>.<role>` 读取，工具不能再指定任意环境变量名或借用云 provider 的密钥；已有凭据的打印机不能经工具跨源修改 `base_url`。流量校准 G-code 和 Bambu TLS 设置只能由操作员写 `config.json`；Bambu LAN 默认校验证书；概念图 URL 下载补上防 SSRF 并在每次重定向复核；`asset(action="export")` 的 `out_path` 只能在 `exports/` 内。
+- **引擎**：不写 `engine=` 的 `model_write(asset_id=...)` 现在会沿用资产已有引擎；`print3d engines install build123d` 安装到实际探测的 `cad.python` 解释器；非零退出码一律算失败；建模引擎子进程在 POSIX 上都有 CPU/文件/句柄限额；FreeCAD 可单独提供 STEP 路线。
+- **完整性**：已有成功版本的 `model_build` 失败不再擦掉上一份成功状态/产物；`input=` 成功后才替换；旧 STEP 产物不会残留；损坏的 `job.json` 会被跳过；成功后的终态写盘失败也会记为失败任务。
+- **更快、更省上下文**：默认 `server.payload_mode="compact"`，且工具结果不再携带重复的 `structuredContent`；`model_measure` 只算一次壁厚，特征测量复用暖进程，可打印性检查与查看器复用已有结果。
+- **兼容性**：工具数与确认串不变。`structuredContent` 不再返回（依赖它的宿主改读文本块的 JSON）；旧打印机的 `api_key_env` / `access_code_env` / `password_env` 字段已忽略（迁移见手册 §10.1）；新 `model_write` 的 `engine` 参数默认值为 `""`（新资产仍用 build123d，已有资产沿用原引擎）；Bambu 自签名证书请按手册设置 `tls_ca_file` 或显式 `tls_insecure`。
+- 详细行为见手册 §5.7–5.9、§9、§10、§11。
+
 ## 0.8.0 建模引擎扩展（已发布）
 
 - **可插拔建模引擎**：`model_write(..., engine="build123d")` 默认仍是 build123d，老脚本无需修改；新增内置引擎 `sculta`、`freecad`，并支持在 `cad.engines` 中声明第三方子进程引擎。一个资产只属于一个引擎。

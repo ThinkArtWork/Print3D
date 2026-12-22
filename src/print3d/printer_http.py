@@ -1,11 +1,45 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 from .errors import AdapterUnavailable, InvalidArgument
 from .printer_state import DEFAULT_TIMEOUT_S
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """Return the normalised (scheme, host, port) of an HTTP(S) URL, or None."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, host, port
+
+
+def same_origin(base_url: str, url: str) -> bool:
+    """Whether *url* (relative or absolute) stays on *base_url*'s origin.
+
+    Scheme, host and port must match exactly.  Used before every printer HTTP
+    request so a configured URL (e.g. ``flow_calibration.factors_url``) can
+    never forward credentials to another host; redirects are disabled anyway.
+    """
+    base = _origin(base_url)
+    if base is None or not url or any(ch in url for ch in "\\\r\n\t"):
+        return False
+    try:
+        resolved = urljoin(base_url.rstrip("/") + "/", url.strip())
+    except ValueError:
+        return False
+    return _origin(resolved) == base
 
 
 def _octoprint_state(
@@ -125,6 +159,14 @@ class _HttpPrinter:
         self.close()
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if not same_origin(self.base_url, path):
+            raise InvalidArgument(
+                f"{self.id}: refusing to send a request outside the configured printer origin",
+                hint=(
+                    "Use a path on the printer's configured base_url (scheme, host "
+                    "and port must match)."
+                ),
+            )
         try:
             response = self._client().request(method, path, **kwargs)
         except httpx.TimeoutException as exc:
@@ -153,7 +195,11 @@ class _HttpPrinter:
         if response.status_code in (401, 403):
             raise AdapterUnavailable(
                 f"{self.id}: {self.adapter} rejected the API key",
-                hint="Set the api key (printer api_key_env or secrets.json providers.<id>).",
+                hint=(
+                    "Set this printer's credential in the printer-only namespace: "
+                    "PRINT3D_PRINTER_<ID>_<ROLE> env var or secrets.json "
+                    "printers.<id>.<role> (api_key/access_code/password)."
+                ),
             )
         if response.status_code >= 400:
             raise AdapterUnavailable(
@@ -189,6 +235,11 @@ class _HttpPrinter:
         url = str(self.flow_calibration_cfg.get("factors_url") or "").strip()
         if not url:
             return {"source": None, "factors": {}, "env": {}}
+        if not same_origin(self.base_url, url):
+            raise InvalidArgument(
+                f"{self.id}: flow_calibration.factors_url must be same-origin with base_url",
+                hint="Use a path on the printer's configured base_url.",
+            )
         payload = self._json(self._request("GET", url))
         env = payload.get("env") if isinstance(payload, dict) else {}
         return {"source": url, "factors": self._flow_factors(payload), "env": env or {}}
@@ -226,7 +277,8 @@ class _HttpPrinter:
                 f"Printer {self.id} has no flow-calibration command configured",
                 hint=(
                     "Set printers[].flow_calibration.enable_gcode (and disable_gcode) "
-                    "to your firmware's calibration macro, then call printer(action='save')."
+                    "to your firmware's calibration macro in config.json as the operator "
+                    "(tool calls cannot set G-code), then retry."
                 ),
             )
         self.run_gcode(script)

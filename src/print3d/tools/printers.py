@@ -35,10 +35,12 @@ from ..locks import (
     send_key,
     write_marker,
 )
+from ..printer_http import same_origin
 from ..printers import (
     build_printer,
     normalise_flow_calibration,
     normalise_slots,
+    printer_credential_role,
     slot_differences,
     validate_http_config,
     validate_printer_id,
@@ -83,8 +85,12 @@ def _open_adapter(rt: Runtime, entry: PrinterSettings) -> Iterator[Any]:
 def printer_list(rt: Runtime) -> dict[str, Any]:
     entries = []
     for entry in rt.loaded.config.printers:
-        key_env = entry.password_env or entry.access_code_env or entry.api_key_env
-        key = rt.secrets.provider_key(entry.id, api_key_env=key_env)
+        role = printer_credential_role(entry)
+        key_source = rt.secrets.printer_secret_source(entry.id, role) if role else None
+        if key_source is None and (entry.adapter or "").lower() == "http":
+            # Basic/digest report the password role, but the shared HTTP client
+            # also sends an api_key as X-Api-Key when one is configured.
+            key_source = rt.secrets.printer_secret_source(entry.id, "api_key")
         entries.append(
             {
                 "id": entry.id,
@@ -103,8 +109,8 @@ def printer_list(rt: Runtime) -> dict[str, Any]:
                     (entry.flow_calibration or {}).get("enable_gcode")
                 ),
                 "enabled": entry.enabled,
-                "has_key": bool(key),
-                "key_source": rt.secrets.key_source(entry.id, api_key_env=key_env),
+                "has_key": key_source is not None,
+                "key_source": key_source,
             }
         )
     return tool_payload(
@@ -199,10 +205,7 @@ def printer_save(
     model: str = "",
     toolheads: int = 0,
     serial: str = "",
-    api_key_env: str = "",
-    access_code_env: str = "",
     username: str = "",
-    password_env: str = "",
     storage: str = "",
     http: dict[str, Any] | None = None,
     slots: list[dict[str, Any]] | None = None,
@@ -222,14 +225,11 @@ def printer_save(
             f"Unknown mode {mode!r}",
             hint="mode='merge' keeps omitted fields; mode='replace' writes the call as-is.",
         )
-    existing = (
-        next(
-            (item for item in rt.loaded.config.printers if item.id == printer_id),
-            None,
-        )
-        if style == "merge"
-        else None
+    current = next(
+        (item for item in rt.loaded.config.printers if item.id == printer_id),
+        None,
     )
+    existing = current if style == "merge" else None
     chosen = (adapter or (existing.adapter if existing else "moonraker")).lower()
     known_adapters = rt.registry.names("printer")
     if chosen not in known_adapters:
@@ -243,6 +243,28 @@ def printer_save(
             "base_url is required",
             hint=("Moonraker: http://printer.local:7125 ; OctoPrint: http://printer.local"),
         )
+    if rt.secrets.printer_has_any_secret(printer_id):
+        # A printer with credentials in the printer-only namespace is
+        # operator-managed: the tool must not be able to point those
+        # credentials at another origin (including remove -> re-add for a new
+        # or edited base_url).  Same-origin edits and non-URL fields are fine.
+        if current is None:
+            raise InvalidArgument(
+                f"Printer {printer_id} already has stored credentials; add its config.json entry as the operator",
+                hint=(
+                    "A credential exists in PRINT3D_PRINTER_* or secrets.json printers.<id>. "
+                    "Create or change its config.json entry by hand; tool save cannot choose "
+                    "the origin for an existing credential."
+                ),
+            )
+        if not same_origin(current.base_url, address):
+            raise InvalidArgument(
+                f"Printer {printer_id} has stored credentials; changing base_url requires editing config.json as the operator",
+                hint=(
+                    "The credential is bound to the current base_url origin. Edit "
+                    "printers[].base_url in config.json directly, or remove its credential first."
+                ),
+            )
 
     def keep(value: str, previous: str | None) -> str | None:
         return value.strip() or previous
@@ -273,9 +295,10 @@ def printer_save(
         "plate_keys": plate_keys is not None,
         "flow_calibration": flow_calibration is not None,
     }
+    supplied_calibration = flow_calibration is not None
     merged_http = http if http is not None else dict(existing.http or {}) if existing else {}
     if chosen == "http":
-        validate_http_config(merged_http)
+        validate_http_config(merged_http, base_url=address)
     if slots is not None and not isinstance(slots, list):
         raise InvalidArgument("invalid printer config: slots must be a list of objects")
     slot_table = (
@@ -298,7 +321,22 @@ def printer_save(
         raise InvalidArgument("invalid printer config: plate_keys must be a list of strings")
     supported_plates = [normalise_build_plate(str(item)) for item in (build_plates or [])]
     plate_key_list = [str(item).strip() for item in (plate_keys or []) if str(item).strip()]
-    calibration = normalise_flow_calibration(flow_calibration)
+    calibration = normalise_flow_calibration(
+        flow_calibration, allow_gcode=not supplied_calibration
+    )
+    if current is not None:
+        # G-code is operator-only: a tool save may update the other calibration
+        # settings but it never erases the operator's enable/disable commands.
+        prior = current.flow_calibration if isinstance(current.flow_calibration, dict) else {}
+        for gcode_key in ("enable_gcode", "disable_gcode"):
+            if prior.get(gcode_key):
+                calibration[gcode_key] = prior[gcode_key]
+    factors_url = str(calibration.get("factors_url") or "").strip()
+    if factors_url and not same_origin(address, factors_url):
+        raise InvalidArgument(
+            "flow_calibration.factors_url must be same-origin with base_url",
+            hint="Use a path on the printer's configured base_url.",
+        )
     values: dict[str, Any] = {
         "id": printer_id,
         "adapter": chosen,
@@ -309,10 +347,7 @@ def printer_save(
         "enabled": bool(enabled)
         if enabled is not None
         else bool(existing.enabled if existing else True),
-        "api_key_env": keep(api_key_env, existing.api_key_env if existing else None),
-        "access_code_env": keep(access_code_env, existing.access_code_env if existing else None),
         "username": keep(username, existing.username if existing else None),
-        "password_env": keep(password_env, existing.password_env if existing else None),
         "storage": storage.strip() or (existing.storage if existing else "local"),
         "http": merged_http,
         "slots": slot_table,
@@ -321,6 +356,10 @@ def printer_save(
         "plate_keys": plate_key_list,
         "flow_calibration": calibration,
         "timeout_s": existing.timeout_s if existing else 30.0,
+        # Operator-only TLS settings are preserved across tool saves (replace
+        # included): the tool can neither set nor clear them.
+        "tls_ca_file": current.tls_ca_file if current else None,
+        "tls_insecure": bool(current.tls_insecure) if current else False,
     }
     if style == "merge":
         patch: dict[str, Any] = {"id": printer_id}
@@ -331,10 +370,7 @@ def printer_save(
         for key, value in (
             ("model", model),
             ("serial", serial),
-            ("api_key_env", api_key_env),
-            ("access_code_env", access_code_env),
             ("username", username),
-            ("password_env", password_env),
             ("storage", storage),
         ):
             if value.strip():
@@ -666,7 +702,8 @@ def _send_impl(
                         hint=(
                             "Set printers[].flow_calibration.enable_gcode to your firmware "
                             "macro (for Snapmaker U1: "
-                            "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1'), then printer(action='save')."
+                            "'SET_PRINT_PREFERENCES FLOW_CALIBRATE=1') in config.json as the "
+                            "operator; tool calls cannot set this G-code."
                         ),
                     )
             marker = read_marker(rt.workspace, key)

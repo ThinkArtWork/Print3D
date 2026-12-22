@@ -37,16 +37,16 @@ def find_sculta(configured: str | None) -> Path | None:
     if configured:
         candidate = Path(configured).expanduser()
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+            return candidate.resolve()
         found = shutil.which(configured)
         if found:
-            return Path(found)
+            return Path(found).resolve()
         raise InvalidArgument(
             f"Sculta CLI not found at {configured}",
             hint="Set cad.sculta_path to the sculta executable or install sculta-3d.",
         )
     found = shutil.which("sculta")
-    return Path(found) if found else None
+    return Path(found).resolve() if found else None
 
 
 @functools.lru_cache(maxsize=8)
@@ -58,6 +58,8 @@ def _cached_version(executable: str, mtime_ns: int, size: int) -> str:
             [executable, "--version"], timeout=_VERSION_TIMEOUT_S, env=cad.clean_env()
         )
     except (OSError, subprocess.SubprocessError):
+        return ""
+    if done.returncode != 0:
         return ""
     match = _VERSION_RE.search(done.stdout or "")
     return match.group(1) if match else ""
@@ -234,7 +236,7 @@ class ScultaEngine:
             str(Path(source_path).expanduser().resolve()),
         ]
         bounded = processes.run_bounded(
-            command, cwd=str(outdir), env=cad.clean_env(), timeout=timeout_s
+            command, cwd=str(outdir), env=cad.clean_env(), timeout=timeout_s, limits=True
         )
         base: dict[str, Any] = {
             "exit_code": bounded.exit_code,
@@ -260,10 +262,19 @@ class ScultaEngine:
         if bounded.cancelled:
             return cad.RunResult(ok=False, error="the Sculta build was cancelled", **base)
         payload = _observation(bounded.stdout)
+        if bounded.exit_code not in (0, None):
+            if isinstance(payload, dict) and payload.get("error"):
+                return cad.RunResult(ok=False, error=str(payload["error"]), **base)
+            return cad.RunResult(
+                ok=False,
+                error=processes.exit_description(bounded.exit_code, "sculta"),
+                hint="Check that the Sculta CLI is working (`sculta --version`).",
+                **base,
+            )
         if payload is None:
             return cad.RunResult(
                 ok=False,
-                error=f"sculta exited without a JSON result (code {bounded.exit_code})",
+                error="sculta exited without a JSON result",
                 hint="Check that the Sculta CLI is working (`sculta --version`).",
                 **base,
             )

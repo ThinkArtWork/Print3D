@@ -213,6 +213,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                     stl,
                     cache_dir=rt.workspace.safe_path("cache/features", create_parents=True),
                     python=rt.loaded.config.cad.python or None,
+                    include_walls=False,  # walls were just measured above when requested
                 )
                 if "holes" in requested:
                     body["holes"] = measured["holes"]

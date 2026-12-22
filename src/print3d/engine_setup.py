@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -25,11 +26,37 @@ _FREECAD_URL = "https://www.freecad.org/downloads.php"
 _BUILD123D_SPEC = "build123d>=0.9,<0.15"  # mirrors [project.optional-dependencies].cad
 
 
-def install_command(name: str) -> list[str] | None:
-    """The explicit install/upgrade command for the engines we can automate."""
+def _target_has_pip(python: str) -> bool:
+    """Whether *python* (not the interpreter running Print3D) can run ``-m pip``."""
+
+    if python == sys.executable:
+        return importlib.util.find_spec("pip") is not None
+    try:
+        probe = subprocess.run(
+            [
+                python,
+                "-c",
+                "import importlib.util as u; raise SystemExit(0 if u.find_spec('pip') else 1)",
+            ],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
+def install_command(loaded: LoadedConfig, name: str) -> list[str] | None:
+    """The explicit install/upgrade command for the engines we can automate.
+
+    build123d is installed into the configured CAD interpreter, the same one a
+    build launches, not necessarily the one running Print3D.
+    """
+    python = loaded.config.cad.python or sys.executable
     if name == "build123d":
-        if importlib.util.find_spec("pip") is not None:
-            return [sys.executable, "-m", "pip", "install", "--upgrade", _BUILD123D_SPEC]
+        if _target_has_pip(python):
+            return [python, "-m", "pip", "install", "--upgrade", _BUILD123D_SPEC]
         uv = shutil.which("uv")
         if uv:
             return [
@@ -37,7 +64,7 @@ def install_command(name: str) -> list[str] | None:
                 "pip",
                 "install",
                 "--python",
-                sys.executable,
+                python,
                 "--upgrade",
                 _BUILD123D_SPEC,
             ]
@@ -54,7 +81,7 @@ def engine_rows(loaded: LoadedConfig, registry: Registry) -> list[dict[str, Any]
     """Engine rows with version, executable path and an install command."""
     rows = probe_engines(loaded, registry, detail=True)
     for row in rows:
-        if install_command(row["name"]) is not None:
+        if install_command(loaded, row["name"]) is not None:
             row["install"] = f"print3d engines install {row['name']}"
     return rows
 
@@ -75,7 +102,7 @@ def install_engine(loaded: LoadedConfig, registry: Registry, name: str) -> dict[
             f"unknown modelling engine {name!r}",
             hint="Run `print3d engines` to see the installed and configured engines.",
         )
-    command = install_command(name)
+    command = install_command(loaded, name)
     if command is None:
         if name == "freecad":
             raise InvalidArgument(

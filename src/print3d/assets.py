@@ -14,6 +14,7 @@ destroys the version that was printed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import secrets
@@ -105,6 +106,31 @@ def _read_params(directory: Path) -> dict[str, Any]:
         return json.loads((directory / PARAMS).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def _referenced_attachments(params: dict[str, Any]) -> set[str]:
+    """Stored files that belong to a revision but are not build outputs.
+
+    Reference views, masks and specs live next to ``model.stl``/``model.step``.
+    ``record_build`` replaces the previous build's artifacts, so it must keep
+    these entries instead of treating them as stale outputs.
+    """
+
+    names: set[str] = set()
+    reference = params.get("reference")
+    if isinstance(reference, dict):
+        if reference.get("file"):
+            names.add(str(reference["file"]))
+        meta = reference.get("meta")
+        views = meta.get("views") if isinstance(meta, dict) else None
+        for view in views or []:
+            if isinstance(view, dict) and view.get("file"):
+                names.add(str(view["file"]))
+    for key in ("mask", "spec"):
+        record = params.get(key)
+        if isinstance(record, dict) and record.get("file"):
+            names.add(str(record["file"]))
+    return names
 
 
 def _require_image(source: Path | str, label: str, hint: str) -> Path:
@@ -429,8 +455,14 @@ class AssetStore:
         payload: dict[str, Any],
         *,
         updated_at: str | None = None,
+        clear: tuple[str, ...] = (),
     ) -> dict[str, Any]:
-        """Merge ``payload`` into params.json and the manifest revision."""
+        """Merge ``payload`` into params.json and the manifest revision.
+
+        ``artifacts`` is replaced rather than merged: each build owns the
+        complete artifact set for its revision. ``clear`` drops keys that no
+        longer apply (for example a superseded ``last_failure``).
+        """
 
         manifest = self.load(asset_id)
         directory = self._revision_dir_checked(asset_id, revision)
@@ -446,10 +478,11 @@ class AssetStore:
             incoming = payload["artifacts"]
             payload = {
                 **payload,
-                "artifacts": (
-                    {} if incoming is None else {**params.get("artifacts", {}), **incoming}
-                ),
+                "artifacts": {} if incoming is None else dict(incoming),
             }
+        for key in clear:
+            params.pop(key, None)
+            item.pop(key, None)
         params.update(payload)
         write_json(directory / PARAMS, params, mode=0o644)
         item.update(payload)
@@ -470,24 +503,44 @@ class AssetStore:
     ) -> dict[str, Any]:
         """Attach a build result (and its files) to an existing revision."""
 
+        manifest = self.load(asset_id)
         directory = self._revision_dir_checked(asset_id, revision)
+        old_artifacts = dict(
+            self.revision_record(manifest, revision).get("artifacts") or {}
+        )
+        attachments = _referenced_attachments(_read_params(directory))
         stored = self._store_files(directory, artifacts or {})
+        # A successful build replaces the previous build's artifact set. Input
+        # images recorded at write time are attachments, not build outputs.
+        kept = {
+            name: digest for name, digest in old_artifacts.items() if name in attachments
+        }
         payload: dict[str, Any] = {}
         facts = build.get("facts")
         if isinstance(facts, dict) and facts:
             write_json(directory / FACTS, facts, sort_keys=True)
             payload["facts"] = FACTS
-        return self._commit(
+        item = self._commit(
             asset_id,
             revision,
             {
                 **payload,
                 "build": build,
-                "artifacts": stored,
+                "artifacts": {**kept, **stored},
                 "built_at": _iso(),
                 "status": status,
             },
+            clear=("last_failure", "last_failure_at"),
         )
+        # Drop files from the previous build that this build did not produce,
+        # so path-based consumers (measure, features) cannot read a stale model.
+        for name in old_artifacts:
+            if name in kept or name in stored:
+                continue
+            stale = directory / Path(name).name
+            with contextlib.suppress(OSError):
+                stale.unlink()
+        return item
 
     @_serialised
     def fail_revision(
@@ -499,12 +552,33 @@ class AssetStore:
         hint: str | None = None,
         build: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Mark a revision failed; it stays listed but ``latest_revision`` skips it."""
+        """Mark a revision failed; it stays listed but ``latest_revision`` skips it.
 
+        A revision that is already built keeps its last good build, status and
+        artifacts: the failed rebuild is recorded under ``last_failure`` instead
+        of throwing away the usable revision. A fresh/pending revision still
+        becomes ``failed`` and drops its artifact references.
+        """
+
+        manifest = self.load(asset_id)
+        current = self.revision_record(manifest, revision)
+        now = _iso()
+        if current.get("status") == "built":
+            failure: dict[str, Any] = {"error": error, "failed_at": now}
+            if hint:
+                failure["hint"] = hint
+            if build is not None:
+                failure["build"] = build
+            return self._commit(
+                asset_id,
+                revision,
+                {"last_failure": failure, "last_failure_at": now},
+                updated_at=now,
+            )
         payload: dict[str, Any] = {
             "status": "failed",
             "error": error,
-            "failed_at": _iso(),
+            "failed_at": now,
             # A failed build must not keep pointing at the previous attempt's
             # files: exporters and previews would read a model the script no
             # longer produces. Files stay on disk for diagnosis.
@@ -517,15 +591,8 @@ class AssetStore:
             payload["build"] = build
         return self._commit(asset_id, revision, payload)
 
-    def store_input(
-        self,
-        asset_id: str,
-        revision: str,
-        source: str | Path,
-    ) -> dict[str, Any]:
-        """Copy a STEP file into the revision so later builds stay reproducible."""
-
-        directory = self._revision_dir_checked(asset_id, revision)
+    @staticmethod
+    def _check_input(source: str | Path) -> Path:
         path = Path(source).expanduser()
         if not path.is_absolute():
             path = Path.cwd() / path
@@ -555,30 +622,112 @@ class AssetStore:
                 "input does not look like a STEP file",
                 hint="STEP files start with an ISO-10303-21 header; export STEP AP214/AP242.",
             )
+        return path
 
-        target = directory / INPUT_STEP
-        if path != target.resolve():
+    def stage_input(
+        self,
+        asset_id: str,
+        revision: str,
+        source: str | Path,
+    ) -> tuple[dict[str, Any], Path]:
+        """Copy a STEP file to a hidden staging directory beside the revision.
+
+        Nothing is promoted until the build that reads it succeeds. The staged
+        file keeps the canonical ``input.step`` name so scripts reading
+        ``INPUT_NAME`` see the same name as before.
+        """
+
+        directory = self._revision_dir_checked(asset_id, revision)
+        path = self._check_input(source)
+        staging_dir = directory / f".input-{secrets.token_hex(4)}"
+        staging_dir.mkdir(parents=True, exist_ok=False)
+        target = staging_dir / INPUT_STEP
+        try:
             shutil.copyfile(path, target)
+            target.chmod(0o644)
+            record = {
+                "file": INPUT_STEP,
+                "original_name": path.name,
+                "bytes": target.stat().st_size,
+                "sha256": sha256_file(target),
+                "stored_at": _iso(),
+            }
+        except BaseException:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+        return record, target
+
+    def commit_input(
+        self,
+        asset_id: str,
+        revision: str,
+        staged: str | Path,
+        record: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically promote a staged STEP file to the revision's ``input.step``."""
+
+        directory = self._revision_dir_checked(asset_id, revision)
+        staged_path = Path(staged)
+        if not staged_path.is_file():
+            raise NotFound(
+                f"staged input not found: {staged_path}",
+                hint="Call stage_input before commit_input.",
+            )
+        target = directory / INPUT_STEP
+        staged_path.replace(target)
         target.chmod(0o644)
-        return {
-            "file": INPUT_STEP,
-            "original_name": path.name,
-            "bytes": target.stat().st_size,
-            "sha256": sha256_file(target),
-            "stored_at": _iso(),
-        }
+        with contextlib.suppress(OSError):
+            staged_path.parent.rmdir()
+        committed = dict(record or {})
+        committed.update(
+            {
+                "file": INPUT_STEP,
+                "bytes": target.stat().st_size,
+                "sha256": sha256_file(target),
+            }
+        )
+        committed.setdefault("original_name", INPUT_STEP)
+        committed.setdefault("stored_at", _iso())
+        return committed
+
+    def discard_input(self, staged: str | Path) -> None:
+        """Remove a staged INPUT that a failed build never promoted."""
+
+        path = Path(staged)
+        parent = path.parent
+        if not parent.name.startswith(".input-"):
+            return
+        shutil.rmtree(parent, ignore_errors=True)
+
+    def store_input(
+        self,
+        asset_id: str,
+        revision: str,
+        source: str | Path,
+    ) -> dict[str, Any]:
+        """Copy a STEP file into the revision so later builds stay reproducible."""
+
+        record, staged = self.stage_input(asset_id, revision, source)
+        return self.commit_input(asset_id, revision, staged, record)
 
     def stored_input(self, asset_id: str, revision: str) -> dict[str, Any] | None:
-        """Describe the STEP file already stored on this revision, if any."""
+        """Describe the STEP file already stored on this revision, if any.
+
+        The file on disk is authoritative: ``sha256`` and ``bytes`` always
+        describe its current contents. Recorded provenance (original filename,
+        stored_at) is used only while its digest still matches that file.
+        """
 
         target = self.revision_dir(asset_id, revision) / INPUT_STEP
         if not target.is_file():
             return None
+        stat = target.stat()
+        digest = sha256_file(target)
         meta: dict[str, Any] = {
             "file": INPUT_STEP,
             "original_name": INPUT_STEP,
-            "bytes": target.stat().st_size,
-            "sha256": sha256_file(target),
+            "bytes": stat.st_size,
+            "sha256": digest,
             "stored_at": _iso_from_mtime(target),
         }
         item = next(
@@ -590,7 +739,13 @@ class AssetStore:
             None,
         )
         recorded = ((item or {}).get("build") or {}).get("input") or {}
-        meta.update({key: value for key, value in recorded.items() if value})
+        if isinstance(recorded, dict) and (
+            not recorded.get("sha256") or recorded.get("sha256") == digest
+        ):
+            meta.update({key: value for key, value in recorded.items() if value})
+        # Measured facts come last: a stale recorded digest must never mask the
+        # file that is actually on disk.
+        meta.update({"file": INPUT_STEP, "bytes": stat.st_size, "sha256": digest})
         return meta
 
     @_serialised

@@ -15,7 +15,7 @@ import sys
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import TextContent
+from mcp.types import CallToolResult, TextContent
 
 from . import __version__
 from .config import (
@@ -52,8 +52,9 @@ def _compact_json_text(text: str) -> str | None:
     """Return ``text`` re-serialised as compact JSON, or ``None`` if it is not JSON.
 
     Tools return dicts; FastMCP renders them as pretty-printed JSON text blocks
-    (indentation and spaces) next to ``structuredContent``.  The parsed value is
-    identical either way, but the indentation is pure context cost for a model
+    and mirrors them in ``structuredContent``.  Print3DFastMCP drops that
+    duplicate and, by default, compacts the surviving text.  The parsed value is
+    identical either way; the whitespace is pure context cost for a model
     reading the text block.
     """
 
@@ -78,22 +79,35 @@ def _compact_content(content: Any) -> Any:
 
 
 def _compact_result(result: Any) -> Any:
-    """Shrink JSON text blocks in a FastMCP tool result; keep structure intact."""
+    """Shrink JSON text blocks in a FastMCP tool result."""
+    if isinstance(result, CallToolResult):
+        return result.model_copy(update={"content": _compact_content(result.content)})
     if isinstance(result, tuple) and len(result) == 2:
-        content, structured = result
-        return _compact_content(content), structured
+        return _compact_content(result[0])
     return _compact_content(result)
+
+
+def _strip_structured(result: Any) -> Any:
+    """Drop the structured copy of a payload; the JSON text block is the payload."""
+    if isinstance(result, CallToolResult):
+        return result.model_copy(update={"structuredContent": None})
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[0]
+    return result
 
 
 class Print3DFastMCP(FastMCP):
     """FastMCP with token-lean tool schemas and optional compact JSON payloads."""
 
-    #: ``full`` (default) keeps the historical pretty-printed JSON text; the
-    #: ``compact`` mode re-serialises the same JSON without indentation.
-    payload_mode: str = "full"
+    #: ``compact`` (default) re-serialises the same JSON without indentation;
+    #: ``full`` keeps the historical pretty-printed JSON text.
+    payload_mode: str = "compact"
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         result = await super().call_tool(name, arguments)
+        # Every tool has the same JSON in its text block.  Returning that payload
+        # again in structuredContent doubles the wire cost with no new information.
+        result = _strip_structured(result)
         if self.payload_mode == "compact":
             return _compact_result(result)
         return result
@@ -127,8 +141,9 @@ def build_server(
 
     ``prefetch_cad`` is on for the long-lived server (``print3d serve``): importing
     build123d costs ~2 s and paying it in a background thread keeps the first
-    ``model_build`` warm.  Short-lived CLI commands that only need the tool
-    surface pass ``False`` so they neither spawn a zygote nor wait for one.
+    ``model_build`` and ``model_measure`` warm.  Short-lived CLI commands that
+    only need the tool surface pass ``False`` so they neither spawn a zygote nor
+    wait for one.
     """
 
     rt = runtime or Runtime.create(recover_jobs=True)
@@ -137,6 +152,10 @@ def build_server(
             from .cad import prefetch as _prefetch_cad
 
             _prefetch_cad(rt.loaded.config.cad.python)
+        with contextlib.suppress(Exception):
+            from .features import prefetch as _prefetch_features
+
+            _prefetch_features(rt.loaded.config.cad.python)
     host = rt.loaded.config.server.host
     port = rt.loaded.config.server.port
     resolved_tier = normalise_tier(tier or rt.loaded.config.server.tool_tier)
@@ -156,7 +175,7 @@ def build_server(
         server._mcp_server.version = __version__
 
     # JSON text blocks are rendered on every tool response.  ``compact`` drops
-    # the indentation without changing the parsed payload or structuredContent.
+    # the indentation without changing the parsed payload.
     server.payload_mode = rt.loaded.config.server.payload_mode
 
     register_all(server, rt, tier=resolved_tier)

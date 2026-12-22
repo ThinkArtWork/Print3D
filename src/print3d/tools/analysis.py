@@ -18,10 +18,9 @@ from ..printability import (
     candidate_orientations,
     evaluate_orientation,
     mesh_from_stl,
-    printability_report,
 )
 from ..runtime import Runtime, tool_error
-from .common import _bed_for_target, load_revision, tool_payload
+from .common import _bed_for_target, _printability_report, load_revision, tool_payload
 
 # orientation_plan evaluates 24 candidate orientations (plus the current pose)
 # per call; the table is a pure function of the mesh bytes, the bed size and the
@@ -130,31 +129,9 @@ def register(server: FastMCP, rt: Runtime) -> None:
             _, _, rev, directory = load_revision(rt, asset_id, revision, not_found=True)
             stl = directory / "model.stl"
             bed = _bed_for_target(rt, target)
-            # The report is a pure function of the mesh bytes, the bed size and
-            # this module's code; parsing the mesh again for the same STL is the
-            # only expensive part, so cache the verdict (not the per-asset keys).
-            report: dict[str, Any] | None = None
-            cache = None
-            cache_key = ""
-            try:
-                from ..cache import content_key, file_sha256, open_cache
-
-                cache = open_cache(rt.workspace.root, "printability")
-                cache_key = content_key(
-                    file_sha256(stl),
-                    json.dumps(bed, sort_keys=True, default=str),
-                    file_sha256(Path(printability_module.__file__)),
-                )
-                report = cache.get_json(cache_key)
-            except (OSError, ValueError):
-                cache = None
-            if report is None:
-                triangles, normals, areas = mesh_from_stl(stl)
-                report = printability_report(triangles, normals, areas, bed=bed)
-                if cache is not None:
-                    with contextlib.suppress(OSError, ValueError):
-                        cache.put_json(cache_key, report)
-                        cache.maybe_prune()
+            # Shared with _print_gate (build/slice/send): one cached report per
+            # mesh + bed, not one mesh parse per caller.
+            report = _printability_report(stl, workspace=rt.workspace, bed=bed)
             return tool_payload(
                 asset_id=asset_id,
                 revision=rev,

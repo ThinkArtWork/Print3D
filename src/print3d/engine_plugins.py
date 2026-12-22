@@ -28,6 +28,7 @@ import json
 import math
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +40,9 @@ from .registry import Registry
 
 PROTOCOL = "print3d-engine/1"
 _CONTROL_TIMEOUT_S = 15.0
+_PROBE_TTL_S = 60.0
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-_probe_cache: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
+_probe_cache: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, Any]]] = {}
 
 
 def clear_configured_engine_caches() -> None:
@@ -49,6 +51,19 @@ def clear_configured_engine_caches() -> None:
 
 def _req(action: str, **fields: Any) -> dict[str, Any]:
     return {"protocol": PROTOCOL, "action": action, **fields}
+
+
+def _resolve_command(command: list[str]) -> list[str]:
+    """Anchor relative executable/script paths before build chdirs to its workdir."""
+
+    resolved = list(command)
+    for index, part in enumerate(resolved):
+        if part.startswith("-"):
+            continue
+        path = Path(part).expanduser()
+        if path.is_file():
+            resolved[index] = str(path.resolve())
+    return resolved
 
 
 def _call(
@@ -66,6 +81,7 @@ def _call(
             cwd=str(cwd) if cwd is not None else None,
             env=cad.clean_env(),
             timeout=timeout_s,
+            limits=True,
         )
 
 
@@ -83,9 +99,17 @@ def _reply(bounded: processes.Bounded) -> tuple[dict[str, Any] | None, str | Non
     if bounded.cancelled:
         return None, "the engine was cancelled"
     try:
-        payload = json.loads(bounded.stdout)
+        payload: Any = json.loads(bounded.stdout)
     except ValueError:
-        return None, f"the engine exited without a JSON result (code {bounded.exit_code})"
+        payload = None
+    if bounded.exit_code not in (0, None):
+        detail = ""
+        if isinstance(payload, dict):
+            detail = str(payload.get("error") or payload.get("reason") or "").strip()
+        message = processes.exit_description(bounded.exit_code, "the engine")
+        return None, f"{message}: {detail}" if detail else message
+    if payload is None:
+        return None, "the engine exited without a JSON result"
     if not isinstance(payload, dict):
         return None, "the engine returned JSON that is not an object"
     return payload, None
@@ -112,7 +136,9 @@ class ConfiguredEngine:
 
     def __init__(self, name: str, settings: EngineSettings, cfg: LoadedConfig) -> None:
         self.name = name
-        self._command = list(settings.command)
+        # The build runs with cwd=<workdir>; a relative command path that probed fine
+        # from the caller's cwd would otherwise vanish after the chdir.
+        self._command = _resolve_command(list(settings.command))
         self.info = EngineInfo(
             name=name, parametric=settings.parametric, step_input=settings.step_input
         )
@@ -158,8 +184,8 @@ class ConfiguredEngine:
     def probe(self) -> dict[str, Any]:
         key = (self.name, tuple(self._command))
         cached = _probe_cache.get(key)
-        if cached is not None:
-            return cached
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
         record: dict[str, Any]
         try:
             bounded = _call(self._command, _req("probe"), timeout_s=_CONTROL_TIMEOUT_S)
@@ -181,7 +207,12 @@ class ConfiguredEngine:
                     "reason": str(payload.get("reason") or f"{self.name} is not available"),
                     "hint": payload.get("hint"),
                 }
-        _probe_cache[key] = record
+        if record.get("available"):
+            _probe_cache[key] = (time.monotonic() + _PROBE_TTL_S, record)
+        else:
+            # An unavailable engine is not cached: the user may install it (or
+            # fix its command) while the server is still running.
+            _probe_cache.pop(key, None)
         return record
 
     def build(

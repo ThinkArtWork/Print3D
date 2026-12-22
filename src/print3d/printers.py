@@ -61,6 +61,30 @@ _PRINTER_CLASSES: dict[str, type[Any]] = {
 }
 
 
+def printer_credential_role(printer: PrinterSettings) -> str | None:
+    """The printer-only credential role used by *printer*'s adapter.
+
+    Credentials live only in the printer namespace: the env var
+    ``PRINT3D_PRINTER_<ID>_<ROLE>`` (id upper-cased, non-alphanumerics to ``_``)
+    or ``secrets.json``'s ``printers.<id>.<role>``.  They never fall back to
+    provider keys or ``<NAME>_API_KEY`` env vars.
+    """
+    adapter = (printer.adapter or "").lower()
+    if adapter == "bambu_lan":
+        return "access_code"
+    if adapter == "prusalink":
+        return "password"
+    if adapter == "http":
+        http = printer.http if isinstance(printer.http, dict) else {}
+        auth = http.get("auth") if isinstance(http.get("auth"), dict) else {}
+        auth_kind = str(auth.get("type") or "none").strip().lower()
+        if auth_kind in {"basic", "digest"}:
+            return "password"
+    if adapter in PRINTER_ADAPTERS:
+        return "api_key"
+    return None
+
+
 def build_printer(
     printer: PrinterSettings,
     *,
@@ -79,16 +103,14 @@ def build_printer(
     if adapter == "bambu_lan":
         from .bambu import BambuLanPrinter, parse_host
 
-        code = secrets.provider_key(
-            printer.id,
-            api_key_env=printer.access_code_env or printer.api_key_env,
-        )
+        code = secrets.printer_secret(printer.id, "access_code")
         if not code:
             raise AdapterUnavailable(
                 f"Printer {printer.id} has no LAN access code",
                 hint=(
-                    "Store the printer's LAN access code in secrets.json under "
-                    f"providers.{printer.id}, or set {printer.access_code_env or 'PRINT3D_<ID>_ACCESS_CODE'}."
+                    "Set PRINT3D_PRINTER_<ID>_ACCESS_CODE (id upper-cased) or add "
+                    f"secrets.json {{\"printers\": {{\"{printer.id}\": {{\"access_code\": \"...\"}}}}}}. "
+                    "Legacy access_code_env/api_key_env fields are ignored."
                 ),
             )
         return BambuLanPrinter(
@@ -97,8 +119,9 @@ def build_printer(
             serial=printer.serial or "",
             access_code=code,
             timeout_s=printer.timeout_s,
+            tls_ca_file=printer.tls_ca_file,
+            tls_insecure=printer.tls_insecure,
         )
-    key = secrets.provider_key(printer.id, api_key_env=printer.api_key_env)
     endpoints: dict[str, Any] = {
         "base_url": printer.base_url or "",
         "timeout_s": printer.timeout_s,
@@ -108,12 +131,10 @@ def build_printer(
         http = printer.http if isinstance(printer.http, dict) else {}
         auth = http.get("auth") if isinstance(http.get("auth"), dict) else {}
         auth_kind = str(auth.get("type") or "none").strip().lower()
+        key = secrets.printer_secret(printer.id, "api_key")
         password = None
         if auth_kind in {"basic", "digest"}:
-            password = secrets.provider_key(
-                printer.id,
-                api_key_env=printer.password_env or printer.api_key_env,
-            )
+            password = secrets.printer_secret(printer.id, "password")
         options: dict[str, Any] = {
             "http": printer.http,
             "api_key": key,
@@ -126,10 +147,7 @@ def build_printer(
             options["password"] = password
         return HttpPrinter(printer.id, **options)
     if adapter == "prusalink":
-        password = secrets.provider_key(
-            printer.id,
-            api_key_env=printer.password_env or printer.api_key_env,
-        )
+        password = secrets.printer_secret(printer.id, "password")
         return PrusaLinkPrinter(
             printer.id,
             username=printer.username or "maker",
@@ -137,6 +155,7 @@ def build_printer(
             storage=printer.storage,
             **endpoints,
         )
+    key = secrets.printer_secret(printer.id, "api_key")
     return _PRINTER_CLASSES[adapter](
         printer.id,
         api_key=key,
