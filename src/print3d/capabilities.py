@@ -557,6 +557,7 @@ def probe_engines(
             "available": bool(probe.get("available")),
             "default": name == DEFAULT_ENGINE,
             "parametric": bool(info.parametric),
+            "step_input": bool(info.step_input),
             "outputs": list(info.outputs),
         }
         if entry["available"]:

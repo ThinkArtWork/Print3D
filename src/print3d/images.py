@@ -25,11 +25,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from PIL import Image
 
+from .cloud import _REDIRECT_CODES, MAX_REDIRECTS, _checked_url
 from .errors import AdapterUnavailable, InvalidArgument, NotFound
 from .workspace import Workspace, atomic_write_bytes, atomic_write_text
 
@@ -180,6 +181,7 @@ class ImageGenerator:
         timeout_s: float = 120.0,
         provider_id: str = "openai",
         transport: httpx.BaseTransport | None = None,
+        allow_private: bool = False,
     ) -> None:
         if not api_key:
             raise AdapterUnavailable(
@@ -196,13 +198,15 @@ class ImageGenerator:
         self.timeout_s = timeout_s
         self.provider_id = provider_id
         self.transport = transport
+        self.allow_private = allow_private
 
     # -- HTTP ------------------------------------------------------------
     def _client(self) -> httpx.Client:
         return httpx.Client(
             timeout=httpx.Timeout(self.timeout_s, connect=min(15.0, self.timeout_s)),
             transport=self.transport,
-            follow_redirects=True,
+            # Redirects are followed by hand so every hop is re-validated.
+            follow_redirects=False,
         )
 
     def generate(self, prompt: str, *, size: str | None = None) -> GeneratedImage:
@@ -260,7 +264,6 @@ class ImageGenerator:
         if sniff_image_mime(raw) is None:
             raise AdapterUnavailable(
                 "The image provider returned data that is not PNG/JPEG/WebP",
-                details={"first_bytes": raw[:16].hex()},
             )
         return GeneratedImage(
             data=raw,
@@ -315,20 +318,48 @@ class ImageGenerator:
                 ) from None
         url = item.get("url")
         if isinstance(url, str) and url.strip():
-            parsed = urlparse(url.strip())
+            url = url.strip()
+            parsed = urlparse(url)
             if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
                 raise AdapterUnavailable(
                     "The image provider returned a non-HTTP image URL",
                     details={"scheme": parsed.scheme},
                 )
-            # Never forward the provider key to a third-party CDN.
-            chunks: list[bytes] = []
-            try:
-                with client.stream("GET", url.strip()) as download:
+            return self._fetch_url(client, url)
+        raise AdapterUnavailable(
+            "The image provider returned neither b64_json nor url",
+            details={"keys": sorted(item)},
+        )
+
+    def _fetch_url(self, client: httpx.Client, url: str) -> bytes:
+        """Download one provider-returned image URL with SSRF and size guards.
+
+        Same rules as :func:`print3d.cloud.download_model`: only http(s), never
+        a private, loopback or metadata address (as written and after DNS),
+        redirects followed by hand and re-validated on every hop, and the body
+        is read in chunks against :data:`MAX_IMAGE_BYTES`.
+        """
+
+        current = self._checked_image_url(url)
+        try:
+            for _ in range(MAX_REDIRECTS + 1):
+                # Never forward the provider key to a third-party CDN.
+                with client.stream("GET", current) as download:
+                    if download.status_code in _REDIRECT_CODES:
+                        location = download.headers.get("location", "")
+                        if not location:
+                            raise AdapterUnavailable(
+                                "The image provider redirect did not include a Location header"
+                            )
+                        current = self._checked_image_url(
+                            urljoin(str(download.url), location)
+                        )
+                        continue
                     if download.status_code >= 400:
                         raise AdapterUnavailable(
                             f"Could not download the generated image (HTTP {download.status_code})"
                         )
+                    chunks: list[bytes] = []
                     total = 0
                     for chunk in download.iter_bytes():
                         total += len(chunk)
@@ -337,16 +368,29 @@ class ImageGenerator:
                                 f"The generated image is larger than {MAX_IMAGE_BYTES} bytes"
                             )
                         chunks.append(chunk)
-            except httpx.HTTPError as exc:
-                raise AdapterUnavailable(
-                    "Could not download the generated image",
-                    details={"error": str(exc)},
-                ) from None
-            return b"".join(chunks)
-        raise AdapterUnavailable(
-            "The image provider returned neither b64_json nor url",
-            details={"keys": sorted(item)},
-        )
+                    return b"".join(chunks)
+        except httpx.HTTPError as exc:
+            raise AdapterUnavailable(
+                "Could not download the generated image",
+                details={"error": str(exc)},
+            ) from None
+        raise AdapterUnavailable("The image URL redirected too many times")
+
+    def _checked_image_url(self, url: str) -> str:
+        try:
+            return _checked_url(
+                url,
+                allow_private=self.allow_private,
+                subject="image URL",
+                hint=(
+                    "Use a public image URL, have the provider return b64_json, or "
+                    "set images.<id>.allow_private=true for a local provider."
+                ),
+            )
+        except InvalidArgument as exc:
+            raise AdapterUnavailable(
+                exc.message, hint=exc.hint, details=exc.details
+            ) from None
 
 
 def generator_from_config(
@@ -366,6 +410,7 @@ def generator_from_config(
         timeout_s=float(settings.get("timeout_s") or 120.0),
         provider_id=provider_id,
         transport=transport,
+        allow_private=bool(settings.get("allow_private")),
     )
 
 

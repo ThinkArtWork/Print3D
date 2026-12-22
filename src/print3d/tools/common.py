@@ -571,20 +571,47 @@ def tool_errors(
     return wrapper
 
 
-def _print_gate(
-    stl: str | Path, *, workspace: Any | None = None, geometry: GeometryRef | None = None
-) -> dict[str, Any]:
-    """Cheap blocking gate for the print pipeline: empty or open meshes.
+def _valid_printability_report(value: Any) -> bool:
+    """Whether a cached printability report has every field callers read."""
 
-    Re-parsing a mesh costs ~0.1 s even for a small part and the verdict is a pure
-    function of the STL bytes, the mesh readers and the gate logic here.  When
-    ``workspace`` is given the verdict is cached by content hash (namespace
-    ``printgate``) so build, slice and send share one parse instead of one per call.
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("issues"), list)
+        and isinstance(value.get("metrics"), dict)
+        and isinstance(value.get("wall"), dict)
+        and {
+            "score",
+            "watertight",
+            "boundary_edges",
+            "nonmanifold_edges",
+            "degenerate_triangles",
+            "bed_mm",
+            "suggestions",
+        }
+        <= value.keys()
+    )
+
+
+def _printability_report(
+    stl: str | Path,
+    *,
+    workspace: Any | None = None,
+    geometry: GeometryRef | None = None,
+    bed: tuple[float, float] | None = None,
+) -> dict[str, Any]:
+    """Return the full printability report, cached once for the gate and the tool.
+
+    The report is a pure function of the STL bytes, the bed size and the code
+    that reads the mesh (printability, preview, mesh and this module).  When
+    ``workspace`` is given the whole report is cached under the ``printability``
+    namespace, so ``_print_gate`` (build, slice, send) and ``printability_check``
+    share one parse instead of paying for one each.
 
     ``geometry`` is the optional request-scoped digest reference from
     :func:`load_revision`; when it carries the verified STL digest the cache key
-    is built from that instead of hashing the file again in the same request.
+    uses that instead of hashing the file again in the same request.
     """
+
     from ..printability import mesh_from_stl, printability_report
 
     path = Path(stl)
@@ -602,19 +629,39 @@ def _print_gate(
             stl_digest = geometry.sha256() if geometry is not None else file_sha256(path)
             key = content_key(
                 stl_digest,
+                json.dumps(bed, sort_keys=True, default=str),
                 file_sha256(Path(__file__)),
                 file_sha256(Path(printability_module.__file__)),
                 file_sha256(Path(preview_module.__file__)),
                 file_sha256(Path(mesh_module.__file__)),
             )
-            cache = open_cache(workspace.root, "printgate")
+            cache = open_cache(workspace.root, "printability")
             cached = cache.get_json(key)
-            if cached is not None:
+            if _valid_printability_report(cached):
                 return cached
         except (OSError, ValueError):
             cache = None
-    triangles, normals, areas = mesh_from_stl(stl)
-    report = printability_report(triangles, normals, areas)
+    triangles, normals, areas = mesh_from_stl(path)
+    report = printability_report(triangles, normals, areas, bed=bed)
+    if cache is not None:
+        with contextlib.suppress(OSError, ValueError):
+            cache.put_json(key, report)
+            cache.maybe_prune()
+    return report
+
+
+def _print_gate(
+    stl: str | Path, *, workspace: Any | None = None, geometry: GeometryRef | None = None
+) -> dict[str, Any]:
+    """Cheap blocking gate for the print pipeline: empty or open meshes.
+
+    The verdict is derived from the cached full printability report, so the gate
+    and ``printability_check`` share one mesh parse per STL instead of one each.
+    The gate is always evaluated against the default (bed-less) report: a target
+    bed can add a ``bed_overflow`` error that is not a gate failure.
+    """
+
+    report = _printability_report(stl, workspace=workspace, geometry=geometry)
     blocking = [
         issue
         for issue in report["issues"]
@@ -628,10 +675,6 @@ def _print_gate(
         "degenerate_triangles": report["degenerate_triangles"],
         "issues": blocking[:5],
     }
-    if cache is not None:
-        with contextlib.suppress(OSError, ValueError):
-            cache.put_json(key, gate)
-            cache.maybe_prune()
     return gate
 
 
@@ -661,12 +704,124 @@ def _require_printable(
     )
 
 
+_VIEWER_CACHE_FIELDS = (
+    "viewer_path",
+    "viewer_file",
+    "viewer_revision",
+    "viewer_revisions",
+    "viewer_triangles",
+    "viewer_bytes",
+)
+
+
+def _restore_viewer(rt: Runtime, asset_dir: Path, cached: Any) -> dict[str, Any] | None:
+    """Reuse a cached viewer only when its document is still the cached one.
+
+    Every selection writes the same ``viewer.html``; the digest check keeps a
+    hit from handing out another revision's document after the user switched
+    views.
+    """
+
+    if not isinstance(cached, dict):
+        return None
+    viewer = cached.get("viewer")
+    digest = cached.get("sha256")
+    if (
+        not isinstance(viewer, dict)
+        or not isinstance(digest, str)
+        or not digest
+        or any(field not in viewer for field in _VIEWER_CACHE_FIELDS)
+    ):
+        return None
+    viewer_path = viewer.get("viewer_path")
+    if not isinstance(viewer_path, str) or not viewer_path:
+        return None
+    candidate = Path(viewer_path)
+    viewer_file = candidate if candidate.is_absolute() else rt.workspace.root / candidate
+    try:
+        from ..cache import file_sha256
+
+        if (
+            not viewer_file.is_file()
+            or not (asset_dir / "viewer.html").is_file()
+            or viewer_file.stat().st_size != viewer.get("viewer_bytes")
+            or file_sha256(viewer_file) != digest
+        ):
+            return None
+    except (OSError, ValueError):
+        return None
+    restored = {field: viewer[field] for field in _VIEWER_CACHE_FIELDS}
+    restored["viewer_file"] = str(viewer_file)
+    if "viewer_skipped_revisions" in viewer:
+        restored["viewer_skipped_revisions"] = viewer["viewer_skipped_revisions"]
+    return restored
+
+
 def _asset_viewer(
     rt: Runtime, assets: AssetStore, manifest: dict[str, Any], *, selected: str = ""
 ) -> dict[str, Any]:
-    """Best-effort version-switchable viewer for the revisions that fit its budget."""
+    """Best-effort version-switchable viewer for the revisions that fit its budget.
+
+    The HTML is a pure function of the manifest's viewer fields, each STL's
+    content digest, the name/selection and the viewer code.  Rebuilding the same
+    revision changes only build metadata, so the cached result is reused instead
+    of re-encoding every STL and rewriting the whole document.  Any changed
+    input, missing file or unusable cache entry falls back to a normal build.
+    """
 
     asset_id = manifest["asset_id"]
+    name = str(manifest.get("name") or "")
+    revision_signature: list[tuple[str, str, Any, str]] = []
+    for item in manifest.get("revisions", []):
+        revision = str(item.get("revision") or "")
+        if not revision:
+            continue
+        stl = assets.revision_dir(asset_id, revision) / "model.stl"
+        if not stl.is_file():
+            continue
+        checks = (item.get("build") or {}).get("checks") or {}
+        digest = str((item.get("artifacts") or {}).get("model.stl") or "")
+        if not digest:
+            try:
+                from ..cache import file_sha256
+
+                digest = file_sha256(stl)
+            except OSError:
+                continue
+        revision_signature.append(
+            (revision, str(item.get("created_at") or ""), checks.get("volume_mm3"), digest)
+        )
+    if not revision_signature:
+        return {}
+    cache = None
+    cache_key = ""
+    cached_viewer: Any = None
+    try:
+        from .. import mesh as mesh_module
+        from .. import preview as preview_module
+        from .. import viewer as viewer_module
+        from ..cache import content_key, file_sha256, open_cache
+
+        viewer_source = Path(viewer_module.__file__)
+        cache = open_cache(rt.workspace.root, "viewer")
+        cache_key = content_key(
+            asset_id,
+            name,
+            selected,
+            MAX_VIEW_TRIANGLES,
+            json.dumps(revision_signature, separators=(",", ":")),
+            file_sha256(viewer_source),
+            file_sha256(viewer_source.with_name("viewer_template.html")),
+            file_sha256(Path(mesh_module.__file__)),
+            file_sha256(Path(preview_module.__file__)),
+        )
+        cached_viewer = cache.get_json(cache_key)
+    except (OSError, ValueError):
+        cache = None
+        cached_viewer = None
+    reused = _restore_viewer(rt, assets.asset_dir(asset_id), cached_viewer)
+    if reused is not None:
+        return reused
     entries: list[dict[str, Any]] = []
     for item in manifest.get("revisions", []):
         revision = str(item.get("revision") or "")
@@ -703,7 +858,6 @@ def _asset_viewer(
     included = {str(entry.get("revision") or "") for entry in view_entries}
     if selected not in included:
         selected = ""
-    name = str(manifest.get("name") or "")
     try:
         info = write_collection_viewer(
             assets.asset_dir(asset_id),
@@ -733,6 +887,10 @@ def _asset_viewer(
     }
     if omitted:
         viewer["viewer_skipped_revisions"] = omitted
+    if cache is not None:
+        with contextlib.suppress(OSError, ValueError):
+            cache.put_json(cache_key, {"viewer": viewer, "sha256": file_sha256(viewer_file)})
+            cache.maybe_prune()
     return viewer
 
 

@@ -9,7 +9,8 @@
 > - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
-> - Version 0.5.2 (released; Windows regression passed) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild, leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
+> - 2026-12-22 (unreleased code-review revision): fixes 20 security, engine and data-integrity issues; the tool count and confirmation strings are unchanged; compact JSON is now the default and the duplicate `structuredContent` is gone. See “Code-review revision, 2026-12-22” in the [README](../README.en.md).
+> - Version 0.5.2 (released; Windows regression passed) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild (since the 2026-12-22 revision, a failed rebuild of an already built revision keeps its last good artifacts), leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
 > - Version 0.5.0 (released) adds a cross-process `config.json` lock, re-checks meshes sliced with `allow_open` before `send`, creates the bridge token directory `0700`, removes the 19 pre-0.4.0 tool names from the MCP surface, and moves G-code parsing to `print3d/gcode.py`.
 > - Version 0.4.3 (passed Windows regression) fixes failed builds shadowing the last good revision, jobs sent to printers in unknown states, cross-origin redirect leaks, silently ignored negative slice options, and `printer_save` dropping fields; it also feeds OCC `is_valid` into the evidence verdict. See “Fixes in 0.4.3” in the [README](../README.en.md).
 > - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §17, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
@@ -396,9 +397,9 @@ The script contract (`model_build` runs static checks first):
 6. No attribute access starting with `_`, and no dynamic entry points such as `eval` / `exec` / `open` / `getattr` / `__import__`;
 7. Scripts are capped at 64 KiB.
 
-Static analysis is defence in depth; the real isolation is the subprocess: its own process group, CPU/file/handle limits, a timeout SIGKILL and an environment allowlist. Do not treat it as a multi-tenant sandbox — it assumes the person running the script is you.
+Static analysis is defence in depth; the real isolation is the subprocess: its own process group, CPU/file/handle limits, a timeout SIGKILL and an environment allowlist. build123d, sculta, FreeCAD and third-party modelling engines declared under `cad.engines` all run with these limits. Do not treat it as a multi-tenant sandbox — it assumes the person running the script is you.
 
-On Windows that chain becomes: the child joins a Job Object (closed, it kills the whole tree), pipes are decoded as UTF-8, and a timeout calls `TerminateJobObject`; there are **no** CPU-time, file-size or handle limits, only the wall-clock budget. The `sandbox` field of `print3d capabilities` reports what this machine actually enforces — do not assume parity with macOS / Linux.
+On Windows that chain becomes: the child joins a Job Object (closed, it kills the whole tree), pipes are decoded as UTF-8, and a timeout calls `TerminateJobObject`; there are **no** CPU-time, file-size or handle limits, only the wall-clock budget (all modelling-engine subprocesses follow this rule). The `sandbox` field of `print3d capabilities` reports what this machine actually enforces — do not assume parity with macOS / Linux.
 
 **Editing an existing STEP:**
 
@@ -418,7 +419,7 @@ def build_part():
     return base
 ```
 
-`input=` copies the STEP into the current revision and records its sha256, original filename and size; the revision stays rebuildable afterwards even if the original file is moved.
+`input=` first copies the STEP into a staging directory inside the revision; only a successful build atomically replaces `input.step` and updates its sha256, original filename and size. A failed build discards the staging copy and keeps the previous `input.step` and sha. `stored_input` always reads the sha of the file actually on disk; the revision stays rebuildable afterwards even if the original file is moved.
 
 **Iterating:** call `model_write` to append a new revision for every script change, then `model_build`; do not overwrite old revisions. `model_show` shows each revision's prompt and geometry, which makes comparison easy.
 
@@ -434,7 +435,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
 
 When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.png"` to the same `model_write`; `model_build` then returns `validation`. See [6.2 Dimension evidence and silhouette likeness](#62-dimension-evidence-and-silhouette-likeness). A spec bbox only checks the overall envelope: holes, slot widths, wall thickness and assembly clearances still need calipers, a slicer or a physical fit.
 
-- `image(action="import")` reads only from the path you give and stores a copy in the workspace `references/`; `image(action="generate")` needs an OpenAI-compatible images API key. The `reference` of `model_write` must be a path **inside the workspace** (`image_path` is), and passing an external absolute path directly is rejected with `path_outside_workspace`.
+- `image(action="import")` reads only from the path you give and stores a copy in the workspace `references/`; `image(action="generate")` needs an OpenAI-compatible images API key. The `reference` of `model_write` must be a path **inside the workspace** (`image_path` is), and passing an external absolute path directly is rejected with `path_outside_workspace`. Provider-returned image URLs reject loopback and private addresses by default; for a local provider that returns such URLs, set `images.<id>.allow_private=true` explicitly (or return `b64_json`).
 - Print3D **does not ship a vision model**. It is the host model that looks at the image; it reads proportions, hole positions and structure from the image, while Print3D stores the image on the revision and returns it side by side in the preview for comparison.
 - What the image cannot show — the back, internal structure, exact dimensions — has to be added in the prompt, or you should switch to a drawing/STEP.
 
@@ -637,18 +638,18 @@ Placeholders: `{prompt}`, `{image}`, `{outdir}`, `{name}`, `{mode}`. `command` /
 `model_write` stores a script for a **modelling engine** — the backend that executes it in `model_build`. This build ships the following engines and every example in 5.1 works unchanged (the default is `build123d`):
 
 - `build123d` (default): parametric B-rep (Python + OpenCascade); script rules are in 5.1.
-- `sculta` (formerly Forma): an external headless polyhedral engine. A Sculta script is in millimetres and must produce one part per revision; it exports a watertight mesh to STL and a planar-facet fallback to STEP. It does not import STEP: passing `model_build(input=...)` for a `sculta` asset is rejected; use `build123d` when you need STEP input. Requires a local Sculta CLI: `npm install -g sculta-3d` with `sculta` on PATH, or set `cad.sculta_path` in `config.json` to the executable.
+- `sculta` (formerly Forma): an external headless polyhedral engine. A Sculta script is in millimetres and must produce one part per revision; it exports a watertight mesh to STL and a planar-facet fallback to STEP. It does not import STEP: passing `model_build(input=...)` for a `sculta` asset is rejected; use `build123d` or `freecad` when you need STEP input. Requires a local Sculta CLI: `npm install -g sculta-3d` with `sculta` on PATH, or set `cad.sculta_path` in `config.json` to the executable.
 - `freecad`: FreeCAD's headless Python engine (`freecadcmd`). A script uses FreeCAD's own modules (most often `Part`), works in millimetres and defines `build_part()` returning a Part shape (or a list of shapes). It exports `model.stl` / `model.step` and also accepts STEP input: use `Part.read(INPUT_STEP)` inside `build_part()`. Requires a local FreeCAD (`freecadcmd --version` working); on macOS `/Applications/FreeCAD.app` is found automatically, otherwise set `cad.freecad_path` in `config.json` to the executable. Allowed imports: `FreeCAD`, `Part`, `Sketcher`, `Draft`, `Mesh`, `MeshPart`, `Import`, `ImportGui`, `PartDesign`, `BOPTools`, `math`; `build_part()` is required and the other static limits match build123d scripts (see 5.1). Note that `Vector` comes from the `FreeCAD` module (`import FreeCAD as App; App.Vector(...)`), not `Part.Vector`.
 
 `capabilities.engines` lists the registered engines (default first):
 
 ```json
-{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"], "version": "0.13.0"}
-{"name": "sculta", "available": false, "default": false, "parametric": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
-{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"], "version": "26.3.0"}
+{"name": "build123d", "available": true, "default": true, "parametric": true, "step_input": true, "outputs": ["stl", "step"], "version": "0.13.0"}
+{"name": "sculta", "available": false, "default": false, "parametric": false, "step_input": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
+{"name": "freecad", "available": true, "default": false, "parametric": true, "step_input": true, "outputs": ["stl", "step"], "version": "26.3.0"}
 ```
 
-An available engine carries the `version` it reports; `reason` and `hint` appear only when it is unavailable. The `availability` block of `route` includes `engines`, the engine names runnable on this machine right now.
+An available engine carries the `version` it reports; `reason` and `hint` appear only when it is unavailable. The `availability` block of `route` also includes `engines` (the engine names runnable on this machine right now) and `step_input` (the runnable engines that accept `model_build(input=...)`). STEP / hybrid availability is based on `step_input`, so FreeCAD alone can serve STEP without build123d.
 
 - `model_write(script, name="cube", confirm="WRITE cube", engine="build123d")` picks the engine. The name is stored on the revision (`kind`) and returned as `engine` by `model_write` and `model_build`; every `model_show` revision row also carries `engine` (for non-parametric revisions it is that revision's kind, e.g. `blender` or `cloud`). Later `model_write(asset_id=...)` and `model_build` calls use that revision's engine — you do not repeat `engine=`.
 - One asset belongs to one engine: a revision written with another engine is refused with `invalid_argument`; start a new asset instead. This keeps reviews within one revision history comparable.
@@ -672,7 +673,7 @@ No Print3D source change is needed: declare an external command under `cad.engin
 }
 ```
 
-`command` is an argv list (no shell); `parametric` and `step_input` are capability declarations (defaults `true` / `false`); a name starts with a lowercase letter and is at most 32 characters, and cannot shadow a built-in engine. Print3D writes each request to a temporary JSON file and runs `<command...> <request.json>`, reading one JSON object from stdout (logs go to stderr). Every request carries `"protocol": "print3d-engine/1"` and `"action"`:
+`command` is an argv list (no shell); `command[0]` may be an absolute path or a path relative to the Print3D process's working directory (there is no shell PATH lookup). `parametric` and `step_input` are capability declarations (defaults `true` / `false`); a name starts with a lowercase letter and is at most 32 characters, and cannot shadow a built-in engine. Print3D writes each request to a temporary JSON file and runs `<command...> <request.json>`, reading one JSON object from stdout (logs go to stderr). Every request carries `"protocol": "print3d-engine/1"` and `"action"`:
 
 | action | request fields | expected response / side effect |
 | --- | --- | --- |
@@ -691,7 +692,9 @@ print3d engines install sculta      # install or upgrade sculta-3d globally (npm
 print3d engines install freecad     # no automatic install: prints the download hint
 ```
 
-`print3d engines` reuses the `capabilities.engines` probe and adds `executable` (the interpreter for build123d) and `install` (only for engines we can install automatically). Only two engines can be installed/upgraded automatically: `build123d` (`pip install --upgrade "build123d>=0.9,<0.15"`, which updates the engine only and leaves Print3D itself alone; when the current interpreter has no pip it uses `uv pip install --python <python> --upgrade "build123d>=0.9,<0.15"`) and `sculta` (`npm install --global sculta-3d`). FreeCAD is a desktop application: `print3d engines install freecad` returns `invalid_argument` with the download URL; third-party engines declared in `cad.engines` are installed by their own means. **Install commands run only when this CLI command is invoked explicitly** — `print3d serve` and MCP tools never install software.
+`print3d engines` reuses the `capabilities.engines` probe and adds `executable` (the interpreter for build123d) and `install` (only for engines we can install automatically). Only two engines can be installed/upgraded automatically: `build123d` (installed into the probed `cad.python` interpreter, or Print3D's own interpreter when none is configured, via that interpreter's `pip install --upgrade "build123d>=0.9,<0.15"` — this updates the engine only and leaves Print3D itself alone; when that interpreter has no pip it uses `uv pip install --python <that interpreter> --upgrade "build123d>=0.9,<0.15"`) and `sculta` (`npm install --global sculta-3d`). FreeCAD is a desktop application: `print3d engines install freecad` returns `invalid_argument` with the download URL; third-party engines declared in `cad.engines` are installed by their own means. **Install commands run only when this CLI command is invoked explicitly** — `print3d serve` and MCP tools never install software.
+
+Engine probes are briefly cached: the `capabilities` readiness snapshot for 60 s and the build123d version probe for 300 s; third-party `cad.engines` engines are cached for 60 s only when available (unavailable results are not cached). The sculta version is cached by executable mtime/size. If a fixed environment still shows the old result, wait for the cache to expire, restart the server, or run `print3d engines install ...` (which clears capability caches).
 
 Besides the existing `cad` check, `print3d doctor` adds an `engine:<name>` check for every non-default engine: `pass` when available, `warn` when missing (it does not affect the doctor's `ok`). If **no** modelling engine is available at startup, `print3d serve` prints one hint to stderr (telling the user to run `print3d engines`) without polluting the stdio JSON-RPC stream.
 
@@ -1017,7 +1020,6 @@ Material temperatures are mapped automatically from `material`; for fine-tuning,
         {"material": "PETG", "color": "#FFFFFF"}
       ],
       "build_plate": "textured_pei",
-      "api_key_env": "MOONRAKER_API_KEY",
       "timeout_s": 30
     }
   ]
@@ -1032,19 +1034,21 @@ printer(action="save", printer_id="u1", adapter="moonraker", base_url="http://19
              confirm="SAVE PRINTER u1")
 ```
 
-`printer(action="save")` upserts by `printer_id` and merges by default (`mode="merge"`): only the fields you pass change; omitted `slots`, `api_key_env`, `http`, `model`, `enabled` and friends keep their values. Pass `mode="replace"` to reset the printer to exactly this call. `printer(action="remove", printer_id="u1", confirm="REMOVE PRINTER u1")` deletes.
+`printer(action="save")` upserts by `printer_id` and merges by default (`mode="merge"`): only the fields you pass change; omitted `slots`, `http`, `model`, `enabled` and friends keep their values. Pass `mode="replace"` to reset the printer to exactly this call. `printer(action="remove", printer_id="u1", confirm="REMOVE PRINTER u1")` deletes. The tool no longer accepts `api_key_env`, `access_code_env` or `password_env`: set `PRINT3D_PRINTER_<ID>_<ROLE>` (non-alphanumerics in the ID become `_`, then upper-case; ROLE is `API_KEY` / `ACCESS_CODE` / `PASSWORD`), or put the value under `printers.<id>.<role>` in `secrets.json`; old fields are ignored. A printer that has credentials cannot be moved to another `base_url` with `printer(action="save")` (same-origin only); an operator must edit `config.json` to change the address.
 
 ### 9.2 Adapters
 
 | Adapter | Fits | Notes |
 | --- | --- | --- |
-| `moonraker` | Klipper / Snapmaker U1 and so on | `/server/files/upload` + `/printer/print/start`; supports arbitrary G-code calibration commands and JSON calibration factors |
+| `moonraker` | Klipper / Snapmaker U1 and so on | `/server/files/upload` + `/printer/print/start`; supports configured G-code calibration commands and JSON calibration factors |
 | `octoprint` | OctoPrint | `/api/files/local` + `/api/job` |
 | `bambu_lan` | Bambu LAN mode | MQTT/TLS + implicit FTPS + 3MF; community protocol implementation, **not yet verified on hardware** |
 | `prusalink` | PrusaLink | HTTP Digest; the password is the one on the printer screen, not an API key |
 | `http` | Unknown / in-house printers | Endpoints, field paths and state names all live in configuration; no code changes needed |
 
-Bambu LAN needs `serial` and `access_code_env`; PrusaLink's `username` defaults to `maker`, and the password goes in secrets or `password_env`.
+Bambu LAN needs `serial`; put the access code under `printers.<id>.access_code` in `secrets.json` or in `PRINT3D_PRINTER_<ID>_ACCESS_CODE`. PrusaLink's `username` defaults to `maker`; put its password under `printers.<id>.password` or in `PRINT3D_PRINTER_<ID>_PASSWORD`.
+
+Bambu LAN verifies MQTT/TLS and implicit-FTPS certificates and hostnames by default. For a self-signed certificate point `printers[].tls_ca_file` in `config.json` at a PEM CA file, or explicitly set `printers[].tls_insecure: true` on a trusted LAN. Both are operator-only settings: `printer(action="save")` cannot set or clear them.
 
 ### 9.3 Toolheads and filament slots
 
@@ -1080,6 +1084,8 @@ SET_PRINT_PREFERENCES FLOW_CALIBRATE=1
 
 The printer then runs `SM_PRINT_FLOW_CALIBRATE` inside `PRINT_START`. Generic Klipper can substitute its own macro. The command can only be set while idle; the firmware rejects it during a print. If it is not configured, or the adapter does not support it, you get an explicit error rather than a silent skip.
 
+`flow_calibration.enable_gcode` / `disable_gcode` are operator-only `config.json` fields (`printer(action="save")` cannot set them or accept arbitrary G-code, and saving other fields keeps the configured values); `flow_calibration.factors_url` must be same-origin with `base_url`.
+
 With multiple colours it de-duplicates by **physical toolhead**: multi-toolhead machines calibrate each head they use, while single-nozzle multi-colour calibrates once. `trim_unused_tools` + `tool_macros` can strip preheat/prime/calibration lines for unused toolheads from the start G-code, but only macro names listed in the configuration are matched.
 
 ---
@@ -1103,6 +1109,8 @@ Common environment variables:
 
 Provider key resolution order: the variable named by `api_key_env` → `PRINT3D_<ID>_API_KEY` → `<ID>_API_KEY` → `secrets.json`.
 
+Printer credentials do not use that provider resolution and never fall back to `<ID>_API_KEY`: first `PRINT3D_PRINTER_<ID>_<ROLE>` (non-alphanumerics in the ID become `_`, then upper-case; ROLE is `API_KEY` / `ACCESS_CODE` / `PASSWORD`), then `printers.<id>.<role>` in `secrets.json`. The pre-0.8.0 `api_key_env`, `access_code_env` and `password_env` fields on printer objects are now ignored.
+
 ### 10.2 config.json structure
 
 ```json
@@ -1122,7 +1130,7 @@ Provider key resolution order: the variable named by `api_key_env` → `PRINT3D_
 
 Secrets are **not written into config.json**. `print3d config` reports only `has_key`, and logs and tool output are redacted.
 
-`server.payload_mode` is either `"full"` (default, the historical indented JSON) or `"compact"` (the same JSON without indentation; `structuredContent` is unchanged) and only affects the text size returned to the Agent.
+`server.payload_mode` defaults to `"compact"` (the same JSON without indentation); set `"full"` to keep the historical indented JSON. Tool results no longer also return a duplicate `structuredContent` block — parse the JSON in the text block. It only affects the text size returned to the Agent; the JSON fields are unchanged.
 
 ### 10.3 secrets.json
 
@@ -1133,9 +1141,12 @@ Secrets are **not written into config.json**. `print3d config` reports only `has
     "hunyuan": "hunyuan_api_key_here",
     "openai": "openai_api_key_here"
   },
-  "server": {"token": "optional_http_bearer_token"}
+  "server": {"token": "optional_http_bearer_token"},
+  "printers": {"u1": {"api_key": "printer_api_key_here"}}
 }
 ```
+
+The `printers` block accepts `api_key`, `access_code` and `password`; keys are printer ids (lower-case).
 
 ```bash
 # macOS / Linux
@@ -1174,16 +1185,16 @@ Use different `--workspace` / `PRINT3D_WORKSPACE` values to isolate assets, jobs
 
 1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset(action="list")`, `model_show`, `printability_check`, `design_rules`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
 2. **Writes require exact confirmation**: confirmation strings are compared character by character; a mismatch returns `confirmation_mismatch` and writes no files. Do not assemble `confirm` from memory — copy it from `slice(action="plan")` or a tool result.
-3. **Path sandbox**: except for `image(action="import")` reading an image you specify, every user-supplied path is resolved (symlinks included) and validated; an escape returns `path_outside_workspace`. `asset(action="export")`'s `out_path` cannot write outside the workspace either.
-4. **Script policy + subprocess isolation**: build123d scripts pass an AST allowlist first, then run in a separate process group with CPU/file/handle limits, a timeout SIGKILL and a clean environment. bpy scripts are reviewed and then run the same way. Static review is defence in depth, not a multi-tenant sandbox. On Windows the child runs in a Job Object and a timeout kills the whole tree, but there are no CPU/file-size/handle limits — `capabilities.sandbox` is the authoritative answer.
-5. **Bounded downloads**: cloud model downloads accept only http(s), limit the number of redirects and count bytes as they stream; concept image URLs have size limits too. HTTP mode compares Bearer tokens in constant time.
-6. **No arbitrary G-code**: `send` accepts only slicer output, checks before uploading, and does not retry automatically.
+3. **Path sandbox**: except for `image(action="import")` reading an image you specify, every user-supplied path is resolved (symlinks included) and validated; an escape returns `path_outside_workspace`. `asset(action="export")`'s `out_path` is confined to the export-only `exports/` directory, so it cannot overwrite workspace files such as `config.json` or `secrets.json`.
+4. **Script policy + subprocess isolation**: build123d scripts pass an AST allowlist first, then run in a separate process group with CPU/file/handle limits, a timeout SIGKILL and a clean environment; sculta, FreeCAD and third-party `cad.engines` engines run with the same limits. bpy scripts are reviewed and then run the same way. Static review is defence in depth, not a multi-tenant sandbox. On Windows the child runs in a Job Object and a timeout kills the whole tree, but there are no CPU/file-size/handle limits — `capabilities.sandbox` is the authoritative answer.
+5. **Bounded downloads**: cloud model downloads and concept-image URL downloads accept only http(s), limit the number of redirects, count bytes as they stream and re-check the target after every redirect (private and loopback addresses are refused by default; a provider may opt in with `providers.cloud.<id>.allow_private=true` or `images.<id>.allow_private=true`); HTTP mode compares Bearer tokens in constant time.
+6. **No arbitrary G-code**: `send` accepts only slicer output, checks before uploading, and does not retry automatically. Flow-calibration G-code can only be written to `config.json` by an operator; the model can only switch an existing configuration on or off.
 7. **Secrets never reach the logs**: read only from environment variables or `secrets.json`, with uniform redaction on output.
 8. **Local by default**: apart from explicitly calling cloud generation, modelling, rendering and slicing all happen on your machine; sending goes only to your printer.
 
 **It is not a service for untrusted users.** Do not expose HTTP mode to the public internet; on shared machines keep workspace and secrets permissions tight; cloud generation sends the prompt/image to a third party, so use the local path for sensitive content.
 
-The `sandbox` field of `print3d capabilities` is exactly what this machine enforces (`wall_clock_timeout`, `tree_kill`, `kill_method`, `cpu_time_limit`, `file_size_limit`, `open_file_limit`). The last three are `false` on Windows — that is a fact about the platform, not a setting; if you need strict quotas, run model builds on macOS/Linux.
+The `sandbox` field of `print3d capabilities` is exactly what this machine enforces for every modelling-engine subprocess (`wall_clock_timeout`, `tree_kill`, `kill_method`, `cpu_time_limit`, `file_size_limit`, `open_file_limit`). The last three are `false` on Windows — that is a fact about the platform, not a setting; if you need strict quotas, run model builds on macOS/Linux.
 
 ---
 

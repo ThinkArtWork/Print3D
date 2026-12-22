@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 import time
@@ -34,6 +35,8 @@ JOB_FILE = "job.json"
 
 _READ_ATTEMPTS = 6
 _READ_BACKOFF_S = 0.02
+
+_log = logging.getLogger(__name__)
 
 
 def _read_job_text(path: Path) -> str:
@@ -176,22 +179,28 @@ class Job:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Job:
-        return cls(
-            id=str(data["job_id"]),
-            kind=str(data["kind"]),
-            state=str(data.get("state", "queued")),
-            provider=data.get("provider"),
-            params=dict(data.get("params") or {}),
-            result=dict(data.get("result") or {}),
-            progress=data.get("progress"),
-            message=data.get("message"),
-            error=data.get("error"),
-            artifacts=[Artifact.from_dict(item) for item in data.get("artifacts") or []],
-            created_at=_parse_iso(data.get("created_at")) or utcnow(),
-            updated_at=_parse_iso(data.get("updated_at")) or utcnow(),
-            started_at=_parse_iso(data.get("started_at")),
-            finished_at=_parse_iso(data.get("finished_at")),
-        )
+        state = _validate_job_record(data)
+        try:
+            return cls(
+                id=data["job_id"],
+                kind=data["kind"],
+                state=state,
+                provider=data.get("provider"),
+                params=dict(data.get("params") or {}),
+                result=dict(data.get("result") or {}),
+                progress=data.get("progress"),
+                message=data.get("message"),
+                error=data.get("error"),
+                artifacts=[Artifact.from_dict(item) for item in data.get("artifacts") or []],
+                created_at=_job_timestamp(data.get("created_at"), "created_at") or utcnow(),
+                updated_at=_job_timestamp(data.get("updated_at"), "updated_at") or utcnow(),
+                started_at=_job_timestamp(data.get("started_at"), "started_at"),
+                finished_at=_job_timestamp(data.get("finished_at"), "finished_at"),
+            )
+        except JobStateError:
+            raise
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise _invalid_job_record(str(exc)) from exc
 
 
 def _check_progress(progress: float | None) -> float | None:
@@ -204,6 +213,90 @@ def _check_progress(progress: float | None) -> float | None:
     if progress < 0 or progress > 1:
         raise InvalidArgument(f"progress must be in [0, 1], got {progress!r}")
     return float(progress)
+
+
+def _invalid_job_record(detail: str) -> JobStateError:
+    return JobStateError(
+        f"Corrupt job record: {detail}",
+        hint="Delete the job directory if it is not needed.",
+    )
+
+
+def _job_timestamp(value: Any, field: str) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise _invalid_job_record(f"{field} must be an ISO timestamp or null")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise _invalid_job_record(f"{field} is not a valid ISO timestamp: {value!r}") from exc
+
+
+def _validate_job_record(data: Any) -> str:
+    """Validate one ``job.json`` payload and return its state.
+
+    Malformed records raise :class:`JobStateError` instead of ``KeyError`` /
+    ``TypeError`` so every caller (``load``, ``iter_jobs`` / ``list``, startup
+    recovery and ``counts``) treats them the same way: skip the record and keep
+    serving the rest of the jobs.
+    """
+
+    if not isinstance(data, dict):
+        raise _invalid_job_record("expected a JSON object")
+    for name in ("job_id", "kind"):
+        value = data.get(name)
+        if not isinstance(value, str) or not value.strip():
+            raise _invalid_job_record(f"{name} must be a non-empty string")
+    state = data.get("state", "queued")
+    if state is None:
+        state = "queued"
+    if not isinstance(state, str) or not state.strip():
+        raise _invalid_job_record("state must be a non-empty string")
+    provider = data.get("provider")
+    if provider is not None and not isinstance(provider, str):
+        raise _invalid_job_record("provider must be a string or null")
+    for name in ("params", "result", "error"):
+        value = data.get(name)
+        if value is not None and not isinstance(value, dict):
+            raise _invalid_job_record(f"{name} must be a JSON object or null")
+    message = data.get("message")
+    if message is not None and not isinstance(message, str):
+        raise _invalid_job_record("message must be a string or null")
+    try:
+        _check_progress(data.get("progress"))
+    except InvalidArgument as exc:
+        raise _invalid_job_record(f"progress is invalid: {exc.message}") from exc
+    artifacts = data.get("artifacts")
+    if artifacts is not None:
+        if not isinstance(artifacts, list):
+            raise _invalid_job_record("artifacts must be a list")
+        for index, item in enumerate(artifacts):
+            if not isinstance(item, dict):
+                raise _invalid_job_record(f"artifacts[{index}] must be an object")
+            path = item.get("path")
+            if not isinstance(path, str) or not path.strip():
+                raise _invalid_job_record(
+                    f"artifacts[{index}].path must be a non-empty string"
+                )
+            kind = item.get("kind")
+            if kind is not None and not isinstance(kind, str):
+                raise _invalid_job_record(
+                    f"artifacts[{index}].kind must be a string or null"
+                )
+            size = item.get("bytes")
+            if size is not None and (
+                not isinstance(size, int) or isinstance(size, bool) or size < 0
+            ):
+                raise _invalid_job_record(
+                    f"artifacts[{index}].bytes must be a non-negative integer or null"
+                )
+            digest = item.get("sha256")
+            if digest is not None and not isinstance(digest, str):
+                raise _invalid_job_record(
+                    f"artifacts[{index}].sha256 must be a string or null"
+                )
+    return state
 
 
 def sha256_file(path: Path, *, chunk: int = 1 << 20) -> str:
@@ -221,19 +314,20 @@ def _read_job_state(path: Path) -> str | None:
     does not materialise ``Job``/``Artifact`` objects for every record; params
     and result payloads can be large and are irrelevant to a count.
 
-    Returns ``None`` for records the full loader would skip as corrupt, and for
-    structurally incomplete records (no ``job_id``/``kind``) that the full
-    loader would instead raise on.  An absent ``state`` defaults to ``queued``
-    exactly like ``Job.from_dict``.
+    Returns ``None`` for records the full loader would skip as corrupt: JSON
+    errors and records rejected by the same field validation as
+    ``Job.from_dict``.  An absent ``state`` defaults to ``queued`` exactly like
+    ``Job.from_dict``.
     """
 
     try:
         data = json.loads(_read_job_text(path))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict) or "job_id" not in data or "kind" not in data:
+    try:
+        return _validate_job_record(data)
+    except JobStateError:
         return None
-    return str(data.get("state", "queued"))
 
 
 class JobStore:
@@ -286,13 +380,20 @@ class JobStore:
             )
         try:
             data = json.loads(_read_job_text(path))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise JobStateError(
                 f"Corrupt job record: {path}",
                 hint="Delete the job directory if it is not needed.",
                 details={"path": str(path), "error": str(exc)},
             ) from exc
-        return Job.from_dict(data)
+        try:
+            return Job.from_dict(data)
+        except JobStateError as exc:
+            raise JobStateError(
+                f"Corrupt job record: {path}",
+                hint="Delete the job directory if it is not needed.",
+                details={"path": str(path), "error": exc.message},
+            ) from exc
 
     def exists(self, job_id: str) -> bool:
         return self.job_path(job_id).is_file()
@@ -302,7 +403,10 @@ class JobStore:
             if entry.is_dir() and JOB_ID_RE.match(entry.name):
                 try:
                     yield self.load(entry.name)
-                except (JobNotFound, JobStateError):
+                except JobNotFound:
+                    continue
+                except JobStateError as exc:
+                    _log.warning("Skipping bad job record %s: %s", entry.name, exc.message)
                     continue
 
     # -- lifecycle -------------------------------------------------------
@@ -413,6 +517,31 @@ class JobStore:
 
     def cancel(self, job_id: str, *, reason: str | None = None) -> Job:
         return self.transition(job_id, "cancelled", message=reason or "cancelled by request")
+
+    def force_fail(
+        self,
+        job_id: str,
+        error: dict[str, Any],
+        *,
+        message: str | None = None,
+    ) -> Job:
+        """Last-resort terminal write when the normal failed transition failed.
+
+        Used only by the runner after ``fail``/``transition`` raised, so a job
+        cannot stay "running" forever.  It is not part of the user-facing state
+        machine: an already-terminal job is returned unchanged.
+        """
+
+        def mutate(job: Job) -> None:
+            if job.is_terminal:
+                return
+            job.state = "failed"
+            job.error = error
+            if message is not None:
+                job.message = message
+            job.finished_at = utcnow()
+
+        return self._mutate(job_id, mutate)
 
     def set_progress(self, job_id: str, progress: float, *, message: str | None = None) -> Job:
         def mutate(job: Job) -> None:

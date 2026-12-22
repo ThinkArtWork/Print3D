@@ -51,6 +51,8 @@ _CMD_SUFFIXES = (".cmd", ".bat")
 _PY_SUFFIXES = (".py", ".pyw")
 _SHEBANG_LIMIT = 512
 _HANDLE = ctypes.c_void_p
+_LIMIT_EXEC = Path(__file__).with_name("limit_exec.py")
+_CPU_LIMIT_SLACK_S = 5
 
 
 # ------------------------------------------------------- sandboxed env ----
@@ -550,17 +552,23 @@ def run_bounded(
     timeout: float | None = None,
     on_stdout_line: Callable[[str], None] | None = None,
     cancel: threading.Event | None = None,
+    limits: bool = False,
 ) -> Bounded:
     """Run ``command`` to completion, killing the whole tree on timeout.
 
     This is the one place that implements the "start isolated, wait with a
     budget, terminate the group, drain the pipes" sequence shared by the CAD,
     drawing, feature, fit, slicer, Blender and local-generator workers.
+
+    ``limits=True`` applies the same POSIX rlimits as :mod:`print3d.cad_worker`
+    to an external engine that does not run through that worker.  Windows has no
+    rlimit equivalent, so there only the wall-clock timeout applies.
     """
 
     started = time.monotonic()
+    argv = limited_command(command, timeout=timeout) if limits else command
     try:
-        with child(command, cwd=cwd, env=env) as process:
+        with child(argv, cwd=cwd, env=env) as process:
             if on_stdout_line is not None:
                 return _stream_bounded(
                     process, started, timeout=timeout, on_line=on_stdout_line, cancel=cancel
@@ -585,6 +593,30 @@ def run_bounded(
                     )
     except OSError as exc:
         return _bounded_outcome(None, started, "", "", start_error=str(exc))
+
+
+def limited_command(command: Sequence[str], *, timeout: float | None) -> list[str]:
+    """Wrap ``command`` in the POSIX rlimit launcher, or return it unchanged.
+
+    The wrapper sets RLIMIT_CPU (the wall-clock budget plus slack), RLIMIT_CORE,
+    RLIMIT_NOFILE and RLIMIT_FSIZE, then execs the engine.  Windows has no
+    rlimits: the command runs as before with only a wall-clock timeout.
+    """
+
+    if IS_WINDOWS:
+        return list(command)
+    if timeout is None:
+        raise ValueError("limits require a wall-clock timeout")
+    return [
+        sys.executable,
+        "-I",
+        "-B",
+        str(_LIMIT_EXEC),
+        "--cpu-seconds",
+        str(int(timeout) + _CPU_LIMIT_SLACK_S),
+        "--",
+        *command,
+    ]
 
 
 def _stream_bounded(
@@ -681,6 +713,20 @@ def run_capture(
     )
 
 
+def exit_description(exit_code: int | None, what: str = "the program") -> str:
+    """Word a non-zero exit status, including a signal kill, without guessing."""
+
+    if exit_code is None:
+        return f"{what} ended without an exit status"
+    if exit_code < 0:
+        try:
+            name = signal.Signals(-exit_code).name
+        except ValueError:
+            name = f"signal {-exit_code}"
+        return f"{what} was killed by {name}"
+    return f"{what} exited with code {exit_code}"
+
+
 def describe_limits() -> dict[str, Any]:
     """What this platform can actually enforce around generated code.
 
@@ -716,7 +762,8 @@ def describe_limits() -> dict[str, Any]:
         "open_file_limit": True,
         "notes": [
             "Generated code runs in its own session with RLIMIT_CPU, RLIMIT_FSIZE "
-            "and RLIMIT_NOFILE applied before the user script is imported.",
+            "and RLIMIT_NOFILE applied before the user script is imported; Sculta, "
+            "FreeCAD and configured engines get the same limits via limit_exec.py.",
         ],
     }
 
@@ -725,6 +772,8 @@ __all__ = [
     "IS_WINDOWS",
     "child",
     "describe_limits",
+    "exit_description",
+    "limited_command",
     "open_job",
     "resolve_command",
     "run_capture",

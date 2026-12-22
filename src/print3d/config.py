@@ -40,11 +40,11 @@ class ServerSettings(BaseModel):
     token_env: str = "PRINT3D_TOKEN"
     # core / standard / all; see print3d.tiers.  "all" keeps the old surface.
     tool_tier: str = "all"
-    # JSON text blocks returned to the host: "full" is the historical
-    # pretty-printed form, "compact" re-serialises the same JSON without
-    # indentation (smaller model context, identical parsed value).  The
-    # structuredContent block is untouched either way.
-    payload_mode: Literal["full", "compact"] = "full"
+    # JSON text blocks returned to the host: "compact" re-serialises the same
+    # JSON without indentation (smaller model context, identical parsed value);
+    # "full" is the historical pretty-printed form.  Tool results no longer
+    # include a duplicate structuredContent block.
+    payload_mode: Literal["full", "compact"] = "compact"
 
 
 class ProvidersSettings(BaseModel):
@@ -71,6 +71,7 @@ class ImageProviderSettings(BaseModel):
     size: str = "1024x1024"
     timeout_s: float = Field(default=120.0, gt=1, le=600)
     api_key_env: str = "OPENAI_API_KEY"
+    allow_private: bool = False
 
 
 class EngineSettings(BaseModel):
@@ -142,6 +143,10 @@ class PrinterSettings(BaseModel):
     # enable_gcode/disable_gcode, factors_url, factors_key, extruder_keys.
     flow_calibration: dict[str, Any] = Field(default_factory=dict)
     serial: str | None = None
+    # Deprecated: printer credentials come from the printer-only namespace
+    # (PRINT3D_PRINTER_<ID>_<ROLE> env vars or secrets.json "printers.<id>"),
+    # see Secrets.printer_secret.  These legacy fields are ignored so a tool
+    # call can never name an arbitrary environment variable.
     access_code_env: str | None = None
     username: str | None = None
     password_env: str | None = None
@@ -149,6 +154,11 @@ class PrinterSettings(BaseModel):
     http: dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
     api_key_env: str | None = None
+    # Bambu LAN TLS is verified by default.  An operator can point at a CA file
+    # for a self-signed printer certificate; disabling verification is an
+    # explicit opt-in for a trusted LAN only and is never accepted from a tool.
+    tls_ca_file: str | None = None
+    tls_insecure: bool = False
     timeout_s: float = Field(default=30.0, gt=1, le=300)
 
 
@@ -473,8 +483,22 @@ def _provider_env_names(provider_id: str) -> list[str]:
     return [f"{ENV_PREFIX}{slug}_API_KEY", f"{slug}_API_KEY"]
 
 
+PRINTER_SECRET_ROLES = ("api_key", "access_code", "password")
+
+
+def _printer_env_name(printer_id: str, role: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", printer_id).upper()
+    return f"{ENV_PREFIX}PRINTER_{slug}_{role.upper()}"
+
+
 class Secrets:
-    """API keys from ``secrets.json`` (never logged, never echoed)."""
+    """API keys from ``secrets.json`` (never logged, never echoed).
+
+    Provider keys live under ``providers.<id>``.  Printer credentials use
+    their own namespace, ``printers.<id>.<role>`` (``api_key``, ``access_code``
+    or ``password``), or ``PRINT3D_PRINTER_<ID>_<ROLE>`` in the environment;
+    see :meth:`printer_secret`.
+    """
 
     def __init__(
         self,
@@ -567,6 +591,42 @@ class Secrets:
                 return "env"
         return "secrets" if self.raw_provider_key(provider_id) else None
 
+    def _printer_secret_source(self, printer_id: str, role: str) -> tuple[str | None, str | None]:
+        """Look up one printer credential in the printer-only namespace.
+
+        Only two places are consulted: ``PRINT3D_PRINTER_<SLUG>_<ROLE>`` in the
+        environment and ``secrets.json``'s ``printers.<id>.<role>`` object.
+        There is deliberately no fallback to ``providers`` or to a generic
+        ``<NAME>_API_KEY`` variable: those belong to cloud providers and must
+        never become reachable from a printer URL.
+        """
+        if role not in PRINTER_SECRET_ROLES:
+            raise ValueError(f"unknown printer secret role: {role!r}")
+        name = _printer_env_name(printer_id, role)
+        value = os.environ.get(name)
+        if value and value.strip():
+            return "env", value.strip()
+        printers = self._data.get("printers")
+        if isinstance(printers, dict):
+            entry = printers.get(printer_id)
+            if isinstance(entry, dict):
+                value = entry.get(role)
+                if isinstance(value, str) and value.strip():
+                    return "secrets", value.strip()
+        return None, None
+
+    def printer_secret(self, printer_id: str, role: str) -> str | None:
+        """Return one printer credential, or ``None`` (see ``_printer_secret_source``)."""
+        return self._printer_secret_source(printer_id, role)[1]
+
+    def printer_secret_source(self, printer_id: str, role: str) -> str | None:
+        """Return ``"env"``, ``"secrets"`` or ``None`` for one printer credential."""
+        return self._printer_secret_source(printer_id, role)[0]
+
+    def printer_has_any_secret(self, printer_id: str) -> bool:
+        """Whether any printer credential is stored for *printer_id*."""
+        return any(self._printer_secret_source(printer_id, role)[0] for role in PRINTER_SECRET_ROLES)
+
 
 def redact(text: str, secrets: list[str | None]) -> str:
     """Mask every known secret inside ``text`` (for logs and errors)."""
@@ -599,6 +659,7 @@ __all__ = [
     "Config",
     "ImageProviderSettings",
     "LoadedConfig",
+    "PRINTER_SECRET_ROLES",
     "Secrets",
     "default_config_dict",
     "load_all",

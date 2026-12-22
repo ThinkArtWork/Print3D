@@ -9,7 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from .errors import InvalidArgument
-from .printer_http import _HttpPrinter
+from .printer_http import _HttpPrinter, same_origin
 from .printer_state import DEFAULT_TIMEOUT_S, PrinterState
 
 _HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
@@ -129,8 +129,14 @@ def _dig(payload: Any, path: str | None, default: Any = None) -> Any:
 _HTTP_SECTIONS = ("status", "upload", "start", "cancel")
 
 
-def validate_http_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Validate the declarative adapter block, returning it for chaining."""
+def validate_http_config(
+    config: dict[str, Any], *, base_url: str | None = None
+) -> dict[str, Any]:
+    """Validate the declarative adapter block, returning it for chaining.
+
+    When *base_url* is supplied, every endpoint path must stay on that origin;
+    the request layer enforces the same rule before sending credentials.
+    """
 
     if not isinstance(config, dict) or not config:
         raise InvalidArgument(
@@ -151,6 +157,11 @@ def validate_http_config(config: dict[str, Any]) -> dict[str, Any]:
             )
         if not isinstance(value.get("path"), str) or not value["path"].strip():
             raise InvalidArgument(f"The http adapter's {section!r} section needs a 'path' string")
+        if base_url is not None and not same_origin(base_url, value["path"].strip()):
+            raise InvalidArgument(
+                f"The http adapter's {section!r} path must stay on the printer's base_url",
+                hint="Use an endpoint path on the configured printer origin (scheme, host and port must match).",
+            )
         method = value.get("method")
         if method is not None and not isinstance(method, str):
             raise InvalidArgument(f"The http adapter's {section!r} method must be a string")
@@ -201,7 +212,7 @@ class HttpPrinter(_HttpPrinter):
             timeout_s=timeout_s,
             transport=transport,
         )
-        self.http = validate_http_config(http)
+        self.http = validate_http_config(http, base_url=base_url)
         self.username = username
         self.password = password
         self.storage = storage or "local"

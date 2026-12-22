@@ -685,19 +685,28 @@ def _resolved_private(host: str) -> bool:
     return False
 
 
-def _checked_url(url: str, *, allow_private: bool = False) -> str:
+def _checked_url(
+    url: str,
+    *,
+    allow_private: bool = False,
+    subject: str = "model URL",
+    hint: str | None = None,
+) -> str:
     """Reject anything that is not a plain http(s) URL with a public host.
 
     The host is checked twice: as written (catches ``127.0.0.1`` and friends)
     and via DNS (catches a public name that resolves to a private address).  A
     short DNS rebinding window remains between this check and the request; the
     check is repeated on every redirect hop, which closes the common case.
+
+    ``subject`` and ``hint`` let other providers (for example the image
+    downloader) reuse the same check with wording that fits their resource.
     """
 
     parsed = urlparse(url)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
         raise InvalidArgument(
-            "The provider returned a model URL that is not http(s)",
+            f"The provider returned a {subject} that is not http(s)",
             details={"scheme": parsed.scheme},
         )
     host = parsed.hostname or ""
@@ -705,15 +714,17 @@ def _checked_url(url: str, *, allow_private: bool = False) -> str:
         literal_private = _is_private_host(host)
         if literal_private or _resolved_private(host):
             message = (
-                "The provider returned a private or loopback model URL"
+                f"The provider returned a private or loopback {subject}"
                 if literal_private
-                else "The provider returned a model URL that resolves to a private "
+                else f"The provider returned a {subject} that resolves to a private "
                 "or loopback address"
             )
             raise InvalidArgument(
                 message,
                 hint=(
-                    "Use a public model URL, or set providers.cloud.<id>.allow_private=true "
+                    hint
+                    if hint is not None
+                    else "Use a public model URL, or set providers.cloud.<id>.allow_private=true "
                     "for a local provider."
                 ),
                 details={"host": host, "addresses": _addresses(host)},

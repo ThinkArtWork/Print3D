@@ -9,7 +9,8 @@
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
-> - 0.5.2（已发布，Windows 回归通过）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
+> - 2026-12-22（未发布代码审查修订）：修复 20 项安全、引擎与数据完整性问题；工具数与确认串不变；默认紧凑 JSON 且不再返回重复的 `structuredContent`。详见 README「2026-12-22 代码审查修订」。
+> - 0.5.2（已发布，Windows 回归通过）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射（2026-12-22 修订后，已成功版本在重建失败时保留上次成功产物）、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
 > - 0.5.0（已发布）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名（19 个）已从 MCP 面移除、不可调用、G-code 解析拆到 `print3d/gcode.py`。
 > - 0.4.3（已通过 Windows 回归）修复失败构建遮蔽上一版、未知打印机状态可发送、跨源重定向泄露密钥、负数切片参数被静默忽略、`printer_save` 更新丢字段，并把 OCC `is_valid` 纳入证据判决；详见 README「0.4.3 修复」。
 > - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。
@@ -396,9 +397,9 @@ generate(action="cloud", ...) / generate(action="local", ...) / slice(action="ru
 6. 不允许 `_` 开头的属性访问，也不允许 `eval` / `exec` / `open` / `getattr` / `__import__` 等动态入口；
 7. 脚本上限 64 KiB。
 
-静态检查是纵深防御，真正的隔离在子进程：独立进程组、CPU/文件/句柄限额、超时 SIGKILL、环境变量白名单。不要把它当成多租户沙箱——它假设运行脚本的人就是你。
+静态检查是纵深防御，真正的隔离在子进程：独立进程组、CPU/文件/句柄限额、超时 SIGKILL、环境变量白名单。build123d、sculta、FreeCAD 与 `cad.engines` 声明的第三方建模引擎都按这套限额执行。不要把它当成多租户沙箱——它假设运行脚本的人就是你。
 
-Windows 上这条链路改成：子进程进 Job Object（关闭即整棵树终止）、管道按 UTF-8 解码、超时用 `TerminateJobObject`；**没有** CPU 时间 / 文件大小 / 句柄数限额，只剩墙钟超时。`print3d capabilities` 的 `sandbox` 字段会如实输出这台机器的实际能力，不要假设它和 macOS / Linux 等价。
+Windows 上这条链路改成：子进程进 Job Object（关闭即整棵树终止）、管道按 UTF-8 解码、超时用 `TerminateJobObject`；**没有** CPU 时间 / 文件大小 / 句柄数限额，只剩墙钟超时（所有建模引擎子进程都走这套规则）。`print3d capabilities` 的 `sandbox` 字段会如实输出这台机器的实际能力，不要假设它和 macOS / Linux 等价。
 
 **改已有 STEP：**
 
@@ -418,7 +419,7 @@ def build_part():
     return base
 ```
 
-`input=` 会把 STEP 复制进当前版本，记录 sha256、原文件名和大小；之后即使原文件被移动，版本仍然可重建。
+`input=` 先把 STEP 复制进当前版本内部的临时目录，只有构建成功后才原子替换 `input.step` 并更新 sha256、原文件名和大小；构建失败会丢弃临时副本，保留之前的 `input.step` 和 sha。`stored_input` 的 sha 始终读取磁盘上的实际文件；之后即使原文件被移动，版本仍然可重建。
 
 **迭代：** 每次改脚本都 `model_write` 追加新版本，再 `model_build`，不要覆盖旧版本。`model_show` 能看到每版的 prompt 和几何，方便比较。
 
@@ -434,7 +435,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
 
 需要尺寸验收时，在同一 `model_write` 里加 `spec={...}` 和可选的 `mask="mask.png"`；`model_build` 会返回 `validation`，详见 [6.2 尺寸证据与轮廓比对](#62-尺寸证据与轮廓比对)。注意 spec 的 bbox 只能核对整体包络，孔位、槽宽、壁厚和装配间隙仍需卡尺/切片/实配。
 
-- `image(action="import")` 只从你给的路径读取，副本存进工作区 `references/`；`image(action="generate")` 需要 OpenAI 兼容的 images API key。`model_write` 的 `reference` 必须是**工作区内**路径（`image_path` 就是），直接传外部绝对路径会被 `path_outside_workspace` 拒绝。
+- `image(action="import")` 只从你给的路径读取，副本存进工作区 `references/`；`image(action="generate")` 需要 OpenAI 兼容的 images API key。`model_write` 的 `reference` 必须是**工作区内**路径（`image_path` 就是），直接传外部绝对路径会被 `path_outside_workspace` 拒绝。provider 返回的图片 URL 默认拒绝回环和私网地址；本地图片服务要返回这类 URL 时，请显式设置 `images.<id>.allow_private=true`（或让它返回 `b64_json`）。
 - Print3D **不内置视觉模型**。看图的是宿主模型；它负责从图片里读比例、孔位和结构，Print3D 负责把图片存进版本、在预览时回传对比。
 - 图片看不到的背面、内部结构和精确尺寸，必须在 prompt 里补，或者改用工程图/STEP。
 
@@ -637,18 +638,18 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 `model_write` 保存的是某个**建模引擎**的脚本——真正在 `model_build` 里执行它的后端。本版内置以下引擎，5.1 的所有例子不用改（默认 `build123d`）：
 
 - `build123d`（默认）：参数化 B-rep（Python + OpenCascade），脚本规则见 5.1。
-- `sculta`（原 Forma）：外部无头多面体引擎。Sculta 脚本以毫米为单位，每个版本只产出一个 part；导出水密网格到 STL，以及用平面片回退的 STEP。它不能导入 STEP：对 `sculta` 资产传 `model_build(input=...)` 会被拒绝，要 STEP 输入就用 `build123d`。需要本机有 Sculta CLI：`npm install -g sculta-3d` 并让 `sculta` 在 PATH 中，或在 `config.json` 的 `cad.sculta_path` 填可执行文件路径。
+- `sculta`（原 Forma）：外部无头多面体引擎。Sculta 脚本以毫米为单位，每个版本只产出一个 part；导出水密网格到 STL，以及用平面片回退的 STEP。它不能导入 STEP：对 `sculta` 资产传 `model_build(input=...)` 会被拒绝，要 STEP 输入就用 `build123d` 或 `freecad`。需要本机有 Sculta CLI：`npm install -g sculta-3d` 并让 `sculta` 在 PATH 中，或在 `config.json` 的 `cad.sculta_path` 填可执行文件路径。
 - `freecad`：FreeCAD 的无头 Python 引擎（`freecadcmd`）。脚本使用 FreeCAD 自带的模块（最常见是 `Part`），在毫米单位下定义 `build_part()` 并返回 Part 形状（也可以返回形状列表）。导出 `model.stl` / `model.step`，也支持 STEP 输入：`build_part()` 里用 `Part.read(INPUT_STEP)`。需要本机安装 FreeCAD（`freecadcmd --version` 可用）；macOS 会自动找 `/Applications/FreeCAD.app`，其他安装方式在 `config.json` 的 `cad.freecad_path` 填可执行文件路径。允许的 import：`FreeCAD`、`Part`、`Sketcher`、`Draft`、`Mesh`、`MeshPart`、`Import`、`ImportGui`、`PartDesign`、`BOPTools`、`math`；`build_part()` 必需，其余静态限制与 build123d 脚本相同（见 5.1）。注意 `Vector` 属于 `FreeCAD` 模块（`import FreeCAD as App; App.Vector(...)`），不在 `Part` 里。
 
 `capabilities.engines` 列出已注册引擎（默认引擎在前）：
 
 ```json
-{"name": "build123d", "available": true, "default": true, "parametric": true, "outputs": ["stl", "step"], "version": "0.13.0"}
-{"name": "sculta", "available": false, "default": false, "parametric": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
-{"name": "freecad", "available": true, "default": false, "parametric": true, "outputs": ["stl", "step"], "version": "26.3.0"}
+{"name": "build123d", "available": true, "default": true, "parametric": true, "step_input": true, "outputs": ["stl", "step"], "version": "0.13.0"}
+{"name": "sculta", "available": false, "default": false, "parametric": false, "step_input": false, "outputs": ["stl", "step"], "reason": "Sculta CLI not found", "hint": "..."}
+{"name": "freecad", "available": true, "default": false, "parametric": true, "step_input": true, "outputs": ["stl", "step"], "version": "26.3.0"}
 ```
 
-可用的引擎带 `version`（引擎报告的版本）；`reason`、`hint` 只在引擎不可用时出现。`route` 返回的 `availability` 多了一个 `engines`：本机此刻可运行的引擎名。
+可用的引擎带 `version`（引擎报告的版本）；`reason`、`hint` 只在引擎不可用时出现。`route` 返回的 `availability` 多了 `engines`（本机此刻可运行的引擎名）和 `step_input`（接受 `model_build(input=...)` 的可用引擎名）。STEP / hybrid 路线按 `step_input` 判定，例如只装 FreeCAD 也能走 STEP，不再只看 build123d。
 
 - `model_write(script, name="cube", confirm="WRITE cube", engine="build123d")` 选择引擎。引擎名写在该版本的 `kind` 字段里，由 `model_write`、`model_build` 作为 `engine` 返回；`model_show` 的每条 revision 行也带 `engine`（非参数化版本就是它自己的 kind，例如 `blender` 或 `cloud`）。之后的 `model_write(asset_id=...)`、`model_build` 自动沿用该版本的引擎，不用再写 `engine=`。
 - 一个资产只属于一个引擎：用另一个引擎往同一资产写版本会报 `invalid_argument`，请新建资产。这样同一版本历史的评审口径保持一致。
@@ -672,7 +673,7 @@ generate(action="local", provider="triposr", image="/path/ref.png", name="scan-f
 }
 ```
 
-`command` 是 argv 列表（不经过 shell）；`parametric`、`step_input` 是能力声明（默认 `true` / `false`）；引擎名必须以小写字母开头、最多 32 个字符，且不能和内置引擎重名。Print3D 把请求写成一个临时 JSON 文件，执行 `<command...> <request.json>`，从 stdout 读取一个 JSON 对象（日志写 stderr）。每个请求都带 `"protocol": "print3d-engine/1"` 和 `"action"`：
+`command` 是 argv 列表（不经过 shell）；`command[0]` 可以写绝对路径或相对于 Print3D 进程工作目录的路径（不依赖 shell 的 PATH 查找）。`parametric`、`step_input` 是能力声明（默认 `true` / `false`）；引擎名必须以小写字母开头、最多 32 个字符，且不能和内置引擎重名。Print3D 把请求写成一个临时 JSON 文件，执行 `<command...> <request.json>`，从 stdout 读取一个 JSON 对象（日志写 stderr）。每个请求都带 `"protocol": "print3d-engine/1"` 和 `"action"`：
 
 | action | 请求字段 | 期望的响应 / 副作用 |
 | --- | --- | --- |
@@ -691,7 +692,9 @@ print3d engines install sculta      # 全局安装或升级 sculta-3d（npm）
 print3d engines install freecad     # 不会自动安装：只给出下载地址的提示
 ```
 
-`print3d engines` 复用 `capabilities.engines` 的探针，并额外给出 `executable`（build123d 是解释器）与 `install`（可自动安装的引擎才有）。可自动安装/升级的只有两个引擎：`build123d`（`pip install --upgrade "build123d>=0.9,<0.15"`，只更新引擎、不动 Print3D 本身；当前解释器没有 pip 时改用 `uv pip install --python <python> --upgrade "build123d>=0.9,<0.15"`）和 `sculta`（`npm install --global sculta-3d`）。FreeCAD 是桌面应用：`print3d engines install freecad` 返回 `invalid_argument` 并给出下载地址；`cad.engines` 的第三方引擎也由各自的安装方式处理。**安装命令只在显式运行这条 CLI 时执行**——`print3d serve` 和任何 MCP 工具都不会自动安装软件。
+`print3d engines` 复用 `capabilities.engines` 的探针，并额外给出 `executable`（build123d 是解释器）与 `install`（可自动安装的引擎才有）。可自动安装/升级的只有两个引擎：`build123d`（安装到探测到的 `cad.python` 解释器；未单独配置时就是 Print3D 自己的解释器。用该解释器的 `pip install --upgrade "build123d>=0.9,<0.15"`，只更新引擎、不动 Print3D 本身；该解释器没有 pip 时改用 `uv pip install --python <该解释器> --upgrade "build123d>=0.9,<0.15"`）和 `sculta`（`npm install --global sculta-3d`）。FreeCAD 是桌面应用：`print3d engines install freecad` 返回 `invalid_argument` 并给出下载地址；`cad.engines` 的第三方引擎也由各自的安装方式处理。**安装命令只在显式运行这条 CLI 时执行**——`print3d serve` 和任何 MCP 工具都不会自动安装软件。
+
+引擎探针有短暂缓存：`capabilities` 的就绪快照 60 秒、build123d 版本探测 300 秒；`cad.engines` 的第三方引擎只在可用时缓存 60 秒，不可用结果不缓存。sculta 版本按可执行文件 mtime/size 缓存。刚修好环境后若仍显示旧结果，等缓存过期、重启服务，或运行 `print3d engines install ...`（会清空能力缓存）。
 
 `print3d doctor` 在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
 
@@ -1017,7 +1020,6 @@ slice(action="inspect", slice_id="s_…")
         {"material": "PETG", "color": "#FFFFFF"}
       ],
       "build_plate": "textured_pei",
-      "api_key_env": "MOONRAKER_API_KEY",
       "timeout_s": 30
     }
   ]
@@ -1032,19 +1034,21 @@ printer(action="save", printer_id="u1", adapter="moonraker", base_url="http://19
              confirm="SAVE PRINTER u1")
 ```
 
-`printer(action="save")` 按 `printer_id` upsert，默认 `mode="merge"`：只更新传入字段，未传的 `slots`、`api_key_env`、`http`、`model`、`enabled` 等保持原值；需要把打印机重置为调用内容时传 `mode="replace"`。`printer(action="remove", printer_id="u1", confirm="REMOVE PRINTER u1")` 删除。
+`printer(action="save")` 按 `printer_id` upsert，默认 `mode="merge"`：只更新传入字段，未传的 `slots`、`http`、`model`、`enabled` 等保持原值；需要把打印机重置为调用内容时传 `mode="replace"`。`printer(action="remove", printer_id="u1", confirm="REMOVE PRINTER u1")` 删除。工具不再接受 `api_key_env`、`access_code_env`、`password_env` 参数：打印机密钥设 `PRINT3D_PRINTER_<ID>_<ROLE>`（ID 中非字母数字换成 `_` 后转大写，ROLE 为 `API_KEY` / `ACCESS_CODE` / `PASSWORD`），或写进 `secrets.json` 的 `printers.<id>.<role>`；旧字段会被忽略。已有密钥的打印机不能用 `printer(action="save")` 改到另一个 `base_url`（同源才可以）；确需改地址请操作员编辑 `config.json`。
 
 ### 9.2 适配器
 
 | 适配器 | 适用 | 说明 |
 | --- | --- | --- |
-| `moonraker` | Klipper / Snapmaker U1 等 | `/server/files/upload` + `/printer/print/start`；支持任意 G-code 校准命令和 JSON 校准系数 |
+| `moonraker` | Klipper / Snapmaker U1 等 | `/server/files/upload` + `/printer/print/start`；支持配置的 G-code 校准命令和 JSON 校准系数 |
 | `octoprint` | OctoPrint | `/api/files/local` + `/api/job` |
 | `bambu_lan` | 拓竹 LAN 模式 | MQTT/TLS + 隐式 FTPS + 3MF；社区协议实现，**尚未真机验证** |
 | `prusalink` | PrusaLink | HTTP Digest；密码用打印机屏幕上的 password，不是 API key |
 | `http` | 未知/自研打印机 | 端点、字段路径、状态名全部写在配置里，不用改代码 |
 
-Bambu LAN 需要 `serial` 和 `access_code_env`；PrusaLink 的 `username` 默认 `maker`，密码放 secrets 或 `password_env`。
+Bambu LAN 需要 `serial`，access code 放 `secrets.json` 的 `printers.<id>.access_code` 或 `PRINT3D_PRINTER_<ID>_ACCESS_CODE`；PrusaLink 的 `username` 默认 `maker`，密码放 `secrets.json` 的 `printers.<id>.password` 或 `PRINT3D_PRINTER_<ID>_PASSWORD`。
+
+Bambu LAN 默认校验 MQTT/TLS 与隐式 FTPS 的证书和主机名。自签名证书可在 `config.json` 的 `printers[].tls_ca_file` 指向 PEM CA 文件，或在可信局域网显式设 `printers[].tls_insecure: true`。这两个是操作员配置，`printer(action="save")` 不能设置或清除。
 
 ### 9.3 工具头与耗材槽
 
@@ -1080,6 +1084,8 @@ SET_PRINT_PREFERENCES FLOW_CALIBRATE=1
 
 打印机随后在 `PRINT_START` 里跑 `SM_PRINT_FLOW_CALIBRATE`。通用 Klipper 可以换成自己的宏。该命令只能在空闲状态设置，打印中会被固件拒绝；未配置或适配器不支持时会明确报错，不会静默跳过。
 
+`flow_calibration.enable_gcode` / `disable_gcode` 只能由操作员写进 `config.json`（`printer(action="save")` 不能设置或填任意 G-code，保存其它字段时会保留已配置的值）；`flow_calibration.factors_url` 必须与 `base_url` 同源。
+
 多色时按**物理工具头**去重：多工具头机器分别校准用到的头；单喷嘴多色只校准一次。`trim_unused_tools` + `tool_macros` 可以裁掉起始 G-code 里未使用工具头的预热/进料/校准行，但只匹配配置里列出的宏名。
 
 ---
@@ -1103,6 +1109,8 @@ CLI 参数 > 环境变量 > <workspace>/config.json > 默认值
 
 provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_API_KEY` → `<ID>_API_KEY` → `secrets.json`。
 
+打印机凭据不走上面的 provider 解析，也不会回退到 `<ID>_API_KEY`：先看 `PRINT3D_PRINTER_<ID>_<ROLE>`（ID 中非字母数字换成 `_` 后转大写；ROLE 为 `API_KEY` / `ACCESS_CODE` / `PASSWORD`），再看 `secrets.json` 的 `printers.<id>.<role>`。0.8.0 之前打印机对象上的 `api_key_env`、`access_code_env`、`password_env` 字段现在会被忽略。
+
 ### 10.2 config.json 结构
 
 ```json
@@ -1122,7 +1130,7 @@ provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_A
 
 密钥**不写进 config.json**。`print3d config` 只报告 `has_key`，日志和工具输出会脱敏。
 
-`server.payload_mode` 可选 `"full"`（默认，历史缩进 JSON）或 `"compact"`（同一份 JSON 去掉缩进；`structuredContent` 不变），只影响返回给 Agent 的文本体积。
+`server.payload_mode` 默认 `"compact"`（同一份 JSON 去掉缩进），可选 `"full"` 保留历史缩进 JSON；工具结果不再额外返回一份重复的 `structuredContent`，解析文本块里的 JSON 即可。它只影响返回给 Agent 的文本体积，JSON 字段不变。
 
 ### 10.3 secrets.json
 
@@ -1133,9 +1141,12 @@ provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_A
     "hunyuan": "hunyuan_api_key_here",
     "openai": "openai_api_key_here"
   },
-  "server": {"token": "optional_http_bearer_token"}
+  "server": {"token": "optional_http_bearer_token"},
+  "printers": {"u1": {"api_key": "printer_api_key_here"}}
 }
 ```
+
+`printers` 块可用 `api_key`、`access_code`、`password`；键是 printer id（小写）。
 
 ```bash
 # macOS / Linux
@@ -1164,16 +1175,16 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 
 1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset(action="list")`、`model_show`、`printability_check`、`design_rules`、`orientation_plan`、`route` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
 2. **写操作要精确确认**：确认串逐字符比较，错了返回 `confirmation_mismatch`，不写任何文件。不要凭印象拼 `confirm`，从 `slice(action="plan")` / 工具返回里复制。
-3. **路径沙箱**：除 `image(action="import")` 读取你指定的图片外，用户给的路径都会解析符号链接后校验；逃出工作区返回 `path_outside_workspace`。`asset(action="export")` 的 `out_path` 也不能写到工作区外。
-4. **脚本策略 + 子进程隔离**：build123d 脚本先过 AST 白名单，再在独立进程组里执行，带 CPU/文件/句柄限额、超时 SIGKILL 和干净环境变量。bpy 脚本同样先审后跑。静态审查是纵深防御，不是多租户沙箱。Windows 上子进程进 Job Object、超时整棵树终止，但没有 CPU/文件大小/句柄限额——能力以 `capabilities.sandbox` 为准。
-5. **下载有上限**：云端模型下载只接受 http(s)、限制重定向次数、边下边计数；概念图 URL 也有大小上限。HTTP 模式用恒时比较 Bearer token。
-6. **不开放任意 G-code**：`send` 只接受切片器产物，先检查再上传；不做自动重试。
+3. **路径沙箱**：除 `image(action="import")` 读取你指定的图片外，用户给的路径都会解析符号链接后校验；逃出工作区返回 `path_outside_workspace`。`asset(action="export")` 的 `out_path` 只能写在 `export` 工具专用的 `exports/` 目录内，不能借它覆盖工作区里的 `config.json` / `secrets.json` 等文件。
+4. **脚本策略 + 子进程隔离**：build123d 脚本先过 AST 白名单，再在独立进程组里执行，带 CPU/文件/句柄限额、超时 SIGKILL 和干净环境变量；sculta、FreeCAD 与 `cad.engines` 第三方引擎也按同样的限额执行。bpy 脚本同样先审后跑。静态审查是纵深防御，不是多租户沙箱。Windows 上子进程进 Job Object、超时整棵树终止，但没有 CPU/文件大小/句柄限额——能力以 `capabilities.sandbox` 为准。
+5. **下载有上限**：云端模型下载与概念图 URL 下载都只接受 http(s)、限制重定向次数、边下边计数，并在每次重定向后复核目标地址（默认拒绝内网/本机地址；云端模型和图片 provider 各自可显式设置 `providers.cloud.<id>.allow_private=true` / `images.<id>.allow_private=true`）；HTTP 模式用恒时比较 Bearer token。
+6. **不开放任意 G-code**：`send` 只接受切片器产物，先检查再上传；不做自动重试。流量校准 G-code 只能由操作员写进 `config.json`，模型只能对已有配置开或关。
 7. **密钥不落日志**：只从环境变量或 `secrets.json` 读取，输出统一脱敏。
 8. **默认本机**：除显式调用云端生成外，建模、渲染、切片都在本机完成；发送只到你的打印机。
 
 **它不是面向不可信用户的服务。** HTTP 模式不要暴露公网；共享机器上把工作区和 secrets 的权限管好；云端生成会把 prompt/图片发给第三方，敏感内容走本地路径。
 
-`print3d capabilities` 的 `sandbox` 字段就是这台机器实际强制的内容（`wall_clock_timeout`、`tree_kill`、`kill_method`、`cpu_time_limit`、`file_size_limit`、`open_file_limit`）。Windows 上后三项都是 `false`，这是事实而不是配置项；需要严格配额时把模型构建放到 macOS/Linux 上跑。
+`print3d capabilities` 的 `sandbox` 字段就是这台机器实际强制的内容（`wall_clock_timeout`、`tree_kill`、`kill_method`、`cpu_time_limit`、`file_size_limit`、`open_file_limit`）；它对所有建模引擎子进程都适用。Windows 上后三项都是 `false`，这是事实而不是配置项；需要严格配额时把模型构建放到 macOS/Linux 上跑。
 
 ---
 

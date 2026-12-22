@@ -54,8 +54,9 @@ class PrusaLinkPrinter(_HttpPrinter):
             raise AdapterUnavailable(
                 f"Printer {printer_id} has no PrusaLink password",
                 hint=(
-                    f"Store the PrusaLink password in secrets.json under providers.{printer_id}, "
-                    "or set password_env."
+                    "Store the PrusaLink password in secrets.json under "
+                    f"printers.{printer_id}.password, or set "
+                    "PRINT3D_PRINTER_<ID>_PASSWORD (id upper-cased)."
                 ),
             )
 

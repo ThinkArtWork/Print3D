@@ -56,6 +56,15 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
+## Code-review revision, 2026-12-22 (unreleased)
+
+- **Security**: printer credentials come only from `PRINT3D_PRINTER_<ID>_<ROLE>` or `secrets.json`'s `printers.<id>.<role>`; a tool can no longer name an arbitrary environment variable or borrow a cloud provider key. A printer with stored credentials cannot be moved to another origin through the tool. Flow-calibration G-code and Bambu TLS settings are operator-only `config.json` fields; Bambu LAN verifies certificates by default; concept-image URL downloads now get the SSRF guard and re-check it on every redirect; `asset(action="export")`'s `out_path` must stay inside `exports/`.
+- **Engines**: `model_write(asset_id=...)` without `engine=` now keeps the asset's existing engine; `print3d engines install build123d` installs into the probed `cad.python` interpreter; a non-zero exit code is always a failure; model-engine subprocesses get CPU/file/handle limits on POSIX; FreeCAD alone can enable the STEP route.
+- **Integrity**: a failed `model_build` of a previously built revision no longer erases its last good state/artifacts; `input=` is replaced only after success; stale STEP outputs are dropped; corrupt `job.json` records are skipped; a final-state write failure after success is still recorded as a failed job.
+- **Faster, less context**: `server.payload_mode` defaults to `"compact"`, and tool results no longer carry a duplicate `structuredContent`; `model_measure` computes walls once, feature measurement reuses the warm worker, and printability checks and viewers reuse existing results.
+- **Compatibility**: tool count and confirm strings are unchanged. `structuredContent` is no longer returned (hosts that rely on it should parse the text JSON); old printer `api_key_env` / `access_code_env` / `password_env` fields are ignored (see manual §10.1 to migrate); the new default for `model_write`'s `engine` parameter is `""` (new assets still use build123d, existing assets keep their engine); for a self-signed Bambu certificate set `tls_ca_file` or opt out explicitly with `tls_insecure` as described in the manual.
+- See manual §5.7–5.9, §9, §10 and §11 for the exact behaviour.
+
 ## New in 0.8.0: pluggable modelling engines (released)
 
 - **Pluggable modelling engines**: `model_write(..., engine="build123d")` still defaults to build123d, so existing scripts need no change; two more built-in engines — `sculta` and `freecad` — plus third-party subprocess engines declared in `cad.engines`. An asset belongs to one engine only.
