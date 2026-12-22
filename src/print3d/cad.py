@@ -153,8 +153,9 @@ def run_script(
             ok=False,
             error=f"could not start the CAD interpreter {interpreter!r}: {bounded.start_error}",
             hint=(
-                "Set config.cad.python to a Python with the CAD extra installed "
-                "(`uv pip install 'print3d[cad]'`), or run `print3d doctor`."
+                "Set config.cad.python to a Python that has build123d installed "
+                "(run `print3d engines install build123d` to install it), "
+                "or run `print3d doctor`."
             ),
             duration_s=bounded.duration_s,
         )
@@ -195,9 +196,8 @@ def run_script(
                     f"({interpreter!r}); the model was not executed"
                 ),
                 hint=(
-                    "Install the CAD extra into that interpreter: "
-                    "`uv pip install 'print3d[cad]'` (or `pip install 'print3d[cad]'`). "
-                    "If config.cad.python points at a separate venv, install it there. "
+                    "Run `print3d engines install build123d` to install it into the "
+                    "configured CAD interpreter (config.cad.python when set). "
                     "Run `print3d doctor` to check."
                 ),
                 code=ErrorCode.CAD_EXTRA_MISSING.value,
@@ -213,9 +213,9 @@ def run_script(
                 f"(code {exit_code}); is build123d installed?"
             ),
             hint=(
-                "Install the CAD extra into the CAD interpreter: "
-                "`uv pip install 'print3d[cad]'`, or set config.cad.python to a venv "
-                "that has it. Run `print3d doctor` to check."
+                "Run `print3d engines install build123d` to install it into the "
+                "CAD interpreter, or set config.cad.python to a venv that has it. "
+                "Run `print3d doctor` to check."
             ),
         )
 

@@ -72,10 +72,10 @@ def _cad_check(cad: dict[str, Any]) -> dict[str, Any]:
         )
     return _check(
         "cad",
-        FAIL,
+        WARN,
         cad.get("reason") or "CAD backend unavailable",
         fix=cad.get("hint")
-        or 'uv pip install "print3d[cad]" (or pip), then rerun `print3d doctor`',
+        or "Run `print3d engines install build123d`, then rerun `print3d doctor`",
     )
 
 

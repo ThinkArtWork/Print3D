@@ -8,8 +8,8 @@ Never skip measurement: a plausible model is not a measured part.
 
 ## 1. Inspect
 `capabilities`: `cad` (build123d?), `slicers`, `printers`, `sandbox`. If
-`cad.available` is false, call `system_status`, report the fix (`print3d[cad]`)
-and write no script that cannot run.
+`cad.available` is false, call `system_status`, report the fix
+(`print3d engines install build123d`) and write no script that cannot run.
 
 ## 2. Pick the path
 Call `route` first (decomposability, acceptance, host); pass its `record` as

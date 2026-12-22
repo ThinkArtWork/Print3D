@@ -405,7 +405,7 @@ def run_step_features(
             duration_s=duration,
             error=f"the feature interpreter exited without a result (code {exit_code})",
             hint=(
-                'Install the CAD extra (`uv pip install "print3d[cad]"`) or set '
+                "Run `print3d engines install build123d` or set "
                 "config.cad.python, then rerun `print3d doctor`."
             ),
             stderr=stderr,

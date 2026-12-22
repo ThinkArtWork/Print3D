@@ -338,8 +338,8 @@ def probe_cad(cfg: LoadedConfig) -> dict[str, Any]:
         "reason": reason,
         "hint": None
         if available
-        else 'Install the CAD extra in that interpreter: `uv pip install "print3d[cad]"` '
-        '(or `pip install "print3d[cad]"`), or set cad.python to one that has it. '
+        else "Install build123d in that interpreter with "
+        "`print3d engines install build123d`, or set cad.python to one that has it. "
         "Run `print3d doctor` to check.",
     }
 

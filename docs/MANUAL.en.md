@@ -2,7 +2,7 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.4.2 was released on 2026-12-07 (PyPI + GitHub Releases).** The `uvx` commands below are live; 0.4.1 was never published publicly.
+> **0.9.0 was released on 2026-12-22 (PyPI + GitHub Releases).** The `uvx` commands below are live; the core package no longer forces a CAD dependency.
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
@@ -17,8 +17,8 @@
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install "print3d[cad]==0.4.2"`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d ...`;
+> - installed with `uv tool install "print3d==0.9.0"`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from "print3d==0.9.0" print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -54,7 +54,7 @@
 | Python | 3.11+ | 3.11 / 3.12 / 3.13 all work |
 | System | macOS / Linux / Windows 10–11 x64 | Subprocess isolation on Windows is a Job Object plus a wall-clock timeout, without POSIX `rlimit`; see §11 |
 | [uv](https://docs.astral.sh/uv/) | Recommended | Your own venv + `pip` works too |
-| Disk | About 250 MB and up | build123d / OCP are the bulk of it |
+| Disk | About 70 MB core; about 250 MB with build123d/OCP | Modelling engines are installed on demand (`print3d engines install build123d`) |
 | Blender (optional) | 4.2+ | Required by `blender_scene`, `mesh_fit`, `model_preview(quality="render")` |
 | OrcaSlicer (optional) | 2.x | Required by `slice_*`; uses the CLI you already installed |
 
@@ -71,11 +71,12 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init.
-3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report CAD, rendering, slicer and printer status.
+2. Run: uvx --python 3.11 --from "print3d==0.9.0" print3d init. Do not add [cad]; the core package carries no CAD dependency.
+3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the modelling engines, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
-6. Do not ask for API keys; core features do not need one. Finally, give me a test prompt.
+6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d.
+7. Do not ask for API keys; core features do not need one. Finally, give me a test prompt.
 ```
 
 ### 1.3 Installing from PyPI (recommended)
@@ -85,16 +86,23 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d capabilities
+uvx --python 3.11 --from "print3d==0.9.0" print3d init
+uvx --python 3.11 --from "print3d==0.9.0" print3d capabilities
 ```
 
-`uvx` downloads Python/CAD dependencies on first start (about 250 MB), which can exceed some Agents' default startup timeout. For regular use, install it persistently instead:
+The core package no longer forces a CAD dependency: the first run downloads only Python 3.11 (if missing) and the core dependencies (about 70 MB). Parametric modelling and STEP feature measurement need a modelling engine; install it when you need it:
 
 ```bash
-uv tool install "print3d[cad]==0.4.2"
+uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
+```
+
+That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==0.9.0` with `print3d[cad]==0.9.0`. For regular use, install it persistently instead:
+
+```bash
+uv tool install "print3d==0.9.0"
 print3d init
 print3d capabilities
+print3d engines install build123d   # when you need parametric modelling
 ```
 
 `uv tool install` puts `print3d` in `~/.local/bin`. An Agent launched from a GUI may not have that directory on `PATH`; in that case use the absolute path from `command -v print3d` (`print3d.exe` on Windows).
@@ -117,7 +125,7 @@ uv sync --extra dev --extra cad
 .\.venv\Scripts\print3d.exe init
 ```
 
-`uv sync --extra dev --extra cad` creates `.venv` and installs both the dev dependencies and the parametric-modelling stack (build123d/OCP, about 250 MB). Drop `--extra cad` for slicing/printing only; without it `model_build` returns `cad_extra_missing` with the install command.
+`uv sync --extra dev --extra cad` creates `.venv` and installs both the dev dependencies and the parametric-modelling stack (build123d/OCP, about 250 MB). Drop `--extra cad` for slicing/printing only and run `uv run print3d engines install build123d` when you need modelling.
 
 ```bash
 uv run ruff check src
@@ -182,7 +190,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.4.2", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==0.9.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -194,7 +202,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads dependencies**, about 250 MB, which can exceed the host's default timeout. Warm it with `uv tool install "print3d[cad]==0.4.2"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
+- **The first start downloads Python and the core dependencies**, about 70 MB (no longer the ~250 MB CAD dependency), which should stay under the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses. You can also warm it with `uv tool install "print3d==0.9.0"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -696,7 +704,7 @@ print3d engines install freecad     # no automatic install: prints the download 
 
 Engine probes are briefly cached: the `capabilities` readiness snapshot for 60 s and the build123d version probe for 300 s; third-party `cad.engines` engines are cached for 60 s only when available (unavailable results are not cached). The sculta version is cached by executable mtime/size. If a fixed environment still shows the old result, wait for the cache to expire, restart the server, or run `print3d engines install ...` (which clears capability caches).
 
-Besides the existing `cad` check, `print3d doctor` adds an `engine:<name>` check for every non-default engine: `pass` when available, `warn` when missing (it does not affect the doctor's `ok`). If **no** modelling engine is available at startup, `print3d serve` prints one hint to stderr (telling the user to run `print3d engines`) without polluting the stdio JSON-RPC stream.
+When build123d is missing, `print3d doctor`'s `cad` check is a `warn` (it does not affect the doctor's `ok`) and its fix command is `print3d engines install build123d`. Besides the existing `cad` check, `print3d doctor` adds an `engine:<name>` check for every non-default engine: `pass` when available, `warn` when missing (it does not affect the doctor's `ok`). If **no** modelling engine is available at startup, `print3d serve` prints one hint to stderr (telling the user to run `print3d engines`) without polluting the stdio JSON-RPC stream.
 
 ---
 

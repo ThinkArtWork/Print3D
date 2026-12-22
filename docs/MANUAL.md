@@ -2,7 +2,7 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.4.2 已于 2026-12-07 发布（PyPI + GitHub Releases）。** 下文的 `uvx` 安装命令可直接使用；0.4.1 从未公开发布。
+> **0.9.0 已于 2026-12-22 发布（PyPI + GitHub Releases）。** 下文的 `uvx` 安装命令可直接使用；核心包不再强制安装 CAD 依赖。
 
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
@@ -17,8 +17,8 @@
 >
 > 文中命令统一写 `print3d`：
 >
-> - 已用 `uv tool install "print3d[cad]==0.4.2"` 安装：直接运行；
-> - 只想临时运行：用 `uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d ...`；
+> - 已用 `uv tool install "print3d==0.9.0"` 安装：直接运行；
+> - 只想临时运行：用 `uvx --python 3.11 --from "print3d==0.9.0" print3d ...`；
 > - 从源码开发：在仓库根目录把 `print3d` 换成 `uv run print3d`。
 >
 > 只有源码安装需要在仓库根目录执行；PyPI 安装可以在任意目录运行。
@@ -54,7 +54,7 @@
 | Python | 3.11+ | 3.11 / 3.12 / 3.13 都可用 |
 | 系统 | macOS / Linux / Windows 10–11 x64 | Windows 的子进程隔离是 Job Object + 墙钟超时，没有 POSIX `rlimit`；详见 §11 |
 | [uv](https://docs.astral.sh/uv/) | 推荐 | 也可以用自己的 venv + `pip` |
-| 磁盘 | 约 250 MB 起 | build123d / OCP 是主要体积 |
+| 磁盘 | 核心约 70 MB；加 build123d/OCP 约 250 MB | 建模引擎按需安装（`print3d engines install build123d`） |
 | Blender（可选） | 4.2+ | `blender_scene`、`mesh_fit`、`model_preview(quality="render")` 需要 |
 | OrcaSlicer（可选） | 2.x | `slice_*` 需要；用你已安装的 CLI |
 
@@ -71,11 +71,12 @@
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init。
-3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告 CAD、渲染、切片器、打印机状态。
+2. 运行 uvx --python 3.11 --from "print3d==0.9.0" print3d init。不要加 [cad]，核心包不含 CAD 依赖。
+3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告建模引擎、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
-6. 不要索要 API key，核心功能不需要。最后给我一条测试提示词。
+6. 先不要安装建模引擎。等我需要参数化建模时，再运行 uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d。
+7. 不要索要 API key，核心功能不需要。最后给我一条测试提示词。
 ```
 
 ### 1.3 从 PyPI 安装（推荐）
@@ -85,16 +86,23 @@
 临时运行，不污染全局环境：
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.4.2" print3d capabilities
+uvx --python 3.11 --from "print3d==0.9.0" print3d init
+uvx --python 3.11 --from "print3d==0.9.0" print3d capabilities
 ```
 
-`uvx` 首次启动会下载 Python/CAD 依赖（约 250 MB），可能超过某些 Agent 的默认启动超时。需要经常使用时，改成持久安装：
+核心包不再强制安装 CAD 依赖：首次只下载 Python 3.11（本机没有时）与核心依赖（约 70 MB）。参数化建模和 STEP 特征测量需要建模引擎，到用的时候再装：
 
 ```bash
-uv tool install "print3d[cad]==0.4.2"
+uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
+```
+
+这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==0.9.0` 换成 `print3d[cad]==0.9.0`。需要经常使用时，改成持久安装：
+
+```bash
+uv tool install "print3d==0.9.0"
 print3d init
 print3d capabilities
+print3d engines install build123d   # 需要参数化建模时
 ```
 
 `uv tool install` 会把 `print3d` 放进 `~/.local/bin`。从 GUI 启动的 Agent 可能没有这个目录在 PATH 上，配置时要写 `command -v print3d` 的绝对路径（Windows 用 `print3d.exe`）。
@@ -117,7 +125,7 @@ uv sync --extra dev --extra cad
 .\.venv\Scripts\print3d.exe init
 ```
 
-`uv sync --extra dev --extra cad` 会创建 `.venv` 并装上开发依赖与参数化建模依赖（build123d/OCP，约 250 MB）。只做切片/打印可以去掉 `--extra cad`；`model_build` 缺少它时会返回 `cad_extra_missing` 并提示安装命令。
+`uv sync --extra dev --extra cad` 会创建 `.venv` 并装上开发依赖与参数化建模依赖（build123d/OCP，约 250 MB）。只做切片/打印可以去掉 `--extra cad`，之后需要建模时运行 `uv run print3d engines install build123d`。
 
 ```bash
 uv run ruff check src
@@ -182,7 +190,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.4.2", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==0.9.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -194,7 +202,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载依赖**，约 250 MB，可能超过宿主默认超时；可以先 `uv tool install "print3d[cad]==0.4.2"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
+- **首次启动会下载 Python 与核心依赖**，约 70 MB（不再强制下载约 250 MB 的 CAD 依赖），一般不会超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境。也可以先 `uv tool install "print3d==0.9.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
@@ -696,7 +704,7 @@ print3d engines install freecad     # 不会自动安装：只给出下载地址
 
 引擎探针有短暂缓存：`capabilities` 的就绪快照 60 秒、build123d 版本探测 300 秒；`cad.engines` 的第三方引擎只在可用时缓存 60 秒，不可用结果不缓存。sculta 版本按可执行文件 mtime/size 缓存。刚修好环境后若仍显示旧结果，等缓存过期、重启服务，或运行 `print3d engines install ...`（会清空能力缓存）。
 
-`print3d doctor` 在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
+`print3d doctor` 的 `cad` 检查在缺 build123d 时是 `warn`（不影响 `doctor` 的 `ok`），修复命令指向 `print3d engines install build123d`。它在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
 
 ---
 

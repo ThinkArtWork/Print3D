@@ -79,7 +79,7 @@ def main() -> int:
                 "code": "cad_extra_missing",
                 "error": f"OCCT is not importable in this interpreter: {exc}",
                 "hint": (
-                    'Install the CAD extra: uv pip install "print3d[cad]" (or pip), '
+                    "Run `print3d engines install build123d` to install build123d, "
                     "or set config.cad.python, then run `print3d doctor`."
                 ),
             },
