@@ -223,7 +223,7 @@ uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
 
 这条命令会把 build123d/OCP（约 250 MB）装进上面同一个 uvx 环境；`print3d engines` 可以查看全部引擎状态。也可以改用 FreeCAD（自行安装，`print3d engines install freecad` 只给下载地址）、Sculta（`print3d engines install sculta`）或 `cad.engines` 声明的第三方引擎。想一步装好 CAD，把命令里的 `print3d==0.9.0` 换成 `print3d[cad]==0.9.0` 即可。
 
-`uvx` 在隔离环境运行，不会全局安装。首次启动下载的是 Python 与核心依赖（约 70 MB），一般不会再触发客户端超时；网络慢时可以先用 `uv tool install "print3d==0.9.0"` 预热，然后把 `command` 改成 `print3d`。还没装任何建模引擎时，`print3d doctor` 的 `cad` 项会报缺失并给出安装命令，装好引擎后即通过。
+`uvx` 在隔离环境运行，不会全局安装。首次启动下载的是 Python 与核心依赖（约 70 MB），一般不会再触发客户端超时；网络慢时可以先用 `uv tool install "print3d==0.9.0"` 预热，然后把 `command` 改成 `print3d`。还没装任何建模引擎时，`print3d doctor` 的 `cad` 项是 `warn`（不影响 `ok`）并给出安装命令，装好引擎后变为 `pass`。
 
 ### 备选：npx
 

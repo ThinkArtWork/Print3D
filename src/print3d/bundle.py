@@ -94,7 +94,8 @@ def build_bundle(out: str | Path | None = None) -> dict[str, Any]:
         "bytes": target.stat().st_size,
         "sha256": sha256_file(target),
         "files": ["manifest.json", *(name for _, name in files)],
-        "hint": "A .mcpb host still needs Python 3.11+ and `print3d[cad]` in that interpreter.",
+        "hint": "A .mcpb host still needs Python 3.11+ and the Print3D dependencies in "
+        "that interpreter; run `print3d engines install build123d` for modelling.",
     }
 
 

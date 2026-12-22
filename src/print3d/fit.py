@@ -91,7 +91,7 @@ def run_fit(
                 f"(code {exit_code}); is build123d/OCP installed?"
             ),
             hint=(
-                'Install the CAD extra: uv pip install "print3d[cad]" (or pip), '
+                "Run `print3d engines install build123d` to install build123d, "
                 "then run `print3d doctor`."
             ),
             duration_s=duration,

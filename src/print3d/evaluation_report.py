@@ -225,7 +225,8 @@ def _hole_feature_row(
         row["error"] = None
         row["detail"] = str(
             holes_payload.get("reason")
-            or "hole measurement unavailable; rebuild the revision or add the CAD extra"
+            or "hole measurement unavailable; rebuild the revision or install an engine "
+            "(`print3d engines install build123d`)"
         )
     else:
         row["error"] = actual_count - expected

@@ -223,7 +223,7 @@ uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
 
 That installs build123d/OCP (about 250 MB) into the same uvx environment used above; `print3d engines` shows every engine's status. You can use FreeCAD instead (install it yourself; `print3d engines install freecad` only prints the download link), Sculta (`print3d engines install sculta`), or a third-party engine declared in `cad.engines`. To get CAD in one step, replace `print3d==0.9.0` with `print3d[cad]==0.9.0` in the commands.
 
-`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python and the core dependencies (about 70 MB), which should stay under client timeouts; on a slow network you can warm the cache with `uv tool install "print3d==0.9.0"` and then set `command` to `print3d`. Until a modelling engine is installed, the `cad` check in `print3d doctor` reports it missing and prints the install command; it passes once an engine is installed.
+`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python and the core dependencies (about 70 MB), which should stay under client timeouts; on a slow network you can warm the cache with `uv tool install "print3d==0.9.0"` and then set `command` to `print3d`. Until a modelling engine is installed, the `cad` check in `print3d doctor` is a `warn` (it does not affect `ok`) and prints the install command; it becomes `pass` once an engine is installed.
 
 ### Alternative: npx
 
