@@ -67,6 +67,9 @@ For exact tools, parameters and limits, see [Supported](#supported) and the [man
 - **Compatibility**: tier distribution **14 / 28 / 34**; `route` adds `recommended_engine` and `availability.parametric`; a new-asset `model_write` without `engine=` may now pick the recommended engine (unchanged when the default is usable); the 3MF tools are new, and existing tool names and confirm strings are unchanged.
 - **Verification**: macOS full suite `1240 passed / 12 skipped`; `ruff check src` and `print3d tools --check` pass.
 
+<details>
+<summary>Earlier versions (0.4.2 – 0.9.0)</summary>
+
 ## Security, engine and integrity review fixes in 0.9.0 (released)
 
 - **Security**: printer credentials come only from `PRINT3D_PRINTER_<ID>_<ROLE>` or `secrets.json`'s `printers.<id>.<role>`; a tool can no longer name an arbitrary environment variable or borrow a cloud provider key. A printer with stored credentials cannot be moved to another origin through the tool. Flow-calibration G-code and Bambu TLS settings are operator-only `config.json` fields; Bambu LAN verifies certificates by default; concept-image URL downloads now get the SSRF guard and re-check it on every redirect; `asset(action="export")`'s `out_path` must stay inside `exports/`.
@@ -76,9 +79,6 @@ For exact tools, parameters and limits, see [Supported](#supported) and the [man
 - **Compatibility**: tool count and confirm strings are unchanged. `structuredContent` is no longer returned (hosts that rely on it should parse the text JSON); old printer `api_key_env` / `access_code_env` / `password_env` fields are ignored (see manual §10.1 to migrate); the new default for `model_write`'s `engine` parameter is `""` (new assets still use build123d, existing assets keep their engine); for a self-signed Bambu certificate set `tls_ca_file` or opt out explicitly with `tls_insecure` as described in the manual.
 - **Verification**: macOS full suite 1102 passed / 12 skipped / 0 failed; Windows full suite 1061 passed / 53 skipped / 0 failed; the concurrent-job test repeated 20/20.
 - See manual §5.7–5.9, §9, §10 and §11 for the exact behaviour.
-
-<details>
-<summary>Earlier versions (0.4.2 – 0.8.0)</summary>
 
 ## New in 0.8.0: pluggable modelling engines (released)
 
