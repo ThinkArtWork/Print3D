@@ -19,4 +19,5 @@ __pycache__
 *.gcode
 DEMO_VIDEO_SCRIPT.md
 RELEASE_NOTES_*.md
+release-notes
 Print3D_竞品对比与优化建议_*.md

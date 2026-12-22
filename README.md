@@ -34,27 +34,28 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 
 | 能力 | 说明 |
 | --- | --- |
-| **参数化建模** | 用 build123d 写脚本，输出 STL + STEP，返回水密性、壁厚、包围盒等真实几何检查 |
-| **多种输入** | 文字直接建模（默认，不需要图片）、概念图、参考图/草图、STL/GLB/OBJ、STEP、Blender bpy 脚本 |
-| **模型生成** | 云端：腾讯混元 3D（`hunyuan`）、Tripo AI（`tripo`）；本地部署：`generate_local`；本机 Blender：`blender_scene` 执行 bpy 脚本生成 mesh，并出 Cycles 四视图与 `.blend` |
-| **资产与版本** | 每个资产保留多个 revision、脚本、参考图和检查结果；四视图 PNG 和可旋转的 HTML 查看器 |
-| **证据与验证** | 可选 spec（v2）记录命名尺寸、孔/壁厚特征、公差和来源，STL/STEP 实测并给出 pass/fail；`model_measure` 量孔/壁厚/间隙，`model_diff` 比版本，`model_fit` 量两 revision 的间隙/干涉/孔轴配合；单视图 mask 轮廓比对（advisory）与 overlay，不依赖视觉模型 |
-| **工程图** | 从 STEP 投影第三角四视图，导出 SVG / DXF，带隐藏线 |
-| **可打印性** | 水密性、悬垂、支撑体积、薄壁、热床接触、0–100 评分，以及 24 向摆放排序 |
-| **切片** | OrcaSlicer / PrusaSlicer / Bambu Studio 适配；可覆盖层高、填充、墙数、温度、流量、压力提前、线宽、风扇 |
-| **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；支持多工具头和多材料槽 |
-| **安全** | 工作区路径沙箱、脚本静态审查 + 子进程资源限额、写操作确认串、密钥脱敏 |
+| **建模路线与引擎** | `route` 按需求、验收方式、输入和本机环境给出路线、推荐工具链与下一步；默认 build123d（STL + STEP），内置 Sculta、FreeCAD 无头引擎适配，`cad.engines` 可接入任意语言的第三方子进程引擎；`print3d engines` 查看状态并安装可自动安装的引擎 |
+| **多种输入** | 文字/尺寸约束、单张或多视图概念图、参考图/草图、STL/GLB/OBJ、STEP、Blender bpy 脚本 |
+| **模型生成** | 云端：腾讯混元 3D、Tripo AI（支持 2–4 张多视图）；本地 `generate_local`；本机 Blender `blender_scene` 执行 bpy 脚本或 op，生成 mesh、Cycles 四视图、`.blend` 与 `facts.json` |
+| **切件与装配** | `model_split` 用 1–3 个平面切件，支持切缝、dowel 销孔与装配接触图；`model_assembly` 对 2–6 件做两两距离、干涉和声明接口判定；`model_fit` 量配合间隙与孔轴 |
+| **资产与版本** | 多 revision、脚本、参考图、检查结果；四视图 PNG、交互式 HTML viewer、SVG/DXF 工程图、STL/STEP/脚本导出；带 spec 的构建写入验收检查点，spec 改动后自动失效 |
+| **证据与验证** | spec v2 命名尺寸、孔/壁厚特征、公差与来源；`model_validate` 逐项判定，`model_measure` / `model_diff` / `model_likeness` 提供三维实测、版本对比与单视图轮廓辅助；2D bbox 不替代孔、壁厚和装配测量 |
+| **可打印性** | 水密/开放边、悬垂与支撑估计、薄壁、热床接触、0–100 评分、24 向摆放排序；`design_rules` 给出 FDM/树脂设计下限，`honest_limits` 说明启发式边界 |
+| **切片** | OrcaSlicer / PrusaSlicer / Bambu Studio 适配；层高、填充、墙数、温度、流量、压力提前、线宽、风扇；dry-run、切片前 STL 哈希复核、检查点门槛与内容缓存 |
+| **打印** | Moonraker/Klipper、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽；就绪白名单、源网格复检、状态/取消 |
+| **安全** | 工作区路径沙箱、脚本静态审查与子进程限额、写操作确认串、凭据脱敏与来源收窄、概念图 URL 防 SSRF、Bambu 默认证书校验、导出路径限制 |
 
 ## 支持什么
 
-- **输入**：一句话/尺寸约束、概念图、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
-- **建模与生成**：build123d 参数化 CAD；腾讯混元 3D、Tripo AI 云端生成；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本生成 mesh（Blender 4.2+，附带 Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`，以及可选的 GUI attach 与版本回退）。
-- **复杂造型**：有机雕刻、角色和复杂曲面可走 Blender bpy（`blender_scene`）或 mesh（`mesh_fit`）路径；这类工作流比参数化建模更复杂，效果取决于 Agent 和 Blender 脚本。
-- **资产能力**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出。
-- **证据与验证**：spec 命名尺寸/公差/来源、孔与壁厚特征，STL/STEP 实测报告；`model_validate` 逐项判定；`model_measure` 量孔/壁厚/平面间隙；`model_diff` 比版本；`model_likeness` 单视图 IoU、overlay 和姿态诊断（advisory）。二维 bbox 不代替孔位、壁厚和装配测量。
-- **可打印性**：水密性与开放边检查、悬垂与支撑估计、薄壁检查、热床接触、摆放评分和 24 向排序。
-- **切片与打印**：OrcaSlicer / PrusaSlicer / Bambu Studio；Moonraker/Klipper（含 Snapmaker U1 实机验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头/多材料槽。
-- **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent。
+- **输入**：一句话/尺寸约束、单张或多视图概念图（2–4 张）、参考图与手绘草图、现有 STL/GLB/OBJ、STEP 文件、Blender bpy 脚本。
+- **建模路线与引擎**：先由只读 `route` 给出可走路线、推荐工具链和下一步。默认 build123d 参数化 CAD；内置 Sculta 与 FreeCAD 无头引擎适配（需本机安装对应 CLI/应用；FreeCAD 可处理 STEP 输入）；`cad.engines` 可按 `print3d-engine/1` 协议接入任意语言的第三方子进程引擎。`print3d engines` 查看状态并安装可自动安装的引擎（FreeCAD 仅提示下载地址）；`serve` 和 MCP 工具不会自动安装软件。
+- **生成与复杂造型**：腾讯混元 3D、Tripo AI 云端生成（支持多视图）；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本或 op 生成 mesh，支持 Blender 4.2+、Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`、带脚本 attach 快照与版本回退。有机雕刻、角色和复杂曲面可走 Blender 或 `mesh_fit`；效果取决于 Agent 与脚本。
+- **切件与装配**：`model_split` 把 build123d 件按 1–3 个平面切成独立资产，支持切缝、dowel 销孔和装配接触图；`model_assembly` 对 2–6 个已建件做两两距离/干涉和声明接口判定；`model_fit` 量两 revision 的间隙、干涉和孔轴配合。切件位置、销径和公差由调用方决定，不做运动学或公差分析。
+- **资产与验证**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出；带 spec 的构建写入验收检查点，spec 改动后自动失效。证据链涵盖 spec v2 命名尺寸、孔/壁厚特征、公差与来源，`model_validate` 逐项判定，`model_measure` / `model_diff` / `model_likeness`（advisory）与 `model_report`；三维实测优先，2D bbox 不替代孔、壁厚和装配判定。
+- **可打印性与切片**：水密/开放边、悬垂与支撑估计、薄壁、热床接触、0–100 评分、24 向摆放排序、FDM/树脂设计下限；`printability_check` 的 `honest_limits` 说明启发式边界，评分不替代真实切片。切片适配 OrcaSlicer / PrusaSlicer / Bambu Studio，支持层高、填充、墙数、温度、流量、压力提前、线宽、风扇；可 dry-run，切片前复核 STL 哈希，支持检查点门槛与内容缓存。
+- **打印**：Moonraker/Klipper（Snapmaker U1 实机打印验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头和多材料槽；`send` 执行就绪白名单、型号匹配和源网格复检，`printer` 支持状态、槽位探测与取消。
+- **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent；`print3d install-mcp` 写宿主配置，`print3d bundle` 生成 `.mcpb`。
+- **安全边界**：工作区路径沙箱、脚本静态审查 + POSIX 子进程限额、精确确认串、凭据脱敏；打印机凭据只从环境变量或 `secrets.json` 读取，已有凭据的打印机不能经工具跨源改 `base_url`；概念图 URL 防 SSRF、Bambu 默认证书校验、`asset` 导出路径限于 `exports/`。Windows 无 rlimit 等价物，只有墙钟超时 + 进程树终止。
 
 ## 0.9.0 安全、引擎与完整性审查修订（已发布）
 
@@ -303,7 +304,7 @@ uv sync --extra dev --extra cad
 
 ## 历史版本
 
-已发布版本使用独立 tag 与 GitHub Release，不覆盖、不移动；固定版本时用精确版本号安装。
+已发布版本使用独立 tag 与 GitHub Release，不覆盖、不移动；固定版本时用精确版本号安装。各版本发布说明归档在 [release-notes/](release-notes/README.md)。
 
 | 版本 | 发布 | 安装 | 说明 |
 | --- | --- | --- | --- |
@@ -324,7 +325,7 @@ uv sync --extra dev --extra cad
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.9.0 已同时发布到 GitHub Release、PyPI 与 npm：安全、引擎与完整性审查修订，详见 [发布说明](RELEASE_NOTES_0.9.0.md)；npm 的 `print3d-mcp@0.9.0` 固定 `print3d==0.9.0`。0.8.0 已同时发布到 GitHub Release、PyPI 与 npm；0.7.3 已同时发布到 GitHub Release、PyPI 与 npm（npm 启动器默认运行 `print3d==0.7.2`；两者 Python 代码相同）；0.7.2 已同时发布到 GitHub Release、PyPI 与 npm；0.7.1 已同时发布到 GitHub Release、PyPI 与 npm；0.7.0 同样三处发布；0.6.2 同样三处发布；0.6.1 同样三处发布；0.6.0 同样三处发布。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。0.7.3 是 DSH 插件兼容性修复版：DSH 版本要求只设下限 `>=0.3.0-rc.3`，并修正 DSH 行遗留的 `print3d==0.6.1` 锁定；npm 的 `print3d-mcp@0.7.3` 仍固定 `print3d==0.7.2`（Python 代码与 0.7.3 相同）。0.8.0 是建模引擎扩展版：新增 Sculta、FreeCAD 无头引擎与 `cad.engines` 第三方引擎协议；npm 的 `print3d-mcp@0.8.0` 固定 `print3d==0.8.0`。
+0.9.0 已同时发布到 GitHub Release、PyPI 与 npm：安全、引擎与完整性审查修订，详见 [发布说明](release-notes/RELEASE_NOTES_0.9.0.md)；npm 的 `print3d-mcp@0.9.0` 固定 `print3d==0.9.0`。0.8.0 已同时发布到 GitHub Release、PyPI 与 npm；0.7.3 已同时发布到 GitHub Release、PyPI 与 npm（npm 启动器默认运行 `print3d==0.7.2`；两者 Python 代码相同）；0.7.2 已同时发布到 GitHub Release、PyPI 与 npm；0.7.1 已同时发布到 GitHub Release、PyPI 与 npm；0.7.0 同样三处发布；0.6.2 同样三处发布；0.6.1 同样三处发布；0.6.0 同样三处发布。0.5.3 已同时发布到 GitHub Release 与 PyPI。0.4.0、0.4.1、0.4.3 是发布前的构建/回归版本，已被 0.4.2、0.5.0 取代，没有 PyPI/GitHub 发布；0.5.1 只发布到 npm（`npx print3d-mcp@0.5.1`），PyPI 与 GitHub 未发布。0.7.3 是 DSH 插件兼容性修复版：DSH 版本要求只设下限 `>=0.3.0-rc.3`，并修正 DSH 行遗留的 `print3d==0.6.1` 锁定；npm 的 `print3d-mcp@0.7.3` 仍固定 `print3d==0.7.2`（Python 代码与 0.7.3 相同）。0.8.0 是建模引擎扩展版：新增 Sculta、FreeCAD 无头引擎与 `cad.engines` 第三方引擎协议；npm 的 `print3d-mcp@0.8.0` 固定 `print3d==0.8.0`。
 
 ## 致谢
 
