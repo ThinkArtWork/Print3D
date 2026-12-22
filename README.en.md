@@ -56,14 +56,18 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Slicing and printing**: OrcaSlicer / PrusaSlicer / Bambu Studio; Moonraker/Klipper (including hardware-verified Snapmaker U1), OctoPrint, Bambu LAN, PrusaLink, generic HTTP; multiple toolheads and material slots.
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents.
 
-## Code-review revision, 2026-12-22 (unreleased)
+## Security, engine and integrity review fixes in 0.9.0 (released)
 
 - **Security**: printer credentials come only from `PRINT3D_PRINTER_<ID>_<ROLE>` or `secrets.json`'s `printers.<id>.<role>`; a tool can no longer name an arbitrary environment variable or borrow a cloud provider key. A printer with stored credentials cannot be moved to another origin through the tool. Flow-calibration G-code and Bambu TLS settings are operator-only `config.json` fields; Bambu LAN verifies certificates by default; concept-image URL downloads now get the SSRF guard and re-check it on every redirect; `asset(action="export")`'s `out_path` must stay inside `exports/`.
 - **Engines**: `model_write(asset_id=...)` without `engine=` now keeps the asset's existing engine; `print3d engines install build123d` installs into the probed `cad.python` interpreter; a non-zero exit code is always a failure; model-engine subprocesses get CPU/file/handle limits on POSIX; FreeCAD alone can enable the STEP route.
 - **Integrity**: a failed `model_build` of a previously built revision no longer erases its last good state/artifacts; `input=` is replaced only after success; stale STEP outputs are dropped; corrupt `job.json` records are skipped; a final-state write failure after success is still recorded as a failed job.
 - **Faster, less context**: `server.payload_mode` defaults to `"compact"`, and tool results no longer carry a duplicate `structuredContent`; `model_measure` computes walls once, feature measurement reuses the warm worker, and printability checks and viewers reuse existing results.
 - **Compatibility**: tool count and confirm strings are unchanged. `structuredContent` is no longer returned (hosts that rely on it should parse the text JSON); old printer `api_key_env` / `access_code_env` / `password_env` fields are ignored (see manual §10.1 to migrate); the new default for `model_write`'s `engine` parameter is `""` (new assets still use build123d, existing assets keep their engine); for a self-signed Bambu certificate set `tls_ca_file` or opt out explicitly with `tls_insecure` as described in the manual.
+- **Verification**: macOS full suite 1102 passed / 12 skipped / 0 failed; Windows full suite 1061 passed / 53 skipped / 0 failed; the concurrent-job test repeated 20/20.
 - See manual §5.7–5.9, §9, §10 and §11 for the exact behaviour.
+
+<details>
+<summary>Earlier versions (0.4.2 – 0.8.0)</summary>
 
 ## New in 0.8.0: pluggable modelling engines (released)
 
@@ -74,9 +78,6 @@ macOS / Linux / Windows · [Manual](https://github.com/ThinkArtWork/Print3D/blob
 - **Discovery, install and checks**: new `print3d engines` and `print3d engines install build123d|sculta` (`freecad` only prints a download hint); `capabilities.engines` adds `version`, `route.availability` adds `engines`, and `print3d doctor` adds `engine:<name>` checks. **`serve` and MCP tools never install software.**
 - **Compatibility**: the `build123d` dependency is capped below 0.15 (0.15.0 switched to nanocct and dropped OCP); Windows job-lock and `job.json` read races fixed. The MCP tool count and tier layout are unchanged.
 - Details: manual sections 5.7–5.9.
-
-<details>
-<summary>Earlier versions (0.4.2 – 0.7.3)</summary>
 
 ## Improved and fixed in 0.7.3 (released)
 
@@ -198,7 +199,7 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the OS and dependencies. If uv is missing, install it the official way. If Python is too old, tell me; do not change the system Python.
-2. Run: uvx --python 3.11 --from "print3d[cad]==0.8.0" print3d init.
+2. Run: uvx --python 3.11 --from "print3d[cad]==0.9.0" print3d init.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the CAD, render, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed. If missing, only report it; do not download large installers automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing it.
@@ -208,25 +209,25 @@ Requirements: Python 3.11+, uv; git only for a source install.
 ### Recommended: uvx
 
 ```bash
-uvx --python 3.11 --from "print3d[cad]==0.8.0" print3d init
-uvx --python 3.11 --from "print3d[cad]==0.8.0" print3d capabilities
-uvx --python 3.11 --from "print3d[cad]==0.8.0" print3d doctor
+uvx --python 3.11 --from "print3d[cad]==0.9.0" print3d init
+uvx --python 3.11 --from "print3d[cad]==0.9.0" print3d capabilities
+uvx --python 3.11 --from "print3d[cad]==0.9.0" print3d doctor
 ```
 
 For slicing and printing only, replace `print3d[cad]` with `print3d` and skip the ~250 MB CAD dependency.
 
-`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install "print3d[cad]==0.8.0"` and then set `command` to `print3d`.
+`uvx` runs the command in an isolated environment and installs nothing globally. The first start downloads Python/CAD dependencies (about 250 MB), which can exceed some clients' default timeout. You can warm the cache with `uv tool install "print3d[cad]==0.9.0"` and then set `command` to `print3d`.
 
 ### Alternative: npx
 
-With Node 18+, the npm launcher delegates to the same `print3d==0.8.0`:
+With Node 18+, the npm launcher delegates to the same `print3d==0.9.0`:
 
 ```bash
 npx -y print3d-mcp init
 npx -y print3d-mcp doctor
 ```
 
-Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package does not include CAD dependencies; set `PRINT3D_SPEC="print3d[cad]==0.8.0"` when you need modelling.
+Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package does not include CAD dependencies; set `PRINT3D_SPEC="print3d[cad]==0.9.0"` when you need modelling.
 
 Starting with 0.3.0 the PyPI package is split into core and a CAD extra: `print3d` installs only the MCP server, slicing and printer control; `print3d[cad]` adds build123d/OCP (about 250 MB) for parametric modelling. For a source checkout use `uv sync --extra dev --extra cad`; omit `cad` if you only slice and print — `model_build` then returns `cad_extra_missing` with the install command. Run `print3d doctor` after installing.
 
@@ -237,7 +238,7 @@ Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, e
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d[cad]==0.8.0", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d[cad]==0.9.0", "print3d", "serve", "--stdio"]
     }
   }
 }
@@ -295,7 +296,7 @@ uv sync --extra dev --extra cad
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: Bambu LAN has been verified on a Bambu Lab A1 for connection, status, slicing and upload (starting the print is not yet verified); PrusaLink still has simulated tests only. The Snapmaker U1 remains the only target with a full verified print.
-- **A stable release**: the project is Alpha. The latest GitHub Release, PyPI and npm release is `0.8.0`. Alpha versions may include breaking changes — read the release notes before upgrading.
+- **A stable release**: the project is Alpha. The latest GitHub Release, PyPI and npm release is `0.9.0`. Alpha versions may include breaking changes — read the release notes before upgrading.
 
 ## Version history
 
@@ -303,6 +304,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 
 | Version | Released | Install | Notes |
 | --- | --- | --- | --- |
+| 0.9.0 | 2026-12-22 | `print3d[cad]==0.9.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.9.0) |
 | 0.8.0 | 2026-12-21 | `print3d[cad]==0.8.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.8.0) |
 | 0.7.3 | 2026-12-17 | `print3d[cad]==0.7.3` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.7.3) |
 | 0.7.2 | 2026-12-13 | `print3d[cad]==0.7.2` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.7.2) |
@@ -319,7 +321,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 | 0.2.0 | 2026-12-01 | `print3d[cad]==0.2.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.2.0) |
 | 0.1.1 | 2026-11-25 | `print3d[cad]==0.1.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.1.1) |
 
-0.8.0 is published to GitHub Releases, PyPI and npm; 0.7.3 is published to GitHub Releases, PyPI and npm (the npm launcher runs `print3d==0.7.2`, same Python code as 0.7.3); 0.7.2 is published to GitHub Releases, PyPI and npm; 0.7.1 is published to GitHub Releases, PyPI and npm; 0.7.0, 0.6.2, 0.6.1 and 0.6.0 were published to all three as well. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub. 0.7.3 is a DSH plugin compatibility fix: the DSH requirement is now a lower bound only (`>=0.3.0-rc.3`), and the DSH row no longer pins the stale `print3d==0.6.1`; the npm `print3d-mcp@0.7.3` package still pins `print3d==0.7.2` (same Python code as 0.7.3). 0.8.0 is the modelling-engine release: it adds Sculta, the FreeCAD headless engine and the `cad.engines` third-party engine protocol; npm `print3d-mcp@0.8.0` pins `print3d==0.8.0`.
+0.9.0 is published to GitHub Releases, PyPI and npm: the security, engine and integrity review release — see the [release notes](RELEASE_NOTES_0.9.0.md); npm `print3d-mcp@0.9.0` pins `print3d==0.9.0`. 0.8.0 is published to GitHub Releases, PyPI and npm; 0.7.3 is published to GitHub Releases, PyPI and npm (the npm launcher runs `print3d==0.7.2`, same Python code as 0.7.3); 0.7.2 is published to GitHub Releases, PyPI and npm; 0.7.1 is published to GitHub Releases, PyPI and npm; 0.7.0, 0.6.2, 0.6.1 and 0.6.0 were published to all three as well. 0.5.3 is published to both GitHub Releases and PyPI. 0.4.0, 0.4.1 and 0.4.3 were pre-release builds or regression-only builds, superseded by 0.4.2/0.5.0, and were never published to PyPI or GitHub. 0.5.1 was published to npm only (`npx print3d-mcp@0.5.1`), never to PyPI or GitHub. 0.7.3 is a DSH plugin compatibility fix: the DSH requirement is now a lower bound only (`>=0.3.0-rc.3`), and the DSH row no longer pins the stale `print3d==0.6.1`; the npm `print3d-mcp@0.7.3` package still pins `print3d==0.7.2` (same Python code as 0.7.3). 0.8.0 is the modelling-engine release: it adds Sculta, the FreeCAD headless engine and the `cad.engines` third-party engine protocol; npm `print3d-mcp@0.8.0` pins `print3d==0.8.0`.
 
 ## Acknowledgements
 
