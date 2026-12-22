@@ -321,9 +321,7 @@ def printer_save(
         raise InvalidArgument("invalid printer config: plate_keys must be a list of strings")
     supported_plates = [normalise_build_plate(str(item)) for item in (build_plates or [])]
     plate_key_list = [str(item).strip() for item in (plate_keys or []) if str(item).strip()]
-    calibration = normalise_flow_calibration(
-        flow_calibration, allow_gcode=not supplied_calibration
-    )
+    calibration = normalise_flow_calibration(flow_calibration, allow_gcode=not supplied_calibration)
     if current is not None:
         # G-code is operator-only: a tool save may update the other calibration
         # settings but it never erases the operator's enable/disable commands.

@@ -351,9 +351,7 @@ class ImageGenerator:
                             raise AdapterUnavailable(
                                 "The image provider redirect did not include a Location header"
                             )
-                        current = self._checked_image_url(
-                            urljoin(str(download.url), location)
-                        )
+                        current = self._checked_image_url(urljoin(str(download.url), location))
                         continue
                     if download.status_code >= 400:
                         raise AdapterUnavailable(
@@ -388,9 +386,7 @@ class ImageGenerator:
                 ),
             )
         except InvalidArgument as exc:
-            raise AdapterUnavailable(
-                exc.message, hint=exc.hint, details=exc.details
-            ) from None
+            raise AdapterUnavailable(exc.message, hint=exc.hint, details=exc.details) from None
 
 
 def generator_from_config(

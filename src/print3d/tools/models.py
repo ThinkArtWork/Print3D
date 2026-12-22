@@ -451,9 +451,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
         # An existing asset keeps its engine when a later write omits engine=;
         # only a new asset falls back to build123d.
         engine_name = requested_engine or (
-            str(manifest.get("kind") or DEFAULT_ENGINE)
-            if manifest is not None
-            else DEFAULT_ENGINE
+            str(manifest.get("kind") or DEFAULT_ENGINE) if manifest is not None else DEFAULT_ENGINE
         )
         engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
         if manifest is not None:
@@ -656,9 +654,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
         build = result.to_dict()
         input_committed = False
         if result.ok and staged_input is not None:
-            input_record = assets.commit_input(
-                asset_id, target, staged_input, input_record
-            )
+            input_record = assets.commit_input(asset_id, target, staged_input, input_record)
             input_committed = True
             build["input"] = input_record
         elif staged_input is not None:

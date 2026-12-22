@@ -47,9 +47,7 @@ BAMBU_MQTT_USER = "bblp"
 DEFAULT_TIMEOUT_S = 30.0
 
 
-def _tls_context(
-    *, tls_ca_file: str | None = None, tls_insecure: bool = False
-) -> ssl.SSLContext:
+def _tls_context(*, tls_ca_file: str | None = None, tls_insecure: bool = False) -> ssl.SSLContext:
     """Build the TLS context for one Bambu LAN connection.
 
     Verification and hostname checking stay on by default.  Operators can trust
