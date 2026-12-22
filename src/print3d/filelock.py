@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import errno
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 _CONTENDED = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
 _CONTENDED_WINERROR = {32, 33}  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+_OPEN_ATTEMPTS = 20
+_OPEN_BACKOFF_S = 0.002
 
 
 def acquire(path: str | Path, *, blocking: bool = True) -> int | None:
@@ -25,7 +28,20 @@ def acquire(path: str | Path, *, blocking: bool = True) -> int | None:
 
     lock_path = Path(str(path) + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fd: int | None = None
+    for attempt in range(_OPEN_ATTEMPTS):
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            break
+        except PermissionError:
+            # Windows: several processes racing to create the same fresh lock
+            # file with O_CREAT|O_RDWR can transiently get EACCES (winerror is
+            # None).  Back off and retry; only give up on the last attempt.
+            if os.name != "nt" or attempt == _OPEN_ATTEMPTS - 1:
+                raise
+            time.sleep(_OPEN_BACKOFF_S * (attempt + 1))
+    if fd is None:  # pragma: no cover - the loop either returns or raises
+        raise OSError(f"Could not open lock file for {path}")
     try:
         if os.name == "nt":
             import msvcrt
