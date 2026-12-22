@@ -348,6 +348,8 @@ Each release has its own tag and GitHub Release; published versions are never ov
 
 The dimension evidence, silhouette comparison and evidence-aware acceptance design in 0.2.0 were developed with reference to [mfranzon/print3d](https://github.com/mfranzon/print3d) (MIT), at revision [`3926182`](https://github.com/mfranzon/print3d/tree/392618250977311771607bb3dd854aa89cdae1bf). Thanks to the original author for open-sourcing these mechanisms; the relevant copyright and full license text are preserved in [NOTICE](NOTICE).
 
+The 3MF mesh parsing, editing and 3MF MCP tools in 0.9.1 were ported from the `3MF/agent-harness` of [HKUDS/CLI-Anything](https://github.com/HKUDS/CLI-Anything) (Apache-2.0). Thanks to the original authors and contributors for open-sourcing this work; modification notes and the full license text are preserved in [NOTICE](NOTICE).
+
 ## License
 
 MIT © 2026 ThinkArtWork. See [NOTICE](NOTICE) for third-party reference and license notices.

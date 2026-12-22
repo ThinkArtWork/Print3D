@@ -351,6 +351,8 @@ uv sync --extra dev --extra cad
 
 0.2.0 的尺寸证据、轮廓比对和证据化验收设计参考了 [mfranzon/print3d](https://github.com/mfranzon/print3d)（MIT），参考版本为 [`3926182`](https://github.com/mfranzon/print3d/tree/392618250977311771607bb3dd854aa89cdae1bf)。感谢原作者开源这些机制；相关版权与完整许可文本见 [NOTICE](NOTICE)。
 
+0.9.1 的 3MF 网格解析、编辑和 3MF MCP 工具移植自 [HKUDS/CLI-Anything](https://github.com/HKUDS/CLI-Anything) 的 `3MF/agent-harness`（Apache-2.0）。感谢原作者与贡献者开源相关工作；修改说明与完整许可文本见 [NOTICE](NOTICE)。
+
 ## License
 
 MIT © 2026 ThinkArtWork。第三方参考与许可声明见 [NOTICE](NOTICE)。
