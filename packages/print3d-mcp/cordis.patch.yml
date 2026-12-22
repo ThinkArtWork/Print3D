@@ -1,0 +1,30 @@
+# Print3D bundle for DeepSeek Harness.
+#
+# This package is both a DSH bundle and an npx launcher:
+#   - DSH reads `dsh.bundle.patch` and adds the MCP client row below.
+#   - `npx -y print3d-mcp` starts the same server as a stdio MCP process.
+#
+# The Python server comes from PyPI; this bundle never vendors or installs it.
+
+- insert:
+    - id: print3d
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: print3d
+        transport: stdio
+        command: uvx
+        args:
+          - --python
+          - '3.11'
+          - --from
+          - print3d==0.9.0
+          - print3d
+          - serve
+          - --stdio
+        env: {}
+        # DSH passes the session workspace through; Print3D keeps its own state
+        # under ~/.print3d and does not write into the project by default.
+        cwd: !!js process.cwd()
+        # First run downloads the CAD dependency tree; do not fail the whole
+        # DSH startup if uvx is missing or the network is slow.
+        failOnStartupError: false

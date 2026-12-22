@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Print3D">
+  <defs>
+    <linearGradient id="face-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="face-left" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="face-right" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0b1220"/>
+  <path d="M256 78 420 172 256 266 92 172Z" fill="url(#face-top)"/>
+  <path d="M92 172 256 266v168L92 340Z" fill="url(#face-left)"/>
+  <path d="M420 172 256 266v168l164-94Z" fill="url(#face-right)"/>
+  <path d="M256 266v168M92 172l164 94 164-94" fill="none" stroke="#e0f2fe" stroke-opacity=".55" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="256" cy="266" r="18" fill="#f8fafc"/>
+</svg>

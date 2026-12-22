@@ -54,7 +54,7 @@
 | Python | 3.11+ | 3.11 / 3.12 / 3.13 都可用 |
 | 系统 | macOS / Linux / Windows 10–11 x64 | Windows 的子进程隔离是 Job Object + 墙钟超时，没有 POSIX `rlimit`；详见 §11 |
 | [uv](https://docs.astral.sh/uv/) | 推荐 | 也可以用自己的 venv + `pip` |
-| 磁盘 | 核心约 70 MB；加 build123d/OCP 约 250 MB | 建模引擎按需安装（`print3d engines install build123d`） |
+| 磁盘 | 安装后核心约 70 MB；加 build123d/OCP 约 250 MB | 磁盘占用估算，不是网络下载量；建模引擎按需安装（`print3d engines install build123d`） |
 | Blender（可选） | 4.2+ | `blender_scene`、`mesh_fit`、`model_preview(quality="render")` 需要 |
 | OrcaSlicer（可选） | 2.x | `slice_*` 需要；用你已安装的 CLI |
 
@@ -90,13 +90,13 @@ uvx --python 3.11 --from "print3d==0.9.0" print3d init
 uvx --python 3.11 --from "print3d==0.9.0" print3d capabilities
 ```
 
-核心包不再强制安装 CAD 依赖：首次只下载 Python 3.11（本机没有时）与核心依赖（约 70 MB）。参数化建模和 STEP 特征测量需要建模引擎，到用的时候再装：
+核心包不再强制安装 CAD 依赖：首次只下载 Python 3.11（本机没有时）与核心依赖。参数化建模和 STEP 特征测量需要建模引擎，到用的时候再装：
 
 ```bash
 uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
 ```
 
-这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==0.9.0` 换成 `print3d[cad]==0.9.0`。需要经常使用时，改成持久安装：
+这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==0.9.0` 换成 `print3d[cad]==0.9.0`。注意 `uvx` 环境是临时的：缓存被清理或规格变化后，装进该环境的引擎不会保留。需要经常使用时，改成持久安装：
 
 ```bash
 uv tool install "print3d==0.9.0"
@@ -202,12 +202,20 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载 Python 与核心依赖**，约 70 MB（不再强制下载约 250 MB 的 CAD 依赖），一般不会超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境。也可以先 `uv tool install "print3d==0.9.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`。
+- **首次启动会下载 Python 与核心依赖**（不再强制下载 build123d/OCP），耗时取决于网络与包镜像，可能超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境——该环境是临时的，缓存被清理后需要重装。也可以先 `uv tool install "print3d==0.9.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`，引擎也用 `print3d engines install build123d` 装进同一个持久环境。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
 
-首发提供 DSH bundle `print3d-mcp`。在 DSH 的 Plugins / 扩展页安装后，它会注册一个名为 `print3d` 的 stdio MCP server；bundle 只写 MCP 配置，不安装 Python，所以本机仍需有 `uvx`。
+首发提供 DSH bundle `print3d-mcp`（源码在仓库的 `packages/print3d-mcp/`）。在 DSH 的 Plugins / 扩展页安装后，它会注册一个名为 `print3d` 的 stdio MCP server；bundle 只写 MCP 配置，不安装 Python，所以本机仍需有 `uvx`。
+
+也可以从命令行安装：
+
+```bash
+dsh plugin add print3d-mcp
+# 或直接从仓库子目录安装
+dsh plugin add github:ThinkArtWork/Print3D#path:/packages/print3d-mcp
+```
 
 安装前先确认 DSH GUI 能找到 `uvx`；如果找不到，在 bundle 的配置里把 `command` 改成绝对路径。旧版 `@local/print3d-mcp`（source 指向仓库 `dsh-print3d-mcp/`）如果显示 `missing`，先移除再装新包，不要让两个条目并存。
 
@@ -704,7 +712,7 @@ print3d engines install freecad     # 不会自动安装：只给出下载地址
 
 引擎探针有短暂缓存：`capabilities` 的就绪快照 60 秒、build123d 版本探测 300 秒；`cad.engines` 的第三方引擎只在可用时缓存 60 秒，不可用结果不缓存。sculta 版本按可执行文件 mtime/size 缓存。刚修好环境后若仍显示旧结果，等缓存过期、重启服务，或运行 `print3d engines install ...`（会清空能力缓存）。
 
-`print3d doctor` 的 `cad` 检查在缺 build123d 时是 `warn`（不影响 `doctor` 的 `ok`），修复命令指向 `print3d engines install build123d`。它在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
+`print3d doctor` 的 `cad` 检查在缺 build123d 时是 `warn`（不影响 `doctor` 的 `ok`），修复命令指向 `print3d engines install build123d`（0.9.0 中该项仍为 `fail`，下一补丁版起改为 `warn`）。这一项只检查 build123d：安装 FreeCAD 不会让它变成 `pass`，全部引擎的状态看 `print3d engines`。它在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
 
 ---
 

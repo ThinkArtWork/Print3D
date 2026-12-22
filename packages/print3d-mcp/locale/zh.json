@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Print3D",
+    "description": "从提示词到打印件：参数化 CAD、图片/网格/Blender 生成、尺寸验证、切片与打印机控制"
+  }
+}
