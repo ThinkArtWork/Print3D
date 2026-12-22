@@ -398,12 +398,7 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_write",
         description=(
-            "Store a modelling-engine script as a new revision (nothing runs). engine= picks the"
-            " engine (new assets default to build123d; an existing asset keeps its kind;"
-            " capabilities.engines lists them). build123d contract: PARAMS in mm, base z=0,"
-            " build_part() returns one solid. name= creates, asset_id="
-            " appends; spec/reference/images/mask/route recorded. WRITES files:"
-            " confirm='WRITE <name>' or 'WRITE <asset_id>', then model_build."
+            "Store a script revision (nothing runs). engine= or the route recommendation picks it (default build123d; existing assets keep their kind). build123d: PARAMS mm, base z=0, build_part() -> one solid. name= new, asset_id= append; spec/reference/images/mask/route recorded. confirm='WRITE <name>'|'WRITE <asset_id>'; then model_build."
         ),
     )
     def model_write(
@@ -448,11 +443,38 @@ def _register_model_write(server: FastMCP, rt: Runtime) -> None:
             name = validate_name(name)
             manifest = None
 
-        # An existing asset keeps its engine when a later write omits engine=;
-        # only a new asset falls back to build123d.
-        engine_name = requested_engine or (
-            str(manifest.get("kind") or DEFAULT_ENGINE) if manifest is not None else DEFAULT_ENGINE
-        )
+        # An existing asset keeps its engine when a later write omits engine=.
+        # A new asset uses the engine route recommended (when that engine is
+        # installed), else the default.  An explicit engine= is never swapped.
+        if manifest is not None:
+            engine_name = requested_engine or str(manifest.get("kind") or DEFAULT_ENGINE)
+        elif requested_engine:
+            engine_name = requested_engine
+        else:
+            from ..capabilities import probe_engines
+
+            rows = probe_engines(rt.loaded, rt.registry)
+            available = [item["name"] for item in rows if item.get("available")]
+            route_engine = str((route_record or {}).get("recommended_engine") or "").strip()
+            if route_engine and route_engine in available:
+                engine_name = route_engine
+            else:
+                engine_name = DEFAULT_ENGINE
+                if engine_name not in available:
+                    hint = (
+                        "Pass engine= one of: " + ", ".join(available)
+                        if available
+                        else "Install a modelling engine with `print3d engines install build123d`"
+                    )
+                    raise InvalidArgument(
+                        f"The default modelling engine {DEFAULT_ENGINE!r} is not installed",
+                        hint=hint + ". capabilities.engines lists each engine's availability.",
+                        details={
+                            "default_engine": DEFAULT_ENGINE,
+                            "available_engines": available,
+                            "recommended_engine": route_engine or None,
+                        },
+                    )
         engine_impl = resolve_engine(rt.registry, engine_name, rt.loaded)
         if manifest is not None:
             owner = str(manifest.get("kind") or DEFAULT_ENGINE)
@@ -568,9 +590,7 @@ def _register_model_build(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_build",
         description=(
-            "Run a stored revision in its modelling engine (build123d by default; the engine"
-            " comes from the revision); returns checks, model.stl/model.step and viewer.html."
-            " input= imports a .step as INPUT_STEP. WRITES files: confirm='BUILD <asset_id>'."
+            "Build a stored revision: checks, model.stl/model.step, viewer. input= imports .step. confirm='BUILD <asset_id>'."
         ),
     )
     def model_build(
@@ -793,9 +813,7 @@ def _register_model_drawing(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_drawing",
         description=(
-            "Project model.step into a third-angle drawing (front/top/right/iso, hidden lines)"
-            " as drawing.svg/drawing.dxf in the revision; export via asset(action='export',"
-            " artifact='svg'|'dxf'). WRITES files: confirm='DRAWING <asset_id>'."
+            "Third-angle drawing of model.step (front/top/right/iso, hidden lines) -> drawing.svg/.dxf; export via asset. confirm='DRAWING <asset_id>'."
         ),
     )
     def model_drawing(
@@ -881,9 +899,7 @@ def _register_model_preview(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_preview",
         description=(
-            "Render model.stl to a labelled PNG (default raster; quality='render' = Cycles) and"
-            " inline it with the concept reference. attach='iso'|'all'|'none'; files are always"
-            " written. Read-only for assets."
+            "Render model.stl to labelled PNG (quality='render'=Cycles) + concept reference. attach='iso'|'all'|'none'. Read-only."
         ),
     )
     def model_preview(
@@ -911,9 +927,7 @@ def _register_model_view(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_view",
         description=(
-            "Write one self-contained interactive HTML viewer (orbit/pan/zoom, no server)"
-            " embedding the newest built revisions that fit the viewer budget."
-            " WRITES one file: confirm='VIEW <asset_id>'."
+            "Write a self-contained HTML viewer (orbit/pan/zoom) of newest built revisions. confirm='VIEW <asset_id>'."
         ),
     )
     def model_view(asset_id: str, confirm: str, revision: str = "") -> dict[str, Any]:

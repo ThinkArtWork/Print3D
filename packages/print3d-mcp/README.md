@@ -9,7 +9,7 @@ One package, two ways to use it:
 | **DSH plugin** | `dsh.bundle.patch` in `package.json` points at `cordis.patch.yml`; installing it adds one `@deepseek-ai/dsh-mcp-client` row (`print3d`) to the current profile, and the tools appear as `mcp__print3d__*` |
 | **npx launcher** | `npx -y print3d-mcp` starts the same stdio MCP server for any MCP client |
 
-Neither way vendors Python: the first run downloads `print3d==0.9.0` from PyPI with `uvx`, and the DSH row uses the same version.
+Neither way vendors Python: the first run downloads `print3d==0.9.1` from PyPI with `uvx`, and the DSH row uses the same version.
 
 ## Install as a DSH plugin
 
@@ -23,7 +23,7 @@ dsh plugin add github:ThinkArtWork/Print3D#path:/packages/print3d-mcp
 The bundle only declares the connection:
 
 ```text
-uvx --python 3.11 --from print3d==0.9.0 print3d serve --stdio
+uvx --python 3.11 --from print3d==0.9.1 print3d serve --stdio
 ```
 
 Requirements:
@@ -35,7 +35,7 @@ Requirements:
 If DSH cannot find `uvx`, install Print3D persistently and point the row's `command` at the absolute path:
 
 ```bash
-uv tool install 'print3d==0.9.0'
+uv tool install 'print3d==0.9.1'
 ```
 
 ## Use as an npx launcher
@@ -48,9 +48,9 @@ With no arguments it starts the stdio server. Resolution order:
 
 1. `PRINT3D_PYTHON` (absolute path to a `print3d` executable)
 2. `print3d` on `PATH` (version not pinned)
-3. `uvx --from print3d==0.9.0 print3d` (default)
+3. `uvx --from print3d==0.9.1 print3d` (default)
 
-`PRINT3D_SPEC` overrides the default PyPI spec, for example `PRINT3D_SPEC='print3d==0.9.0'`.
+`PRINT3D_SPEC` overrides the default PyPI spec, for example `PRINT3D_SPEC='print3d==0.9.1'`.
 
 ## What it adds
 

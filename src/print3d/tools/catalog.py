@@ -151,11 +151,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_show",
         description=(
-            "Return one asset's manifest, revision history (prompt, model, geometry summary,"
-            " STEP input, drawing files, viewer) and its stored script. The script is omitted"
-            " by default; pass include_script=True to read it. history_limit keeps only the"
-            " newest N revisions (0 = all); include_params=False omits the params block."
-            " Read-only."
+            'manifest, revision history, files, viewer, stored script (include_script=True); history_limit=N; include_params=False.'
         ),
     )
     def model_show(
@@ -291,10 +287,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="job_status",
         description=(
-            "Look up one async job id (j_<timestamp>_<hex>): state, progress, timestamps,"
-            " result, artifacts. Pass include_result=False to omit the result payload, or"
-            " view='summary' to omit result/artifacts/params and report their sizes instead."
-            " Read-only."
+            "Look up one async job (j_<timestamp>_<hex>): state, progress, timestamps, result, artifacts. include_result=False or view='summary' omits payloads; sizes reported."
         ),
     )
     def job_status(job_id: str, include_result: bool = True, view: str = "full") -> dict[str, Any]:
@@ -327,9 +320,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="asset",
         description=(
-            "Asset entry point: action=list|export. list shows assets and revision counts;"
-            " export copies an artifact (stl/step/script/svg/dxf) inside the workspace,"
-            " confirm='EXPORT <asset_id>'. Read-only unless exporting."
+            "Asset: action=list|export. list = assets + revision counts; export copies an artifact (stl/step/script/svg/dxf) into the workspace; confirm='EXPORT <asset_id>'."
         ),
     )
     def asset(

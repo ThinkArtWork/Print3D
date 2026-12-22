@@ -2,13 +2,14 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.9.0 was released on 2026-12-22 (PyPI + GitHub Releases).** The `uvx` commands below are live; the core package no longer forces a CAD dependency.
+> **0.9.1 was released on 2026-12-22 (PyPI + GitHub Releases).** The `uvx` commands below are live; the core package no longer forces a CAD dependency.
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
 > - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
+> - 0.9.1 (released 2026-12-22; engine loop, on-demand context and 3MF mesh editing): `route.next.arguments` now carries the recommended engine and `model_write` uses that engine for a new asset when installed; `core` grows to 14 tools; instructions are generated per tier and trimmed; four 3MF tools (`mesh_inspect`, `mesh_compare`, `mesh_hole_resize`, `mesh_repair`) are added in `all`, with a new `networkx` dependency. See "Engine loop, on-demand context and 3MF mesh editing in 0.9.1 (released)" in the [README](../README.en.md).
 > - 0.9.0 (released 2026-12-22; security, engine and integrity review fixes): fixes 20 security, engine and data-integrity issues; the tool count and confirmation strings are unchanged; compact JSON is now the default and the duplicate `structuredContent` is gone. See “Security, engine and integrity review fixes in 0.9.0 (released)” in the [README](../README.en.md).
 > - Version 0.5.2 (released; Windows regression passed) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild (since the 2026-12-22 revision, a failed rebuild of an already built revision keeps its last good artifacts), leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
 > - Version 0.5.0 (released) adds a cross-process `config.json` lock, re-checks meshes sliced with `allow_open` before `send`, creates the bridge token directory `0700`, removes the 19 pre-0.4.0 tool names from the MCP surface, and moves G-code parsing to `print3d/gcode.py`.
@@ -17,8 +18,8 @@
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install "print3d==0.9.0"`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from "print3d==0.9.0" print3d ...`;
+> - installed with `uv tool install "print3d==0.9.1"`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from "print3d==0.9.1" print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -71,11 +72,11 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from "print3d==0.9.0" print3d init. Do not add [cad]; the core package carries no CAD dependency.
+2. Run: uvx --python 3.11 --from "print3d==0.9.1" print3d init. Do not add [cad]; the core package carries no CAD dependency.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the modelling engines, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
-6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d.
+6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d.
 7. Do not ask for API keys; core features do not need one. Finally, give me a test prompt.
 ```
 
@@ -86,20 +87,20 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.0" print3d init
-uvx --python 3.11 --from "print3d==0.9.0" print3d capabilities
+uvx --python 3.11 --from "print3d==0.9.1" print3d init
+uvx --python 3.11 --from "print3d==0.9.1" print3d capabilities
 ```
 
 The core package no longer forces a CAD dependency: the first run downloads only Python 3.11 (if missing) and the core dependencies. Parametric modelling and STEP feature measurement need a modelling engine; install it when you need it:
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
+uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d
 ```
 
-That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==0.9.0` with `print3d[cad]==0.9.0`. Note that the `uvx` environment is temporary: when its cache is cleared or the spec changes, engines installed into it are not kept. For regular use, install it persistently instead:
+That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==0.9.1` with `print3d[cad]==0.9.1`. Note that the `uvx` environment is temporary: when its cache is cleared or the spec changes, engines installed into it are not kept. For regular use, install it persistently instead:
 
 ```bash
-uv tool install "print3d==0.9.0"
+uv tool install "print3d==0.9.1"
 print3d init
 print3d capabilities
 print3d engines install build123d   # when you need parametric modelling
@@ -190,7 +191,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.9.0", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==0.9.1", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -202,7 +203,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads Python and the core dependencies** (no longer the build123d/OCP CAD stack); how long that takes depends on your network and package mirror and may exceed the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses — that environment is temporary and the engine must be reinstalled if its cache is cleared. You can also warm it with `uv tool install "print3d==0.9.0"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`, and install engines into that persistent environment with `print3d engines install build123d`.
+- **The first start downloads Python and the core dependencies** (no longer the build123d/OCP CAD stack); how long that takes depends on your network and package mirror and may exceed the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses — that environment is temporary and the engine must be reinstalled if its cache is cleared. You can also warm it with `uv tool install "print3d==0.9.1"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`, and install engines into that persistent environment with `print3d engines install build123d`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -586,6 +587,25 @@ Details:
 - pass `image=` as well and `mesh_fit` also runs a **proportion check**: it derives the silhouette of the reference and compares its aspect with the model's two largest bounding-box dimensions; a deviation above 10% is recorded as `aspect` (`verdict: "warn"`, with `reference_ratio` / `model_ratio`). It is an orthographic front-view proportion check, not a shape check; refit with `size_mm=[x,y,z]` when it drifts.
 - Dimensions come from vendor specs or your own measurement; never use the bbox of a generated mesh as the design dimension.
 
+#### 3MF mesh editing: mesh_inspect / mesh_compare / mesh_hole_resize / mesh_repair
+
+Besides STL/STEP assets you can read and edit `.3mf` files inside the workspace. All four tools are in the `all` tier:
+
+```text
+mesh_inspect(source="files/part.3mf", axis=2)     # read-only: object stats + hole candidates (hole_id)
+mesh_compare(source_a="files/a.3mf", source_b="edits/b.3mf")   # read-only: vertices/faces/volume/watertight
+mesh_hole_resize(source="files/part.3mf", out_path="edits/part-10mm.3mf",
+                 hole_ids=[0], target_diameter_mm=10.0,
+                 confirm="RESIZE edits/part-10mm.3mf")            # writes a new file
+mesh_repair(source="files/part.3mf", out_path="edits/part-fixed.3mf",
+            confirm="REPAIR edits/part-fixed.3mf", fix_normals=False)
+```
+
+- `source` / `out_path` are workspace-relative paths; source must exist and both must end in `.3mf`. Writing tools never overwrite the source (`out_path` cannot equal source) and re-parse the written file to verify it.
+- Hole detection is a cross-section circle-fit heuristic, not B-rep semantics; a `hole_id` is valid only for the same `axis` / `num_planes` / `min_hole_diameter` / `min_confidence`, so pass `mesh_hole_resize` the parameters you used for `mesh_inspect`.
+- 3MF metadata, slicer settings, thumbnails and per-triangle attributes are preserved; component-instance transforms are preserved but not interpreted — only mesh objects are edited.
+- These tools work on file paths and do not create asset revisions; put the 3MF in the workspace and write to a new path when you want version tracking. Re-check dimensions/watertightness with `mesh_inspect` or `model_measure`.
+
 #### The look-and-fix loop after generation
 
 After a generation or Blender build, do not slice straight away: run `model_preview(quality="render")`, open the four views and the reference with the host's vision (`read_image`), and **list at least three concrete differences** (proportions, feature placement, symmetry, orientation, missing parts) before deciding whether to edit `ops`/the script or the dimensions. At most three rounds: a difference that survives two rounds means re-run `route` or ask the user. Quantify with `model_likeness`; "it looks like it" only counts once the render and the IoU have both been looked at.
@@ -712,7 +732,7 @@ print3d engines install freecad     # no automatic install: prints the download 
 
 Engine probes are briefly cached: the `capabilities` readiness snapshot for 60 s and the build123d version probe for 300 s; third-party `cad.engines` engines are cached for 60 s only when available (unavailable results are not cached). The sculta version is cached by executable mtime/size. If a fixed environment still shows the old result, wait for the cache to expire, restart the server, or run `print3d engines install ...` (which clears capability caches).
 
-When build123d is missing, `print3d doctor`'s `cad` check is a `warn` (it does not affect the doctor's `ok`) and its fix command is `print3d engines install build123d` (in 0.9.0 this check is still a `fail`; the next patch release changes it to `warn`). That check only covers build123d: installing FreeCAD does not turn it into `pass`; use `print3d engines` for the full engine list. Besides the existing `cad` check, `print3d doctor` adds an `engine:<name>` check for every non-default engine: `pass` when available, `warn` when missing (it does not affect the doctor's `ok`). If **no** modelling engine is available at startup, `print3d serve` prints one hint to stderr (telling the user to run `print3d engines`) without polluting the stdio JSON-RPC stream.
+When build123d is missing, `print3d doctor`'s `cad` check is a `warn` (it does not affect the doctor's `ok`) and its fix command is `print3d engines install build123d` (in 0.9.0 and earlier this check was a `fail`; since 0.9.1 it is a `warn`). That check only covers build123d: installing FreeCAD does not turn it into `pass`; use `print3d engines` for the full engine list. Besides the existing `cad` check, `print3d doctor` adds an `engine:<name>` check for every non-default engine: `pass` when available, `warn` when missing (it does not affect the doctor's `ok`). If **no** modelling engine is available at startup, `print3d serve` prints one hint to stderr (telling the user to run `print3d engines`) without polluting the stdio JSON-RPC stream.
 
 ---
 
@@ -1469,9 +1489,9 @@ print3d tools --tier core
 print3d serve --stdio --tier core
 ```
 
-- `core`: model, measure, printability, slice dry-run/run, printer status and `send` — the short "make one part" loop.
+- `core` (14 tools): model, measure, printability, slice dry-run/run, printer status and `send` — the short "make one part" loop.
 - `standard`: core plus assets, previews, drawings, assembly, splitting, diff, likeness, recipes, route decisions (`route`), slice inspection and printer setup.
-- `all`: the full surface (default), including `generate` and `mesh_fit`.
+- `all` (34 tools): the full surface (default), including `generate`, `mesh_fit` and the four 3MF mesh tools.
 
 Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools. Pre-0.4.0 names are not registered at all since 0.5.0.
 

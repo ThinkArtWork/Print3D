@@ -133,7 +133,7 @@ _ROUTE_TOOL_TIER: dict[str, str] = {
     "parametric": "core",
     "step": "core",
     "blender": "standard",
-    "mesh": "standard",
+    "mesh": "all",
     "hybrid": "standard",
     "cloud": "all",
 }
@@ -151,6 +151,8 @@ def _normalise_availability(value: Mapping[str, Any] | None) -> dict[str, Any]:
         out["engines"] = [str(item) for item in raw.get("engines") or []]
     if "step_input" in raw:
         out["step_input"] = [str(item) for item in raw.get("step_input") or []]
+    if "parametric" in raw:
+        out["parametric"] = [str(item) for item in raw.get("parametric") or []]
     return out
 
 
@@ -428,8 +430,18 @@ def decide(
         )
 
     next_step: dict[str, Any] = {"tool": "", "confirm": "", "then": "", "hint": ""}
+    recommended_engine = ""
     if chosen:
         info = ROUTE_INFO[chosen]
+        if info["tool"] == "model_write":
+            if chosen == "step":
+                candidates = list(availability.get("step_input") or [])
+            elif chosen in {"parametric", "hybrid"}:
+                candidates = list(availability.get("parametric") or [])
+            else:
+                candidates = []
+            if candidates:
+                recommended_engine = candidates[0]
         hint = (
             "Pass this result's record= as route= to "
             f"{info['tool']}; the revision then carries the decision and every later "
@@ -462,6 +474,8 @@ def decide(
             "then": info["then"],
             "hint": hint,
         }
+        if recommended_engine:
+            next_step["arguments"] = {"engine": recommended_engine}
 
     signals = {
         "acceptance": acceptance or None,
@@ -492,6 +506,7 @@ def decide(
             "recommended": chosen,
             "confidence": confidence,
             **({"fallback": True, "intended": intent} if fallback else {}),
+            **({"recommended_engine": recommended_engine} if recommended_engine else {}),
             "signals": signals,
         },
     }
@@ -533,6 +548,15 @@ def normalise_route(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     intended = str(value.get("intended") or "").strip()
     if intended in ROUTES:
         record["intended"] = intended
+    engine = str(value.get("recommended_engine") or "").strip()
+    if not engine and isinstance(value.get("next"), Mapping):
+        arguments = value["next"].get("arguments")
+        if isinstance(arguments, Mapping):
+            engine = str(arguments.get("engine") or "").strip()
+    if not engine:
+        engine = str(value.get("engine") or "").strip()
+    if engine and len(engine) <= 64 and all(ch.isalnum() or ch in "_.-" for ch in engine):
+        record["recommended_engine"] = engine
     return record
 
 
@@ -596,6 +620,24 @@ def route_check(record: Mapping[str, Any] | None) -> dict[str, Any] | None:
                 "message": (
                     f"the recorded decision was {chosen}, but the geometry was built as "
                     f"{actual}; the revision cannot satisfy what the decision promised"
+                ),
+            }
+        )
+    recommended_engine = str((route or {}).get("recommended_engine") or "").strip()
+    actual_engine = str(record.get("kind") or "").strip()
+    if (
+        recommended_engine
+        and actual == "parametric"
+        and actual_engine
+        and actual_engine != recommended_engine
+    ):
+        issues.append(
+            {
+                "code": "engine_mismatch",
+                "message": (
+                    f"the recorded decision recommended engine {recommended_engine}, but the "
+                    f"revision was built with {actual_engine}; it may not match what the "
+                    "decision assumed about the host"
                 ),
             }
         )

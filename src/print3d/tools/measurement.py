@@ -140,9 +140,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_measure",
         description=(
-            "Read-only measurement: bbox/volume, sampled wall-thickness percentiles, holes"
-            " (diameter, depth, XY, through) from STEP cylinders or STL Z-axis sections. Wall"
-            " numbers are estimates, not a tolerance proof."
+            'bbox/volume, sampled wall-thickness percentiles (estimates), holes (diameter, depth, XY, through) from STEP cylinders or STL Z sections.'
         ),
     )
     def model_measure(
@@ -273,8 +271,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_diff",
         description=(
-            "Read-only delta of two built revisions: bbox, volume, sampled symmetric surface"
-            " distance; positive volume means material added. Not a tolerance certificate."
+            'Read-only delta of two built revisions: bbox, volume, sampled symmetric surface distance. Not a tolerance certificate.'
         ),
     )
     def model_diff(

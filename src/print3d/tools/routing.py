@@ -6,24 +6,32 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from ..capabilities import probe_engines, probe_readiness
+from ..capabilities import probe_readiness
 from ..errors import InvalidArgument
+from ..probe import probe_snapshot
 from ..routing import ACCEPTANCE, REFERENCES, ROUTES, SCHEMA, decide
 from ..runtime import Runtime, tool_error
 from .common import tool_payload
 
 
-def availability(rt: Runtime) -> dict[str, Any]:
+def availability(rt: Runtime, *, refresh: bool = False) -> dict[str, Any]:
     """What this install can actually run, plus the tier it was started with.
 
-    Same values as the corresponding ``build_capabilities`` fields, but the
-    expensive CAD/Blender probes are cached by ``probe_readiness`` so a route
-    call is cheap after the first one.
+    Reads the same probe snapshot as ``capabilities`` and ``doctor``: one CAD
+    probe and one Blender version probe serve all three entry points.  Pass
+    ``refresh=True`` to re-probe immediately instead of waiting for the TTL.
     """
 
-    readiness = probe_readiness(rt.loaded, rt.secrets)
     registry = getattr(rt, "registry", None)
-    rows = probe_engines(rt.loaded, registry) if registry is not None else []
+    snapshot = probe_snapshot(rt.loaded, registry, refresh=refresh) if registry is not None else None
+    readiness = probe_readiness(
+        rt.loaded,
+        rt.secrets,
+        registry=registry,
+        snapshot=snapshot,
+        refresh=refresh if snapshot is None else False,
+    )
+    rows = snapshot.engines if snapshot is not None else []
     available = [item for item in rows if item["available"]]
     return {
         "cad": readiness["cad"],
@@ -32,6 +40,7 @@ def availability(rt: Runtime) -> dict[str, Any]:
         "tier": str(getattr(rt, "tier", "all")),
         "engines": [item["name"] for item in available],
         "step_input": [item["name"] for item in available if item.get("step_input")],
+        "parametric": [item["name"] for item in available if item.get("parametric")],
     }
 
 
@@ -39,10 +48,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="route",
         description=(
-            "Read-only route pick before geometry: parametric, Blender, generative mesh, mesh"
-            " fit, STEP edit or hybrid, from decomposability, acceptance and host support."
-            " Returns reasons, unrunnable alternatives, next call and a record for"
-            " model_write/blender_scene."
+            'Read-only pick before geometry -> reasons, alternatives, next call; record= for model_write/blender_scene; next.arguments carries engine=.'
         ),
     )
     def route(
@@ -52,6 +58,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
         editable: bool = False,
         size_known: bool = False,
         requirement: str = "",
+        refresh: bool = False,
     ) -> dict[str, Any]:
         try:
             payload = decide(
@@ -60,7 +67,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
                 reference=reference,
                 editable=editable,
                 size_known=size_known,
-                availability=availability(rt),
+                availability=availability(rt, refresh=refresh),
                 requirement=requirement,
             )
         except ValueError as exc:

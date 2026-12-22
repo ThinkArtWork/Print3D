@@ -25,7 +25,7 @@ from .config import (
 from .errors import (
     ConfigError,
 )
-from .instructions import INSTRUCTIONS
+from .instructions import instructions_for
 from .resources import register_prompts, register_resources
 from .runtime import Runtime, job_payload, tool_error
 from .tiers import normalise_tier
@@ -45,6 +45,47 @@ def _strip_schema_titles(schema: Any) -> Any:
         return {key: _strip_schema_titles(value) for key, value in schema.items() if key != "title"}
     if isinstance(schema, list):
         return [_strip_schema_titles(item) for item in schema]
+    return schema
+
+
+def _strip_schema_defaults(schema: Any) -> Any:
+    """Drop JSON-Schema ``default`` annotations from the tool listing.
+
+    The handler signature still applies the identical default and every
+    optional property is already absent from ``required``; the annotation only
+    restates it.  Descriptions keep the defaults that matter for a call.
+    """
+
+    if isinstance(schema, dict):
+        return {key: _strip_schema_defaults(value) for key, value in schema.items() if key != "default"}
+    if isinstance(schema, list):
+        return [_strip_schema_defaults(item) for item in schema]
+    return schema
+
+
+def _strip_schema_noise(schema: Any) -> Any:
+    """Simplify two JSON-Schema spellings that carry no extra information.
+
+    ``additionalProperties: true`` is the JSON-Schema default, and an optional
+    parameter's ``anyOf: [X, {"type": "null"}]`` wrapper only restates that it
+    may be omitted (optionality itself lives in ``required``).  Collapsing both
+    keeps every accepted non-null shape and the whole ``required`` list intact.
+    """
+
+    if isinstance(schema, dict):
+        out = {}
+        for key, value in schema.items():
+            if key == "additionalProperties" and value is True:
+                continue
+            out[key] = _strip_schema_noise(value)
+        any_of = out.get("anyOf")
+        if isinstance(any_of, list) and len(any_of) == 2:
+            nulls = [index for index, item in enumerate(any_of) if item == {"type": "null"}]
+            if len(nulls) == 1:
+                return any_of[1 - nulls[0]]
+        return out
+    if isinstance(schema, list):
+        return [_strip_schema_noise(item) for item in schema]
     return schema
 
 
@@ -114,15 +155,16 @@ class Print3DFastMCP(FastMCP):
 
     async def list_tools(self) -> list[Any]:
         tools = await super().list_tools()
-        # Two pure-metadata savings with no behavioural meaning: FastMCP derives a
+        # Pure-metadata savings with no behavioural meaning: FastMCP derives a
         # generic ``{toolName}DictOutput`` output schema for every tool although
-        # every tool returns dict[str, Any], and per-property "title" strings just
-        # restate the parameter name.  Dropping both keeps name/type/default/required
-        # intact and saves ~2.4k chars per tool listing on the wire.
+        # every tool returns dict[str, Any], per-property "title" strings just
+        # restate the parameter name, and "default" annotations repeat the Python
+        # signature (optionality is still carried by "required").  Dropping all
+        # three keeps name/type/enum/required intact and cuts the listing further.
         return [
             tool.model_copy(
                 update={
-                    "inputSchema": _strip_schema_titles(tool.inputSchema),
+                    "inputSchema": _strip_schema_noise(_strip_schema_defaults(_strip_schema_titles(tool.inputSchema))),
                     "outputSchema": None,
                 }
             )
@@ -165,7 +207,7 @@ def build_server(
 
     server = Print3DFastMCP(
         name=name,
-        instructions=INSTRUCTIONS,
+        instructions=instructions_for(resolved_tier),
         host=host,
         port=port,
     )

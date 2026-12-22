@@ -57,7 +57,6 @@ _CACHE_MAX_ENTRIES = 8
 _CACHE_MISS = object()
 
 _cache_lock = threading.Lock()
-_readiness_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
 _cad_version_cache: OrderedDict[tuple[Any, ...], tuple[float, tuple[str | None, str]]] = (
     OrderedDict()
 )
@@ -165,10 +164,12 @@ def reset_capability_caches() -> None:
     """Drop cached probe results so the next call re-reads the real environment."""
 
     with _cache_lock:
-        _readiness_cache.clear()
         _cad_version_cache.clear()
         _blender_identities.clear()
     _clear_blender_version_cache()
+    from .probe import clear_probe_cache
+
+    clear_probe_cache()
     from .sculta import clear_sculta_caches
 
     clear_sculta_caches()
@@ -401,47 +402,28 @@ def probe_readiness(
     secrets: Secrets,
     *,
     refresh: bool = False,
+    registry: Registry | None = None,
+    snapshot: Any | None = None,
 ) -> dict[str, Any]:
     """Lightweight readiness used by ``route``: which backends this host can run.
 
-    Mirrors ``build_capabilities(...)["cad"]["available"]``,
-    ``["render"]["available"]`` and ``["providers"]["usable"]`` without building
-    the full report.  The expensive CAD/Blender probes are cached (see the cache
-    notes at the top); cloud providers are still probed live because a key can
-    appear in the server environment at any time.
+    Reads the same :func:`print3d.probe.probe_snapshot` as ``capabilities`` and
+    ``doctor``, so the three entry points cannot disagree.  Cloud providers are
+    still probed live because a key can appear in the server environment at any
+    time.
     """
 
-    if refresh:
-        reset_capability_caches()
-    key = _config_identity(loaded)
-    cached = _CACHE_MISS
-    if key is not None:
-        cached = _cache_get(_readiness_cache, key)
-    if cached is not _CACHE_MISS:
-        snapshot = dict(cached)
-        # Provider readiness is cheap and env-sensitive (a key can appear in the
-        # server environment at any time), so it is never served from the cache.
-        providers = probe_providers(loaded, secrets)
-        snapshot["cloud"] = list(providers.get("usable") or [])
-        return snapshot
+    if snapshot is None:
+        from .probe import probe_snapshot
+        from .registry import builtin_registry
 
-    # A cache miss may be caused by an upgraded/replaced Blender, so drop the
-    # version memo before probing; otherwise the stale subprocess result wins.
-    configured = loaded.config.render.blender_path
-    if _note_blender_executable(configured):
-        _clear_blender_version_cache()
-
+        snapshot = probe_snapshot(loaded, registry or builtin_registry(loaded), refresh=refresh)
     providers = probe_providers(loaded, secrets)
-    cad = probe_cad(loaded)
-    render = probe_render(loaded)
-    snapshot = {
-        "cad": bool(cad["available"]),
-        "blender": bool(render["available"]),
+    return {
+        "cad": bool(snapshot.cad.get("available")),
+        "blender": bool(snapshot.render.get("available")),
         "cloud": list(providers.get("usable") or []),
     }
-    if key is not None:
-        _cache_put(_readiness_cache, key, snapshot, _READINESS_TTL_S)
-    return dict(snapshot)
 
 
 def probe_slicers(cfg: LoadedConfig, registry: Registry) -> list[dict[str, Any]]:
@@ -497,11 +479,14 @@ def build_capabilities(
     registry: Registry,
 ) -> dict[str, Any]:
     """Full capability report.  Read-only: touches no network, writes nothing."""
+    from .probe import probe_snapshot
+
     providers = probe_providers(loaded, secrets)
     images = probe_images(loaded, secrets)
-    cad = probe_cad(loaded)
-    engines = probe_engines(loaded, registry)
-    render = probe_render(loaded)
+    snapshot = probe_snapshot(loaded, registry)
+    cad = snapshot.cad
+    engines = snapshot.engines
+    render = snapshot.render
     slicers = probe_slicers(loaded, registry)
     printers = probe_printers(loaded, registry)
     return {
@@ -539,19 +524,26 @@ def probe_engines(
     registry: Registry,
     *,
     detail: bool = False,
+    cad_probe: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Every registered modelling engine, the default one first.
 
     Available engines carry the version they report.  Unavailable ones carry
     the reason and hint instead.  ``detail`` is for the CLI report only: it
-    also includes the executable (or interpreter) path.
+    also includes the executable (or interpreter) path.  ``cad_probe`` reuses
+    an already computed build123d probe inside one snapshot instead of probing
+    the CAD interpreter a second time.
     """
     out: list[dict[str, Any]] = []
     names = sorted(registry.names("cad"), key=lambda name: (name != DEFAULT_ENGINE, name))
     for name in names:
         engine = registry.create("cad", name, cfg=loaded)
         info = engine.info
-        probe = engine.probe()
+        probe = (
+            cad_probe
+            if name == DEFAULT_ENGINE and cad_probe is not None
+            else engine.probe()
+        )
         entry: dict[str, Any] = {
             "name": info.name,
             "available": bool(probe.get("available")),

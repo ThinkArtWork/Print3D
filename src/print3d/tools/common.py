@@ -47,6 +47,14 @@ from ..viewer import (
 
 GCODE_CAPABLE_ADAPTERS = {"moonraker", "octoprint"}
 
+#: The one way a client should poll a background job: the summary view keeps a
+#: long poll loop cheap; the caller fetches the full result exactly once, after
+#: the job reaches a terminal state.
+POLL_SUMMARY_HINT = (
+    'Poll job_status(job_id, view="summary") until state is terminal; '
+    "then call job_status(job_id) once for the full result."
+)
+
 
 def resolve_revision(
     assets: AssetStore,
