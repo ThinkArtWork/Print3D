@@ -27,6 +27,7 @@ from .routing import register as register_routing
 from .slicing import register as register_slicing
 from .split import register as register_split
 from .system import register as register_system
+from .threemf import register as register_threemf
 from .validation import register as register_validation
 
 REGISTRARS = (
@@ -39,6 +40,7 @@ REGISTRARS = (
     register_assembly,
     register_split,
     register_validation,
+    register_threemf,
     register_measurement,
     register_fit,
     register_report,

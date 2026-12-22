@@ -119,9 +119,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="printability_check",
         description=(
-            "Read-only printability report: watertightness, boundary/non-manifold edges,"
-            " overhang area, support volume, bed contact, thin walls, bed fit, score and"
-            " issues."
+            'watertightness, boundary/non-manifold edges, overhang, support, bed contact, thin walls, bed fit, score, issues.'
         ),
     )
     def printability_check(asset_id: str, target: str = "", revision: str = "") -> dict[str, Any]:
@@ -149,8 +147,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="orientation_plan",
         description=(
-            "Read-only ranking of 24 build orientations by overhang area, support volume,"
-            " height and bed contact."
+            'Read-only ranking of 24 build orientations by overhang, support, height, bed contact.'
         ),
     )
     def orientation_plan(

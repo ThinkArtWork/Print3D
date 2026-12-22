@@ -14,8 +14,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="capabilities",
         description=(
-            "Report available CAD/render backends, image providers, slicers, printers and"
-            " adapters. Read-only: never returns keys or writes files."
+            'CAD/render backends, image providers, slicers, printers, adapters.'
         ),
     )
     def capabilities() -> dict[str, Any]:
@@ -24,8 +23,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="system_status",
         description=(
-            "Report version, platform, workspace paths, config/secrets presence and job"
-            " counters. Read-only."
+            'version, platform, paths, config/secrets presence, job counters.'
         ),
     )
     def system_status() -> dict[str, Any]:

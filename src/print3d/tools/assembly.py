@@ -22,10 +22,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_assembly",
         description=(
-            "Read-only 2-6 part assembly measure: pairwise STEP surface distance, common"
-            " volume, contact/interference/clear;"
-            " pairs=[{id,a,b,min_gap_mm,allow_overlap,required}] (a/b = asset_id or"
-            " asset_id@revision). Advisory."
+            'Read-only 2-6 part measure: pairwise STEP surface distance, common volume, interference; pairs=[{id,a,b,min_gap_mm,allow_overlap,required}]. Advisory.'
         ),
     )
     def model_assembly(

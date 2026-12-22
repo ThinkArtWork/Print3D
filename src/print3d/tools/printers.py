@@ -53,6 +53,7 @@ from ..slicers import (
 )
 from ..tiers import normalise_tier
 from .common import (
+    POLL_SUMMARY_HINT,
     _printer_capabilities,
     _printer_entry,
     _require_printable,
@@ -547,7 +548,7 @@ def _duplicate_send(
         "This exact send is already in flight; "
         if in_flight
         else "This exact send was already submitted; "
-    ) + f"poll job_status({prior.id!r}) instead of sending again."
+    ) + f"{POLL_SUMMARY_HINT} Instead of sending again (job_id={prior.id!r})."
     return tool_payload(
         duplicate=True,
         job_id=prior.id,
@@ -803,7 +804,7 @@ def _send_impl(
                 printer_state=state.to_dict(),
                 slot_checks=slot_checks,
                 material_warnings=material_warnings,
-                hint=f"Poll job_status({job.id!r}) for the upload/start result.",
+                hint=f"{POLL_SUMMARY_HINT} This job is the upload/start result (job_id={job.id!r}).",
             )
         finally:
             if not submitted:
@@ -821,9 +822,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="send",
         description=(
-            "Upload a successful slice's G-code and start the print (idle printer, model match"
-            " enforced; flow_calibrate=True runs Moonraker flow calibration). confirm='PRINT"
-            " <printer_id> <slice_id>'; async job."
+            "Upload a slice's G-code and start the print (idle printer; model match enforced; flow_calibrate=True runs Moonraker calibration). confirm='PRINT <printer_id> <slice_id>'; async job."
         ),
     )
     def send(
@@ -838,10 +837,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="printer",
         description=(
-            "Printer entry point: action=list|status|probe_slots|save|remove|cancel."
-            " list/status/probe_slots read-only; save/remove/cancel need confirm='SAVE PRINTER"
-            " <id>'|'REMOVE PRINTER <id>'|'CANCEL PRINT <id>', refused under the core tier;"
-            " fields in config={...}."
+            "Printer: action=list|status|probe_slots (read-only), save, remove, cancel. save/remove/cancel confirm='SAVE PRINTER <id>'|'REMOVE PRINTER <id>'|'CANCEL PRINT <id>'; config={...}."
         ),
     )
     def printer(

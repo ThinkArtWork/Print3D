@@ -340,6 +340,62 @@ def recipe_doc_issues(registered: Iterable[str] = ()) -> list[Issue]:
     return issues
 
 
+def instruction_issues(registered: Iterable[str]) -> list[Issue]:
+    """Each tier's connect-time instructions may name only that tier's tools."""
+
+    from .instructions import instructions_for
+    from .tiers import TIERS, tools_for
+
+    names = set(registered)
+    issues: list[Issue] = []
+    for tier in TIERS:
+        allowed = names & tools_for(tier)
+        text = instructions_for(tier)
+        where = f"instructions[{tier}]"
+        issues.extend(text_issues(text, where, allowed))
+        for mention in sorted(set(_MENTION.findall(text)) - allowed - NON_TOOL_NAMES):
+            if mention in LEGACY or mention not in tool_hints.known():
+                continue
+            issues.append(
+                _error(
+                    "unregistered_tool_in_instructions",
+                    mention,
+                    f"the {tier} instructions name {mention}, which is not registered at that tier",
+                    where,
+                )
+            )
+    return issues
+
+
+def route_reference_issues(registered: Iterable[str]) -> list[Issue]:
+    """A route offered at a tier must point at tools that tier actually exposes."""
+
+    from .routing import _ROUTE_TOOL_TIER, ROUTE_INFO, ROUTES
+    from .tiers import TIERS, tools_for
+
+    names = set(registered)
+    rank = {"core": 0, "standard": 1, "all": 2}
+    issues: list[Issue] = []
+    for tier in TIERS:
+        available = names & tools_for(tier)
+        for route in ROUTES:
+            if rank[tier] < rank[_ROUTE_TOOL_TIER[route]]:
+                continue
+            for key in ("tool", "then"):
+                target = str(ROUTE_INFO[route].get(key) or "")
+                if target and target not in available:
+                    issues.append(
+                        _error(
+                            "route_reference_unavailable",
+                            target,
+                            f"route {route} is offered at tier {tier} but points at {target}, "
+                            "which is not registered there",
+                            "src/print3d/routing.py",
+                        )
+                    )
+    return issues
+
+
 def check_surface(
     registered: Iterable[str],
     descriptions: Mapping[str, str] | None = None,
@@ -353,6 +409,8 @@ def check_surface(
         + source_issues()
         + skill_issues(names)
         + recipe_doc_issues(names)
+        + instruction_issues(names)
+        + route_reference_issues(names)
     )
     errors = [issue for issue in issues if issue.severity == "error"]
     return {
@@ -381,7 +439,9 @@ __all__ = [
     "check_surface",
     "classification_issues",
     "description_issues",
+    "instruction_issues",
     "recipe_doc_issues",
+    "route_reference_issues",
     "skill_issues",
     "source_issues",
     "text_issues",

@@ -39,6 +39,8 @@ CORE: frozenset[str] = frozenset(
         "slice",
         "printer",
         "send",
+        "route",
+        "job_status",
     }
 )
 
@@ -47,7 +49,6 @@ STANDARD: frozenset[str] = CORE | {
     "blender_scene",
     "design_rules",
     "image",
-    "job_status",
     "model_assembly",
     "model_diff",
     "model_fit",
@@ -58,12 +59,15 @@ STANDARD: frozenset[str] = CORE | {
     "model_view",
     "orientation_plan",
     "recipe",
-    "route",
 }
 
 ALL: frozenset[str] = STANDARD | {
     "generate",
+    "mesh_compare",
     "mesh_fit",
+    "mesh_hole_resize",
+    "mesh_inspect",
+    "mesh_repair",
 }
 
 # Retired flat tool names. Registration code skips these, and tests assert

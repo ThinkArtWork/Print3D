@@ -2,13 +2,14 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.9.0 已于 2026-12-22 发布（PyPI + GitHub Releases）。** 下文的 `uvx` 安装命令可直接使用；核心包不再强制安装 CAD 依赖。
+> **0.9.1 已于 2026-12-22 发布（PyPI + GitHub Releases）。** 下文的 `uvx` 安装命令可直接使用；核心包不再强制安装 CAD 依赖。
 
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
+> - 0.9.1（2026-12-22 已发布，引擎闭环、按需上下文与 3MF 网格编辑）：`route` 的 `next.arguments` 自动给出推荐引擎，`model_write` 对新资产采用 route 推荐且已安装的引擎；`core` 增到 14 个工具；instructions 按 tier 生成并精简；新增 `mesh_inspect`/`mesh_compare`/`mesh_hole_resize`/`mesh_repair` 四个 3MF 工具（`all`），新增 `networkx` 依赖。详见 README「0.9.1 引擎闭环、按需上下文与 3MF 网格编辑（已发布）」。
 > - 0.9.0（2026-12-22 已发布，安全、引擎与完整性审查修订）：修复 20 项安全、引擎与数据完整性问题；工具数与确认串不变；默认紧凑 JSON 且不再返回重复的 `structuredContent`。详见 README「0.9.0 安全、引擎与完整性审查修订（已发布）」。
 > - 0.5.2（已发布，Windows 回归通过）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射（2026-12-22 修订后，已成功版本在重建失败时保留上次成功产物）、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
 > - 0.5.0（已发布）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名（19 个）已从 MCP 面移除、不可调用、G-code 解析拆到 `print3d/gcode.py`。
@@ -17,8 +18,8 @@
 >
 > 文中命令统一写 `print3d`：
 >
-> - 已用 `uv tool install "print3d==0.9.0"` 安装：直接运行；
-> - 只想临时运行：用 `uvx --python 3.11 --from "print3d==0.9.0" print3d ...`；
+> - 已用 `uv tool install "print3d==0.9.1"` 安装：直接运行；
+> - 只想临时运行：用 `uvx --python 3.11 --from "print3d==0.9.1" print3d ...`；
 > - 从源码开发：在仓库根目录把 `print3d` 换成 `uv run print3d`。
 >
 > 只有源码安装需要在仓库根目录执行；PyPI 安装可以在任意目录运行。
@@ -71,11 +72,11 @@
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from "print3d==0.9.0" print3d init。不要加 [cad]，核心包不含 CAD 依赖。
+2. 运行 uvx --python 3.11 --from "print3d==0.9.1" print3d init。不要加 [cad]，核心包不含 CAD 依赖。
 3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告建模引擎、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
-6. 先不要安装建模引擎。等我需要参数化建模时，再运行 uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d。
+6. 先不要安装建模引擎。等我需要参数化建模时，再运行 uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d。
 7. 不要索要 API key，核心功能不需要。最后给我一条测试提示词。
 ```
 
@@ -86,20 +87,20 @@
 临时运行，不污染全局环境：
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.0" print3d init
-uvx --python 3.11 --from "print3d==0.9.0" print3d capabilities
+uvx --python 3.11 --from "print3d==0.9.1" print3d init
+uvx --python 3.11 --from "print3d==0.9.1" print3d capabilities
 ```
 
 核心包不再强制安装 CAD 依赖：首次只下载 Python 3.11（本机没有时）与核心依赖。参数化建模和 STEP 特征测量需要建模引擎，到用的时候再装：
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d
+uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d
 ```
 
-这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==0.9.0` 换成 `print3d[cad]==0.9.0`。注意 `uvx` 环境是临时的：缓存被清理或规格变化后，装进该环境的引擎不会保留。需要经常使用时，改成持久安装：
+这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==0.9.1` 换成 `print3d[cad]==0.9.1`。注意 `uvx` 环境是临时的：缓存被清理或规格变化后，装进该环境的引擎不会保留。需要经常使用时，改成持久安装：
 
 ```bash
-uv tool install "print3d==0.9.0"
+uv tool install "print3d==0.9.1"
 print3d init
 print3d capabilities
 print3d engines install build123d   # 需要参数化建模时
@@ -190,7 +191,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.9.0", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==0.9.1", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -202,7 +203,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载 Python 与核心依赖**（不再强制下载 build123d/OCP），耗时取决于网络与包镜像，可能超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==0.9.0" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境——该环境是临时的，缓存被清理后需要重装。也可以先 `uv tool install "print3d==0.9.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`，引擎也用 `print3d engines install build123d` 装进同一个持久环境。
+- **首次启动会下载 Python 与核心依赖**（不再强制下载 build123d/OCP），耗时取决于网络与包镜像，可能超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境——该环境是临时的，缓存被清理后需要重装。也可以先 `uv tool install "print3d==0.9.1"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`，引擎也用 `print3d engines install build123d` 装进同一个持久环境。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
@@ -586,6 +587,25 @@ mesh_fit(source="/path/model.stl", max_dimension_mm=120, name="display-piece",
 - 尺寸来自厂商规格或你的测量，不要拿生成网格的 bbox 当设计尺寸；
 - 同时传 `image=` 时，`mesh_fit` 会做**比例校准**：从参考图推导剪影，比较它的宽高比与模型最大两个包围盒尺寸之比，偏差超过 10% 写入 `aspect`（`verdict: "warn"`，附 `reference_ratio` / `model_ratio`）。这只是正交前视的比例检查，不是形状检查；偏差大时用 `size_mm=[x,y,z]` 重新校准，或只把它当剪影证据。
 
+#### 3MF 网格编辑：mesh_inspect / mesh_compare / mesh_hole_resize / mesh_repair
+
+除了资产里的 STL/STEP，也可以直接读写在 workspace 内的 `.3mf` 文件。四个工具都在 `all` 层：
+
+```text
+mesh_inspect(source="files/part.3mf", axis=2)     # 只读：对象统计 + 孔洞候选（hole_id）
+mesh_compare(source_a="files/a.3mf", source_b="edits/b.3mf")   # 只读：顶点/面/体积/水密
+mesh_hole_resize(source="files/part.3mf", out_path="edits/part-10mm.3mf",
+                 hole_ids=[0], target_diameter_mm=10.0,
+                 confirm="RESIZE edits/part-10mm.3mf")            # 写新文件
+mesh_repair(source="files/part.3mf", out_path="edits/part-fixed.3mf",
+            confirm="REPAIR edits/part-fixed.3mf", fix_normals=False)
+```
+
+- `source` / `out_path` 是 workspace 相对路径；source 必须存在、两者都以 `.3mf` 结尾。写入工具不会覆盖 source（`out_path` 不能等于 source），写完后会自动重新解析验证。
+- 孔洞检测是截面圆拟合的启发式结果，不是 B-rep 语义；`hole_id` 只在同一组 `axis` / `num_planes` / `min_hole_diameter` / `min_confidence` 下有效，`mesh_hole_resize` 要传和 `mesh_inspect` 相同的参数。
+- 保留 3MF 的元数据、切片器配置、缩略图和 triangle 属性；但组件实例的变换只保留、不解释：只有 mesh 对象被编辑。
+- 这些工具按文件路径工作，不创建 asset revision；需要版本追踪时把 3MF 放进 workspace，并把输出放到新路径。结果再用 `mesh_inspect` 或 `model_measure` 复核尺寸/水密。
+
 #### 图生模的检查循环
 
 生成/Blender 出图后，不要直接切片：先 `model_preview(quality="render")` 拿到四视图，用宿主的多模态能力（`read_image` 打开渲染图与参考图并排）对照，**列出至少 3 条具体差异**（比例、特征位置、对称性、朝向、局部缺失），再决定改 `ops`/脚本还是改尺寸。最多迭代 3 轮：同一差异两轮都改不掉，就换路线（`route` 重判）或请用户确认取舍。相似度用 `model_likeness` 量化；只有渲染和图都看过、IoU 也报过，才算看过“像不像”。
@@ -712,7 +732,7 @@ print3d engines install freecad     # 不会自动安装：只给出下载地址
 
 引擎探针有短暂缓存：`capabilities` 的就绪快照 60 秒、build123d 版本探测 300 秒；`cad.engines` 的第三方引擎只在可用时缓存 60 秒，不可用结果不缓存。sculta 版本按可执行文件 mtime/size 缓存。刚修好环境后若仍显示旧结果，等缓存过期、重启服务，或运行 `print3d engines install ...`（会清空能力缓存）。
 
-`print3d doctor` 的 `cad` 检查在缺 build123d 时是 `warn`（不影响 `doctor` 的 `ok`），修复命令指向 `print3d engines install build123d`（0.9.0 中该项仍为 `fail`，下一补丁版起改为 `warn`）。这一项只检查 build123d：安装 FreeCAD 不会让它变成 `pass`，全部引擎的状态看 `print3d engines`。它在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
+`print3d doctor` 的 `cad` 检查在缺 build123d 时是 `warn`（不影响 `doctor` 的 `ok`），修复命令指向 `print3d engines install build123d`（0.9.0 及更早时该项为 `fail`；0.9.1 起改为 `warn`）。这一项只检查 build123d：安装 FreeCAD 不会让它变成 `pass`，全部引擎的状态看 `print3d engines`。它在原来的 `cad` 检查之外，为每个非默认引擎追加 `engine:<name>` 检查：可用是 `pass`，缺失是 `warn`（不影响 `doctor` 的 `ok`）。如果启动时**所有**建模引擎都不可用，`print3d serve` 会向 stderr 打一行提示（提示运行 `print3d engines`），不会污染 stdio 的 JSON-RPC。
 
 ---
 
@@ -1459,9 +1479,9 @@ print3d tools --tier core
 print3d serve --stdio --tier core
 ```
 
-- `core`（12 个）：建模、测量、可打印性、切片 dry-run/run、打印机状态与 `send`，适合“只做零件”的宿主。
+- `core`（14 个）：建模、测量、可打印性、切片 dry-run/run、打印机状态与 `send`，适合“只做零件”的宿主。
 - `standard`（28 个）：在 core 上加资产、预览、工程图、diff、likeness、配方、路线判断（`route`）、切片检查、打印机配置、`blender_scene`、`model_assembly`、`model_split`。
-- `all`（30 个）：完整工具面（默认），额外包含 `generate` 与 `mesh_fit`。
+- `all`（34 个）：完整工具面（默认），额外包含 `generate`、`mesh_fit` 与 4 个 3MF 网格编辑工具。
 
 工具面按动词分组：`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 用 `action=` 分派，参数 schema 更小。旧名（如 `printer_save`、`slice_run`、`blender_run`）在 0.5.0 已移除：不注册、不列出、调用即 unknown tool；请使用分组工具。
 

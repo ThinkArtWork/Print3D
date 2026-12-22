@@ -84,7 +84,7 @@ def acquire(
             raise InvalidArgument(
                 f"another send to printer {printer_id!r} is already in progress",
                 hint=(
-                    "Wait for that job to finish (poll job_status), then retry. "
+                    "Wait for that job to finish (poll job_status with view=\"summary\"), then retry. "
                     "If no send is running, the lock is stale; it expires automatically."
                 ),
                 details={

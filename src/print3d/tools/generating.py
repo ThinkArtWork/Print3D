@@ -47,6 +47,7 @@ from ..runtime import Runtime, tool_error
 from ..script_policy import summarise
 from ..workspace import atomic_write_bytes
 from .common import (
+    POLL_SUMMARY_HINT,
     _asset_viewer,
     _image_input,
     confirm_or_raise,
@@ -444,7 +445,7 @@ def generate_cloud(
         "views": [view for view, _path in views] or None,
         "fit_requested": fit_requested,
         "timeout_s": budget,
-        "hint": "Poll job_status(job_id); on success open result.viewer_file or call model_preview(asset_id).",
+        "hint": f"{POLL_SUMMARY_HINT} On success open result.viewer_file or call model_preview(asset_id).",
     }
 
 
@@ -560,7 +561,7 @@ def generate_local(
         "provider": provider,
         "mode": mode,
         "timeout_s": budget,
-        "hint": "Poll job_status(job_id); on success open result.viewer_file or call model_preview(asset_id).",
+        "hint": f"{POLL_SUMMARY_HINT} On success open result.viewer_file or call model_preview(asset_id).",
     }
 
 
@@ -883,7 +884,7 @@ def scene_dispatch(
             "writes_performed": False,
             "job_id": job_id,
             "state": "cancelling",
-            "hint": "Poll job_status; the Blender process is killed and the revision marked failed.",
+            "hint": f"{POLL_SUMMARY_HINT} The Blender process is killed and the revision marked failed.",
         }
     script = _build_script(script, ops, action)
     if action == "build":
@@ -928,7 +929,7 @@ def scene_dispatch(
             "job_id": job.id,
             "asset_id": asset_id or None,
             "hint": (
-                f"Poll job_status({job.id}). Cancel with "
+                f"{POLL_SUMMARY_HINT} Cancel with "
                 f"blender_scene(action='cancel', job_id='{job.id}', confirm='CANCEL {job.id}')."
             ),
         }
@@ -1135,11 +1136,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="blender_scene",
         description=(
-            "Blender entry point: action=build|attach|rollback|inspect|ops|cancel. build runs"
-            " headless bpy (script= or ops=[...]), exports STL/GLB, repairs, renders, records"
-            " facts; background=True returns a job_id. Confirm: build 'BLENDER <name>',"
-            " 'ROLLBACK <asset_id>', 'ATTACH <port>', 'CANCEL <job_id>'. spec=/images= add"
-            " evidence; inspect and ops are read-only."
+            "Blender: action=build|attach|rollback|inspect|ops|cancel. build runs headless bpy (script= or ops=[...]) -> STL/GLB, repairs, renders; background=True -> job_id; inspect/ops read-only. confirm='BLENDER <name>'|'ROLLBACK <asset_id>'|'ATTACH <port>'|'CANCEL <job_id>'."
         ),
     )
     def blender_scene(
@@ -1173,9 +1170,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="mesh_fit",
         description=(
-            "Fit an STL/GLB/OBJ mesh to millimetres as a versioned asset: repair, scale, seat"
-            " on z=0, centre, decimate, export STL/GLB + viewer. size_mm=[x,y,z] or"
-            " max_dimension_mm=; source= or asset_id=. WRITES files: confirm='FIT <name>'."
+            "Fit STL/GLB/OBJ to mm as a versioned asset: repair, scale, seat z=0, centre, decimate, export STL/GLB + viewer. size_mm= or max_dimension_mm=; source= or asset_id=. confirm='FIT <name>'."
         ),
     )
     def mesh_fit(
@@ -1401,10 +1396,7 @@ def _register_generate(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="generate",
         description=(
-            "Cloud/local 3D generation: action=cloud|local. Needs provider + prompt/image, or"
-            " 2-4 views (front first; tripo/hunyuan). Cloud"
-            " options={size_mm,max_dimension_mm,max_triangles,timeout_s}, local {timeout_s};"
-            " confirm='CLOUD <name>'|'LOCAL <name>'. Returns a job_id."
+            "Cloud/local generation: action=cloud|local. provider + prompt/image, or 2-4 views (front first). options={size_mm,max_dimension_mm,max_triangles,timeout_s}; confirm='CLOUD <name>'|'LOCAL <name>'. job_id."
         ),
     )
     def generate(

@@ -139,9 +139,7 @@ def _register_model_validate(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_validate",
         description=(
-            "Read-only validation of declared dimensions against the measured STL (bbox/volume;"
-            " pass/fail/warn/needs_evidence) from the stored spec or an inline one. Only"
-            " measured/user sources block; not a hole, wall or fit check."
+            'Read-only validation of declared dimensions against measured STL (pass/fail/warn/needs_evidence) from stored or inline spec; only measured/user sources block. Not a hole, wall or fit check.'
         ),
     )
     def model_validate(
@@ -210,9 +208,7 @@ def _register_model_likeness(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_likeness",
         description=(
-            "Read-only 2D silhouette IoU + overlay PNG for one view, from a stored/passed mask"
-            " or the reference image. mm_per_px preserves scale; attach='all'|'iso'|'none'."
-            " Never blocks slicing."
+            "Read-only 2D silhouette IoU + overlay PNG for one view (stored/passed mask or reference); attach='all'|'iso'|'none'. Never blocks slicing."
         ),
     )
     def model_likeness(

@@ -16,9 +16,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_report",
         description=(
-            "Write report.html for a revision: spec verdict, measured dimensions/features, wall"
-            " confidence, printability and latest slice; note= and compare_revision= add notes"
-            " or a before/after table. WRITES a file: confirm='REPORT <asset_id>'."
+            "Write report.html for a revision: spec verdict, measurements, printability, latest slice; note=, compare_revision=. confirm='REPORT <asset_id>'."
         ),
     )
     def model_report(

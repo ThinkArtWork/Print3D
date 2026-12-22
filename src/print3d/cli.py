@@ -68,7 +68,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
     )
     print(
-        "next: add API keys to secrets.json (see README) and run `print3d capabilities`",
+        "next: run `print3d capabilities` to see what this machine can do; "
+        "`print3d engines` lists modelling engines. API keys are only needed for "
+        "cloud generation.",
         file=sys.stderr,
     )
     return 0

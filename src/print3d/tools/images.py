@@ -172,9 +172,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="image",
         description=(
-            "Image entry point: action=generate|import. generate calls a paid endpoint"
-            " (confirm='IMAGE <name>'); import registers a local image (confirm='IMPORT"
-            " <name>'). Both write files."
+            "Image: action=generate (paid; confirm='IMAGE <name>')|import (confirm='IMPORT <name>'). Writes files."
         ),
     )
     def image(

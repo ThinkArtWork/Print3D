@@ -32,6 +32,7 @@ from ..slicers import (
     validate_slice_id,
 )
 from .common import (
+    POLL_SUMMARY_HINT,
     _apply_slot,
     _printer_entry,
     _require_printable,
@@ -433,7 +434,7 @@ def slice_run(
         slot=request.slot,
         timeout_s=budget,
         hint=(
-            f"Poll job_status({job.id}); on success call "
+            f"{POLL_SUMMARY_HINT} On success call "
             f'slice(action="inspect", slice_id={slice_id}) for the G-code metadata.'
         ),
     )
@@ -555,11 +556,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="slice",
         description=(
-            "Slicer entry point: action=capabilities|inspect|plan|run. plan/run take asset_id,"
-            " target, options={material, layer_height, infill, infill_density, walls, bed_temp,"
-            " nozzle_temp, ...}; watertight-gated; require_checkpoint=True needs a fresh"
-            " passing validation. run needs confirm='SLICE <asset_id> <target>' and returns a"
-            " job_id (poll job_status)."
+            'Slicer: action=capabilities|inspect|plan|run. plan/run: asset_id, target, options={material,layer_height,infill,infill_density,walls,bed_temp,nozzle_temp,...}; watertight-gated; require_checkpoint=True needs fresh validation. run confirm=\'SLICE <asset_id> <target>\' -> job_id; poll job_status(job_id, view="summary").'
         ),
     )
     def slice_tool(

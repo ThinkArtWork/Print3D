@@ -17,7 +17,7 @@ const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
 const path = require("node:path");
 
-const PYPI_VERSION = "0.9.0";
+const PYPI_VERSION = "0.9.1";
 const DEFAULT_SPEC = `print3d==${PYPI_VERSION}`;
 
 function findOnPath(name) {

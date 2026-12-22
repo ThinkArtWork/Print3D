@@ -251,10 +251,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_split",
         description=(
-            "Split a built build123d revision on 1-3 planar cuts into new assets with matched"
-            " dowel holes; gap_mm pulls pieces back for clearance;"
-            " connector={type:'dowel',diameter,depth,clearance}. WRITES assets: confirm='SPLIT"
-            " <asset_id>'."
+            "Split a built build123d revision on 1-3 planar cuts into new assets with dowel holes; gap_mm; connector={type:'dowel',diameter,depth,clearance}. confirm='SPLIT <asset_id>'."
         ),
     )
     def model_split(

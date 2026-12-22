@@ -217,8 +217,7 @@ def register(server: FastMCP, rt: Runtime) -> None:
     @server.tool(
         name="model_fit",
         description=(
-            "Read-only fit of two built revisions in one frame: minimum surface distance,"
-            " interference volume, parallel hole/shaft clearance. Advisory."
+            'Read-only fit of two built revisions: min surface distance, interference volume, hole/shaft clearance. Advisory.'
         ),
     )
     def model_fit(
