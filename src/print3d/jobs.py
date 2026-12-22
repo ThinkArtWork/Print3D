@@ -276,14 +276,10 @@ def _validate_job_record(data: Any) -> str:
                 raise _invalid_job_record(f"artifacts[{index}] must be an object")
             path = item.get("path")
             if not isinstance(path, str) or not path.strip():
-                raise _invalid_job_record(
-                    f"artifacts[{index}].path must be a non-empty string"
-                )
+                raise _invalid_job_record(f"artifacts[{index}].path must be a non-empty string")
             kind = item.get("kind")
             if kind is not None and not isinstance(kind, str):
-                raise _invalid_job_record(
-                    f"artifacts[{index}].kind must be a string or null"
-                )
+                raise _invalid_job_record(f"artifacts[{index}].kind must be a string or null")
             size = item.get("bytes")
             if size is not None and (
                 not isinstance(size, int) or isinstance(size, bool) or size < 0
@@ -293,9 +289,7 @@ def _validate_job_record(data: Any) -> str:
                 )
             digest = item.get("sha256")
             if digest is not None and not isinstance(digest, str):
-                raise _invalid_job_record(
-                    f"artifacts[{index}].sha256 must be a string or null"
-                )
+                raise _invalid_job_record(f"artifacts[{index}].sha256 must be a string or null")
     return state
 
 

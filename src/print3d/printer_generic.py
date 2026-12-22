@@ -129,9 +129,7 @@ def _dig(payload: Any, path: str | None, default: Any = None) -> Any:
 _HTTP_SECTIONS = ("status", "upload", "start", "cancel")
 
 
-def validate_http_config(
-    config: dict[str, Any], *, base_url: str | None = None
-) -> dict[str, Any]:
+def validate_http_config(config: dict[str, Any], *, base_url: str | None = None) -> dict[str, Any]:
     """Validate the declarative adapter block, returning it for chaining.
 
     When *base_url* is supplied, every endpoint path must stay on that origin;

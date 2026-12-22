@@ -109,7 +109,7 @@ def build_printer(
                 f"Printer {printer.id} has no LAN access code",
                 hint=(
                     "Set PRINT3D_PRINTER_<ID>_ACCESS_CODE (id upper-cased) or add "
-                    f"secrets.json {{\"printers\": {{\"{printer.id}\": {{\"access_code\": \"...\"}}}}}}. "
+                    f'secrets.json {{"printers": {{"{printer.id}": {{"access_code": "..."}}}}}}. '
                     "Legacy access_code_env/api_key_env fields are ignored."
                 ),
             )

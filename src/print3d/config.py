@@ -625,7 +625,9 @@ class Secrets:
 
     def printer_has_any_secret(self, printer_id: str) -> bool:
         """Whether any printer credential is stored for *printer_id*."""
-        return any(self._printer_secret_source(printer_id, role)[0] for role in PRINTER_SECRET_ROLES)
+        return any(
+            self._printer_secret_source(printer_id, role)[0] for role in PRINTER_SECRET_ROLES
+        )
 
 
 def redact(text: str, secrets: list[str | None]) -> str:

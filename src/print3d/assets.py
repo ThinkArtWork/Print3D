@@ -505,16 +505,12 @@ class AssetStore:
 
         manifest = self.load(asset_id)
         directory = self._revision_dir_checked(asset_id, revision)
-        old_artifacts = dict(
-            self.revision_record(manifest, revision).get("artifacts") or {}
-        )
+        old_artifacts = dict(self.revision_record(manifest, revision).get("artifacts") or {})
         attachments = _referenced_attachments(_read_params(directory))
         stored = self._store_files(directory, artifacts or {})
         # A successful build replaces the previous build's artifact set. Input
         # images recorded at write time are attachments, not build outputs.
-        kept = {
-            name: digest for name, digest in old_artifacts.items() if name in attachments
-        }
+        kept = {name: digest for name, digest in old_artifacts.items() if name in attachments}
         payload: dict[str, Any] = {}
         facts = build.get("facts")
         if isinstance(facts, dict) and facts:
