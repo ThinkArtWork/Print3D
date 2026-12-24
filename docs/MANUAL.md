@@ -8,13 +8,14 @@
 >
 > - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
-> - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §12。
+> - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §13。
+> - 想找回以前做过的模型，或想要一个看板：见 §10 资产平台。
 > - 0.9.1（2026-12-22 已发布，引擎闭环、按需上下文与 3MF 网格编辑）：`route` 的 `next.arguments` 自动给出推荐引擎，`model_write` 对新资产采用 route 推荐且已安装的引擎；`core` 增到 14 个工具；instructions 按 tier 生成并精简；新增 `mesh_inspect`/`mesh_compare`/`mesh_hole_resize`/`mesh_repair` 四个 3MF 工具（`all`），新增 `networkx` 依赖。详见 README「0.9.1 引擎闭环、按需上下文与 3MF 网格编辑（已发布）」。
 > - 0.9.0（2026-12-22 已发布，安全、引擎与完整性审查修订）：修复 20 项安全、引擎与数据完整性问题；工具数与确认串不变；默认紧凑 JSON 且不再返回重复的 `structuredContent`。详见 README「0.9.0 安全、引擎与完整性审查修订（已发布）」。
 > - 0.5.2（已发布，Windows 回归通过）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射（2026-12-22 修订后，已成功版本在重建失败时保留上次成功产物）、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
 > - 0.5.0（已发布）：`config.json` 跨进程锁、`send` 对 `allow_open` 切片二次检查、bridge token 目录 `0700`、旧工具名（19 个）已从 MCP 面移除、不可调用、G-code 解析拆到 `print3d/gcode.py`。
 > - 0.4.3（已通过 Windows 回归）修复失败构建遮蔽上一版、未知打印机状态可发送、跨源重定向泄露密钥、负数切片参数被静默忽略、`printer_save` 更新丢字段，并把 OCC `is_valid` 纳入证据判决；详见 README「0.4.3 修复」。
-> - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §17、§6.2 与 README 的「0.4.2 更新」。
+> - 0.4.2（2026-12-07 发布）新增 MCP resources / prompts、工具分层、客户端自动配置、配方/技能包、PrusaSlicer / Bambu Studio 适配，以及 `model_fit` 配合检查与 `model_report` 验收报告；0.3.0 的 spec v2 特征、`model_measure` / `model_diff`、`doctor` 与 `send` 安全仍是基础。详见 §18、§6.2 与 README 的「0.4.2 更新」。
 >
 > 文中命令统一写 `print3d`：
 >
@@ -35,14 +36,15 @@
 7. [可打印性检查与摆放](#7-可打印性检查与摆放)
 8. [切片](#8-切片)
 9. [打印机与上机](#9-打印机与上机)
-10. [配置与密钥](#10-配置与密钥)
-11. [安全边界](#11-安全边界)
-12. [故障排查](#12-故障排查)
-13. [命令行速查](#13-命令行速查)
-14. [常见任务配方](#14-常见任务配方)
-15. [升级、备份与卸载](#15-升级备份与卸载)
-16. [更多文档](#16-更多文档)
-17. [Agent 集成与 P2 能力](#17-agent-集成与-p2-能力)
+10. [资产平台（Asset Hub）](#10-资产平台asset-hub)
+11. [配置与密钥](#11-配置与密钥)
+12. [安全边界](#12-安全边界)
+13. [故障排查](#13-故障排查)
+14. [命令行速查](#14-命令行速查)
+15. [常见任务配方](#15-常见任务配方)
+16. [升级、备份与卸载](#16-升级备份与卸载)
+17. [更多文档](#17-更多文档)
+18. [Agent 集成与 P2 能力](#18-agent-集成与-p2-能力)
 
 ---
 
@@ -53,7 +55,7 @@
 | 项目 | 要求 | 说明 |
 | --- | --- | --- |
 | Python | 3.11+ | 3.11 / 3.12 / 3.13 都可用 |
-| 系统 | macOS / Linux / Windows 10–11 x64 | Windows 的子进程隔离是 Job Object + 墙钟超时，没有 POSIX `rlimit`；详见 §11 |
+| 系统 | macOS / Linux / Windows 10–11 x64 | Windows 的子进程隔离是 Job Object + 墙钟超时，没有 POSIX `rlimit`；详见 §12 |
 | [uv](https://docs.astral.sh/uv/) | 推荐 | 也可以用自己的 venv + `pip` |
 | 磁盘 | 安装后核心约 70 MB；加 build123d/OCP 约 250 MB | 磁盘占用估算，不是网络下载量；建模引擎按需安装（`print3d engines install build123d`） |
 | Blender（可选） | 4.2+ | `blender_scene`、`mesh_fit`、`model_preview(quality="render")` 需要 |
@@ -166,7 +168,7 @@ export PRINT3D_WORKSPACE=/path/to/print3d-workspace
   logs/
   profiles/       # 切片 profile（如你的 U1 预设）
   references/     # 生成的概念图
-  secrets.json    # 可选；只有你自己可读（见 §10.3）
+  secrets.json    # 可选；只有你自己可读（见 §11.3）
   slices/         # 切片产物 plate_1.gcode、statistics.json
 ```
 
@@ -450,7 +452,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
   → model_build → model_preview        # 默认只贴 iso；attach="all" 看全部
 ```
 
-需要尺寸验收时，在同一 `model_write` 里加 `spec={...}` 和可选的 `mask="mask.png"`；`model_build` 会返回 `validation`，详见 [6.2 尺寸证据与轮廓比对](#62-尺寸证据与轮廓比对)。注意 spec 的 bbox 只能核对整体包络，孔位、槽宽、壁厚和装配间隙仍需卡尺/切片/实配。
+需要尺寸验收时，在同一 `model_write` 里加 `spec={...}` 和可选的 `mask="mask.png"`；`model_build` 会返回 `validation`，详见 [6.2 尺寸证据与轮廓比对](#63-尺寸证据与轮廓比对)。注意 spec 的 bbox 只能核对整体包络，孔位、槽宽、壁厚和装配间隙仍需卡尺/切片/实配。
 
 - `image(action="import")` 只从你给的路径读取，副本存进工作区 `references/`；`image(action="generate")` 需要 OpenAI 兼容的 images API key。`model_write` 的 `reference` 必须是**工作区内**路径（`image_path` 就是），直接传外部绝对路径会被 `path_outside_workspace` 拒绝。provider 返回的图片 URL 默认拒绝回环和私网地址；本地图片服务要返回这类 URL 时，请显式设置 `images.<id>.allow_private=true`（或让它返回 `b64_json`）。
 - Print3D **不内置视觉模型**。看图的是宿主模型；它负责从图片里读比例、孔位和结构，Print3D 负责把图片存进版本、在预览时回传对比。
@@ -1126,9 +1128,56 @@ SET_PRINT_PREFERENCES FLOW_CALIBRATE=1
 
 ---
 
-## 10. 配置与密钥
+## 10. 资产平台（Asset Hub）
 
-### 10.1 优先级
+对话越攒越多，"上次那个支架叫什么来着"成了主要问题。资产平台把工作区里的模型收进一个 SQLite 索引（`<workspace>/catalog.db`），提供全文检索、状态/标签管理和只读 Web 看板。**磁盘仍是唯一真相**（§4）：索引随时能从 `assets/` 重建，删掉 `catalog.db` 不丢任何模型。
+
+### 10.1 索引与自动同步
+
+- 任何写 `asset.json` 的操作（建模、构建、改名、状态、标签……）完成后自动同步索引；索引失败只记日志，不影响主流程。
+- `asset_reindex` 全量重建，幂等：坏 manifest 跳过并计入 `skipped`，已删除的资产清行；看板启动时也会自动重建一次。
+- 出处（provenance）记录 append-only：什么时间、哪个工具、哪次调用动了哪个资产。索引功能上线前创建的历史资产可能没有出处记录，属预期降级，不影响检索。
+- 全文索引是 FTS5 trigram，中文按子串匹配；不足 3 字的查询自动回退 LIKE。
+
+### 10.2 MCP 工具
+
+| 工具 | 作用 | 确认串 |
+| --- | --- | --- |
+| `asset_search` | 全文检索（名称、标签、prompt，中英文），可按状态、标签过滤，支持排序与游标分页 | 只读 |
+| `asset_detail` | 单资产完整记录：实体信息、全部版本（prompt、检查、产物）、出处时间线 | 只读 |
+| `asset_list` | 版本列表；带 `tags` / `status` / `cursor` 时走索引，裸调用保持旧返回形状 | 只读 |
+| `asset_status` | 设状态：`active`（活跃）/ `archived`（已归档）/ `trashed`（回收站） | `STATUS <id> <status>` |
+| `asset_tag` | 替换标签列表（受控词表、自动去重；空列表清空） | `TAG <id> <逗号分隔标签>`；清空为 `TAG <id>` |
+| `asset_rename` | 改名（2–41 位小写字母、数字、`-`、`_`） | `RENAME <id> <新名字>` |
+| `asset_reindex` | 从磁盘 manifest 全量重建索引 | `REINDEX` |
+
+写工具一律 manifest-first：先写 `asset.json` 再同步索引；确认串逐字符比较，不匹配返回 `confirmation_mismatch` 且不写任何文件。排序取值：`updated_desc`（默认）、`updated_asc`、`name`、`created_desc`；`limit` 1–200，翻页把 `next_cursor` 原样传回。
+
+### 10.3 标签词表
+
+标签用**受控词表**（v1，9 个）：`功能件`、`灯具`、`收纳`、`场景`、`机械`、`无人机`、`桌面`、`测试`、`旧版`。词表外的标签直接拒绝（`invalid_argument`）；扩展词表是有意的代码改动（`catalog_service.TAG_VOCABULARY`），不在运行时开放——防止标签蔓延，保证侧栏过滤一直好用。
+
+### 10.4 只读 Web 看板
+
+```bash
+print3d asset serve [--port 8765]                        # 默认 http://127.0.0.1:8765
+print3d asset --workspace /path/to/ws serve --port 9000  # --workspace 属于 asset 级
+```
+
+- **仅绑定 `127.0.0.1`**：传其他 host 直接拒绝；不要把它转发到局域网或公网。
+- **只读**：页面没有写入口。改状态、标签、名字走 MCP 工具的确认流程（§10.2）；详情抽屉的 viewer 按钮复用 `model_view` 生成的交互页面。
+- 功能：搜索、按状态/标签过滤、排序、网格/列表切换、详情抽屉（版本时间线 + 出处）。缩略图只读缓存（`cache/previews/`），看板从不渲染模型。
+- 启动时自动重建一次索引；Ctrl+C 停止。
+
+P1 只覆盖模型资产；参考图、切片、打印记录在后续版本接入。
+
+---
+
+---
+
+## 11. 配置与密钥
+
+### 11.1 优先级
 
 ```text
 CLI 参数 > 环境变量 > <workspace>/config.json > 默认值
@@ -1147,7 +1196,7 @@ provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_A
 
 打印机凭据不走上面的 provider 解析，也不会回退到 `<ID>_API_KEY`：先看 `PRINT3D_PRINTER_<ID>_<ROLE>`（ID 中非字母数字换成 `_` 后转大写；ROLE 为 `API_KEY` / `ACCESS_CODE` / `PASSWORD`），再看 `secrets.json` 的 `printers.<id>.<role>`。0.8.0 之前打印机对象上的 `api_key_env`、`access_code_env`、`password_env` 字段现在会被忽略。
 
-### 10.2 config.json 结构
+### 11.2 config.json 结构
 
 ```json
 {
@@ -1168,7 +1217,7 @@ provider key 的解析顺序：`api_key_env` 指定的变量 → `PRINT3D_<ID>_A
 
 `server.payload_mode` 默认 `"compact"`（同一份 JSON 去掉缩进），可选 `"full"` 保留历史缩进 JSON；工具结果不再额外返回一份重复的 `structuredContent`，解析文本块里的 JSON 即可。它只影响返回给 Agent 的文本体积，JSON 字段不变。
 
-### 10.3 secrets.json
+### 11.3 secrets.json
 
 ```json
 {
@@ -1201,15 +1250,15 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 
 更推荐把 key 放环境变量，尤其是共享机器和 CI。
 
-### 10.4 多实例
+### 11.4 多实例
 
 用不同的 `--workspace` / `PRINT3D_WORKSPACE` 隔离资产、任务和配置。两个实例不要共用同一个工作区：任务队列、切片目录和 `config.json` 都会互相踩。
 
 ---
 
-## 11. 安全边界
+## 12. 安全边界
 
-1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset(action="list")`、`model_show`、`printability_check`、`design_rules`、`orientation_plan`、`route` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
+1. **只读工具免费**：`capabilities`、`system_status`、`job_status`、`asset(action="list")`、`asset_list`、`asset_search`、`asset_detail`、`model_show`、`printability_check`、`design_rules`、`orientation_plan`、`route` 不需要确认，并返回 `writes_performed: false`；`model_preview` 只写预览缓存。
 2. **写操作要精确确认**：确认串逐字符比较，错了返回 `confirmation_mismatch`，不写任何文件。不要凭印象拼 `confirm`，从 `slice(action="plan")` / 工具返回里复制。
 3. **路径沙箱**：除 `image(action="import")` 读取你指定的图片外，用户给的路径都会解析符号链接后校验；逃出工作区返回 `path_outside_workspace`。`asset(action="export")` 的 `out_path` 只能写在 `export` 工具专用的 `exports/` 目录内，不能借它覆盖工作区里的 `config.json` / `secrets.json` 等文件。
 4. **脚本策略 + 子进程隔离**：build123d 脚本先过 AST 白名单，再在独立进程组里执行，带 CPU/文件/句柄限额、超时 SIGKILL 和干净环境变量；sculta、FreeCAD 与 `cad.engines` 第三方引擎也按同样的限额执行。bpy 脚本同样先审后跑。静态审查是纵深防御，不是多租户沙箱。Windows 上子进程进 Job Object、超时整棵树终止，但没有 CPU/文件大小/句柄限额——能力以 `capabilities.sandbox` 为准。
@@ -1224,7 +1273,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 
 ---
 
-## 12. 故障排查
+## 13. 故障排查
 
 所有工具失败都返回统一信封：
 
@@ -1249,7 +1298,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 | `job_invalid_state` | 任务状态不允许该操作 | 等任务结束，或重新提交 |
 | `internal_error` | 未预期异常 | 看 message 和宿主 MCP 日志；用 `print3d cad run` 复现几何问题 |
 
-### 12.1 症状 → 动作
+### 13.1 症状 → 动作
 
 | 症状 | 优先检查 |
 | --- | --- |
@@ -1275,7 +1324,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 | viewer 不更新 | `model_view(asset_id, confirm="VIEW <asset_id>")` 重新生成；确认打开的是资产级 `viewer.html` |
 | 脚本报奇怪的 `ModuleNotFoundError` | 从干净目录运行；脚本所在目录会进 `sys.path`，可能遮蔽标准库模块 |
 
-### 12.2 日志和现场
+### 13.2 日志和现场
 
 - `<workspace>/jobs/<job_id>/job.json`：任务状态、进度、结果、错误；
 - `<workspace>/slices/<slice_id>/`：`plate_1.gcode`、`slice.json`、可选 `statistics.json`；
@@ -1286,7 +1335,7 @@ macOS / Linux 靠 mode 位，Windows 靠文件 ACL：`print3d` 在 Windows 上�
 
 ---
 
-## 13. 命令行速查
+## 14. 命令行速查
 
 | 命令 | 作用 |
 | --- | --- |
@@ -1317,9 +1366,9 @@ print3d preview a_20261114T000000Z_abcdef12 --revision v001 --workspace /tmp/ws
 
 ---
 
-## 14. 常见任务配方
+## 15. 常见任务配方
 
-### 14.1 在已有 STEP 上改一个孔
+### 15.1 在已有 STEP 上改一个孔
 
 ```text
 asset_id = model_write(script_with_INPUT_STEP, name="bracket-v2", confirm="WRITE bracket-v2")
@@ -1330,7 +1379,7 @@ asset_id = model_write(script_with_INPUT_STEP, name="bracket-v2", confirm="WRITE
 
 脚本里用 `import_step(INPUT_STEP)` 读源文件，改完只导出新版本；原 STEP 不动。
 
-### 14.2 图生 3D 但尺寸必须准确
+### 15.2 图生 3D 但尺寸必须准确
 
 ```text
 generate(action="cloud", provider="tripo", image="/path/ref.png", name="shell",
@@ -1341,7 +1390,7 @@ generate(action="cloud", provider="tripo", image="/path/ref.png", name="shell",
 
 `size_mm` 会在下载后自动走同一套 mesh fit，直接落到三轴毫米。没有三轴数据就用 `max_dimension_mm` 等比缩放，再用 `mesh_fit` 微调。
 
-### 14.3 从图片做参考建模
+### 15.3 从图片做参考建模
 
 ```text
 image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp-base")
@@ -1352,7 +1401,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
 
 宿主模型看图；你负责在 prompt 里补尺寸和背面结构。
 
-### 14.4 先干跑，再上机
+### 15.4 先干跑，再上机
 
 ```text
 printability_check(asset_id, target="u1")
@@ -1365,7 +1414,7 @@ printability_check(asset_id, target="u1")
 → send(slice_id, printer_id="u1", confirm="PRINT u1 <slice_id>", start=true)    # 确认后启动
 ```
 
-### 14.5 只切片，不打印
+### 15.5 只切片，不打印
 
 ```text
 slice(action="run", ...)
@@ -1376,9 +1425,9 @@ G-code 留在工作区，可以自己拷走或让切片器复核。Print3D 不�
 
 ---
 
-## 15. 升级、备份与卸载
+## 16. 升级、备份与卸载
 
-### 15.1 升级
+### 16.1 升级
 
 PyPI / `uv tool` 安装：
 
@@ -1405,7 +1454,7 @@ uv run python -m pytest -q
 
 重启宿主，让它重新拉起 `print3d serve --stdio`。升级后先用 `print3d version` 和 `capabilities()` 确认版本与能力。
 
-### 15.2 备份
+### 16.2 备份
 
 需要备份的是：
 
@@ -1416,7 +1465,7 @@ uv run python -m pytest -q
 
 `cache/` 和 `jobs/` 可以重建或丢弃；`slices/` 里的 G-code 视需要保留。
 
-### 15.3 卸载
+### 16.3 卸载
 
 ```bash
 # PyPI / uv tool 安装
@@ -1435,7 +1484,7 @@ rm -rf ~/.print3d
 
 ---
 
-## 16. 更多文档
+## 17. 更多文档
 
 - [README](../README.md) —— 项目概览、功能、0.4.2 更新、0.3.0/0.2.0 历史与致谢
 - [NOTICE](../NOTICE) —— 参考项目的署名、版权与完整 MIT 许可文本
@@ -1443,11 +1492,11 @@ rm -rf ~/.print3d
 
 ---
 
-## 17. Agent 集成与 P2 能力
+## 18. Agent 集成与 P2 能力
 
 > 本章描述 0.4.2 新增的 Agent 集成能力；0.3.0 及更早版本没有这些命令。
 
-### 17.1 MCP resources
+### 18.1 MCP resources
 
 resources 是只读 JSON，适合让 Agent 在调用工具前先看现场：
 
@@ -1461,7 +1510,7 @@ resources 是只读 JSON，适合让 Agent 在调用工具前先看现场：
 
 资源不包含 API key；`print3d://printers` 只读配置，不会连接打印机。读取资产或任务时使用经过校验的 id，未知 id 返回 MCP 错误而不是空对象。
 
-### 17.2 prompts
+### 18.2 prompts
 
 四个提示词把固定流程写进宿主：
 
@@ -1472,7 +1521,7 @@ resources 是只读 JSON，适合让 Agent 在调用工具前先看现场：
 
 提示词只是文本，不会替 Agent 调用工具；真正的约束仍在工具参数和确认串上。
 
-### 17.3 工具分层
+### 18.3 工具分层
 
 ```bash
 print3d tools --tier core
@@ -1487,7 +1536,7 @@ print3d serve --stdio --tier core
 
 优先级：`--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`。被过滤的工具不会出现在 `list_tools`，调用会得到 unknown tool；需要完整能力时不要设 core。
 
-### 17.4 自动配置客户端（install-mcp）
+### 18.4 自动配置客户端（install-mcp）
 
 ```bash
 # 1) 先看会改哪些文件，不写盘
@@ -1511,7 +1560,7 @@ print3d install-mcp --client codex --write
 
 命令使用当前 `print3d` 可执行文件的绝对路径（`shutil.which`），参数是 `serve --stdio`；如果宿主找不到 `uvx` 或 Python，先按 §2.1 把 `command` 改成绝对路径。
 
-### 17.5 `.mcpb` 与 Docker
+### 18.5 `.mcpb` 与 Docker
 
 ```bash
 print3d bundle --out dist/print3d.mcpb
@@ -1526,7 +1575,7 @@ docker run -i --rm -v print3d-data:/data print3d
 
 镜像基于 `python:3.12-slim`，装 `.[cad]`，以 uid 10001 非 root 运行，工作区在 `/data`。镜像内**没有** OrcaSlicer / PrusaSlicer / Bambu Studio / Blender，也没有打印机网络；真实切片要在宿主机上跑，或基于此镜像自行安装切片器并挂载配置。
 
-### 17.6 配方与 skill
+### 18.6 配方与 skill
 
 ```bash
 print3d recipe list
@@ -1538,7 +1587,7 @@ print3d skill install print3d-blender --dest ~/.dsh/skills
 
 `recipe render` 只返回脚本、spec v2 和静态检查，不写资产；结果里的 `engine` 说明下一步交给谁：`cad` 脚本走 `model_write`，`blender` 脚本走 `blender_scene(action="build")`，之后才产生 revision。参数未知、为负或几何上不成立时直接拒绝。skill 是给 Agent 的流程说明，不包含可执行代码。`print3d-blender` 覆盖 bpy 脚本约定、渲染/回退/attach 与证据边界。
 
-### 17.7 PrusaSlicer 与 Bambu Studio
+### 18.7 PrusaSlicer 与 Bambu Studio
 
 在 target 里把 `slicer` 改成对应适配器：
 

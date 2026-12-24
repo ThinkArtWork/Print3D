@@ -26,6 +26,9 @@ except ImportError:  # pragma: no cover - depends on the installed MCP SDK
 
 READ_ONLY = frozenset(
     {
+        "asset_detail",
+        "asset_list",
+        "asset_search",
         "capabilities",
         "design_rules",
         "job_status",
@@ -79,6 +82,10 @@ OPEN_WORLD = frozenset(
 _WRITE_TOOLS = frozenset(
     {
         "asset",
+        "asset_reindex",
+        "asset_rename",
+        "asset_status",
+        "asset_tag",
         "blender_scene",
         "generate",
         "image",

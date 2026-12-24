@@ -46,6 +46,9 @@ CORE: frozenset[str] = frozenset(
 
 STANDARD: frozenset[str] = CORE | {
     "asset",
+    "asset_detail",
+    "asset_list",
+    "asset_search",
     "blender_scene",
     "design_rules",
     "image",
@@ -62,6 +65,10 @@ STANDARD: frozenset[str] = CORE | {
 }
 
 ALL: frozenset[str] = STANDARD | {
+    "asset_reindex",
+    "asset_rename",
+    "asset_status",
+    "asset_tag",
     "generate",
     "mesh_compare",
     "mesh_fit",
@@ -75,7 +82,6 @@ ALL: frozenset[str] = STANDARD | {
 LEGACY: frozenset[str] = frozenset(
     {
         "asset_export",
-        "asset_list",
         "blender_run",
         "generate_cloud",
         "generate_local",

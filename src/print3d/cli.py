@@ -26,7 +26,9 @@ if TYPE_CHECKING:
 
 
 def _print_json(data: Any) -> None:
-    print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
+    # flush=True so blocking commands (asset serve) emit their URL promptly
+    # even when stdout is a pipe.
+    print(json.dumps(data, indent=2, ensure_ascii=False, default=str), flush=True)
 
 
 def _workspace(args: argparse.Namespace) -> Workspace:
@@ -510,6 +512,27 @@ def cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_asset(args: argparse.Namespace) -> int:
+    from .web import DEFAULT_PORT, serve
+
+    ws = _workspace(args)
+    port = args.port if args.port is not None else DEFAULT_PORT
+    dashboard = serve(ws, port=port)
+    _print_json(
+        {
+            "ok": True,
+            "url": f"http://127.0.0.1:{dashboard.port}",
+            "readonly": True,
+            "workspace": str(ws.root),
+        }
+    )
+    try:
+        dashboard.wait()  # blocks until Ctrl-C; main() maps that to exit 130
+    finally:
+        dashboard.shutdown()
+    return 0
+
+
 def cmd_version(args: argparse.Namespace) -> int:
     _print_json({"ok": True, "name": "print3d", "version": __version__})
     return 0
@@ -682,6 +705,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--revision", default="")
     p.add_argument("--out", default=None, help="output HTML (default: next to model.stl)")
     p.add_argument("--open", action="store_true", help="open the viewer in the default browser")
+
+    p = _command(sub, "asset", "asset catalog dashboard", None, [common])
+    asub = p.add_subparsers(dest="asset_command", required=True)
+    asp = _command(asub, "serve", "serve the read-only web dashboard (binds 127.0.0.1 only)", cmd_asset)
+    asp.add_argument("--port", type=int, default=None, help="port to bind (default: 8765)")
 
     p = _command(sub, "version", "print version", cmd_version, [common])
 

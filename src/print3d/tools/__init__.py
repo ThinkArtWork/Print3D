@@ -12,6 +12,7 @@ from ..tiers import LEGACY, allows, normalise_tier
 from . import tool_hints
 from .analysis import register as register_analysis
 from .assembly import register as register_assembly
+from .assets_hub import register as register_assets_hub
 from .catalog import register as register_catalog
 from .common import tool_errors
 from .design import register as register_design
@@ -49,6 +50,8 @@ REGISTRARS = (
     register_recipes,
     register_catalog,
     register_design,
+    register_assets_hub,
+
 )
 
 

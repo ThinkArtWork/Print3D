@@ -38,6 +38,10 @@ _ALL = """\
 `mesh_inspect`/`mesh_compare` read; `mesh_hole_resize`/`mesh_repair` write a
 new out_path. Multi-view `images=[front,left,back,right]` must show one
 object — never force verify_views=false.
+`asset_search` finds assets across past conversations (full text over name,
+prompt and tags); `asset_detail` returns full revision history and provenance.
+Catalog writes (`asset_status`, `asset_tag`, `asset_rename`, `asset_reindex`)
+follow the same confirm contract.
 """
 
 _FULL = _HEADER + "\n" + _CORE + "\n" + _STANDARD + "\n" + _ALL

@@ -51,6 +51,7 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **生成与复杂造型**：腾讯混元 3D、Tripo AI 云端生成（支持多视图）；TripoSR、Hunyuan3D、ComfyUI 等本地部署模型（只要能写出 STL）；本机 Blender 通过 `blender_scene` 执行 bpy 脚本或 op 生成 mesh，支持 Blender 4.2+、Cycles 四视图、可选的尺寸/可打印性证据、`scene.blend`、`facts.json`、带脚本 attach 快照与版本回退。有机雕刻、角色和复杂曲面可走 Blender 或 `mesh_fit`；效果取决于 Agent 与脚本。
 - **切件与装配**：`model_split` 把 build123d 件按 1–3 个平面切成独立资产，支持切缝、dowel 销孔和装配接触图；`model_assembly` 对 2–6 个已建件做两两距离/干涉和声明接口判定；`model_fit` 量两 revision 的间隙、干涉和孔轴配合。切件位置、销径和公差由调用方决定，不做运动学或公差分析。
 - **资产与验证**：版本管理、四视图预览、交互式 HTML 查看器、SVG/DXF 工程图、STL/STEP/脚本导出；带 spec 的构建写入验收检查点，spec 改动后自动失效。证据链涵盖 spec v2 命名尺寸、孔/壁厚特征、公差与来源，`model_validate` 逐项判定，`model_measure` / `model_diff` / `model_likeness`（advisory）与 `model_report`；三维实测优先，2D bbox 不替代孔、壁厚和装配判定。
+- **资产平台**：以可重建的 SQLite 索引提供中英文全文检索（名称、标签、prompt）、状态与受控标签管理、出处时间线；`print3d asset serve` 启动只读 Web 看板（仅绑定 `127.0.0.1`）。磁盘 manifest 仍是唯一真相，索引随时可重建。
 - **可打印性与切片**：水密/开放边、悬垂与支撑估计、薄壁、热床接触、0–100 评分、24 向摆放排序、FDM/树脂设计下限；`printability_check` 的 `honest_limits` 说明启发式边界，评分不替代真实切片。切片适配 OrcaSlicer / PrusaSlicer / Bambu Studio，支持层高、填充、墙数、温度、流量、压力提前、线宽、风扇；可 dry-run，切片前复核 STL 哈希，支持检查点门槛与内容缓存。
 - **打印**：Moonraker/Klipper（Snapmaker U1 实机打印验证）、OctoPrint、Bambu LAN、PrusaLink、通用 HTTP；多工具头和多材料槽；`send` 执行就绪白名单、型号匹配和源网格复检，`printer` 支持状态、槽位探测与取消。
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent；`print3d install-mcp` 写宿主配置，`print3d bundle` 生成 `.mcpb`。

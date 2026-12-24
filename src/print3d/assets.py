@@ -10,12 +10,17 @@ Layout (inside the workspace)::
 
 Revisions are append-only: ``v001``, ``v002`` … so a prompt tweak never
 destroys the version that was printed.
+
+Every manifest write is mirrored into the SQLite catalog on a best-effort
+basis: a failed sync is logged and ``Catalog.rebuild`` stays the recovery
+path, so the index can never block the write flow.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -30,6 +35,8 @@ from .errors import InvalidArgument, NotFound
 from .filelock import exclusive
 from .jobs import sha256_file
 from .workspace import Workspace, atomic_write_text
+
+_LOG = logging.getLogger(__name__)
 
 ASSET_ID_RE = re.compile(r"^a_[A-Za-z0-9_]{6,64}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
@@ -900,7 +907,11 @@ class AssetStore:
             record = self._build_revision_record(params)
             manifest.setdefault("revisions", []).append(record)
             manifest["updated_at"] = record["created_at"]
-            self._write_manifest(asset_id, manifest)
+            self._write_manifest(
+                asset_id,
+                manifest,
+                provenance={"source_tool": "model_write", "prompt": prompt, "model": model},
+            )
             return record
         except BaseException:
             # The manifest normally was not updated, so this directory is
@@ -1184,8 +1195,39 @@ class AssetStore:
             stored[target.name] = sha256_file(target)
         return stored
 
-    def _write_manifest(self, asset_id: str, manifest: dict[str, Any]) -> None:
+    def _write_manifest(
+        self,
+        asset_id: str,
+        manifest: dict[str, Any],
+        *,
+        provenance: dict[str, Any] | None = None,
+    ) -> None:
         write_json(self.manifest_path(asset_id), manifest, mode=0o644)
+        self._sync_catalog(asset_id, manifest, provenance=provenance)
+
+    def _sync_catalog(
+        self,
+        asset_id: str,
+        manifest: dict[str, Any],
+        *,
+        provenance: dict[str, Any] | None = None,
+    ) -> None:
+        """Best-effort catalog sync after a manifest write; never raises.
+
+        Opens a short-lived :class:`~print3d.catalog.Catalog` per call and
+        closes it again; ``rebuild()`` is the fallback if a sync is lost.
+        The import is deferred because ``catalog`` imports :data:`MANIFEST`
+        from this module.
+        """
+        try:
+            from .catalog import Catalog
+
+            with Catalog(self.workspace) as catalog:
+                catalog.upsert_entity(manifest)
+                if provenance is not None:
+                    catalog.record_provenance(asset_id, **provenance)
+        except Exception:
+            _LOG.exception("catalog sync failed for %s", asset_id)
 
 
 __all__ = [

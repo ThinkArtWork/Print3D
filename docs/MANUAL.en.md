@@ -8,13 +8,14 @@
 >
 > - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
-> - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §12.
+> - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §13.
+> - Looking for a model you made earlier, or want a dashboard: see §10, the Asset Hub.
 > - 0.9.1 (released 2026-12-22; engine loop, on-demand context and 3MF mesh editing): `route.next.arguments` now carries the recommended engine and `model_write` uses that engine for a new asset when installed; `core` grows to 14 tools; instructions are generated per tier and trimmed; four 3MF tools (`mesh_inspect`, `mesh_compare`, `mesh_hole_resize`, `mesh_repair`) are added in `all`, with a new `networkx` dependency. See "Engine loop, on-demand context and 3MF mesh editing in 0.9.1 (released)" in the [README](../README.en.md).
 > - 0.9.0 (released 2026-12-22; security, engine and integrity review fixes): fixes 20 security, engine and data-integrity issues; the tool count and confirmation strings are unchanged; compact JSON is now the default and the duplicate `structuredContent` is gone. See “Security, engine and integrity review fixes in 0.9.0 (released)” in the [README](../README.en.md).
 > - Version 0.5.2 (released; Windows regression passed) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild (since the 2026-12-22 revision, a failed rebuild of an already built revision keeps its last good artifacts), leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
 > - Version 0.5.0 (released) adds a cross-process `config.json` lock, re-checks meshes sliced with `allow_open` before `send`, creates the bridge token directory `0700`, removes the 19 pre-0.4.0 tool names from the MCP surface, and moves G-code parsing to `print3d/gcode.py`.
 > - Version 0.4.3 (passed Windows regression) fixes failed builds shadowing the last good revision, jobs sent to printers in unknown states, cross-origin redirect leaks, silently ignored negative slice options, and `printer_save` dropping fields; it also feeds OCC `is_valid` into the evidence verdict. See “Fixes in 0.4.3” in the [README](../README.en.md).
-> - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §17, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
+> - Version 0.4.2 (released 2026-12-07) adds MCP resources / prompts, tool tiers, client setup, recipes/skill, PrusaSlicer / Bambu Studio adapters, plus `model_fit` and `model_report`; the 0.3.0 spec v2 features, `model_measure` / `model_diff`, `doctor` and `send` safety remain the base. See §18, §6.2 and "What's new in 0.4.2" in the [README](../README.en.md).
 >
 > Commands below are written as `print3d`:
 >
@@ -35,14 +36,15 @@
 7. [Printability check and orientation](#7-printability-check-and-orientation)
 8. [Slicing](#8-slicing)
 9. [Printers and sending a print](#9-printers-and-sending-a-print)
-10. [Configuration and secrets](#10-configuration-and-secrets)
-11. [Security boundaries](#11-security-boundaries)
-12. [Troubleshooting](#12-troubleshooting)
-13. [CLI quick reference](#13-cli-quick-reference)
-14. [Common recipes](#14-common-recipes)
-15. [Upgrade, backup and uninstall](#15-upgrade-backup-and-uninstall)
-16. [More documentation](#16-more-documentation)
-17. [Agent integration](#17-agent-integration)
+10. [Asset Hub](#10-asset-hub)
+11. [Configuration and secrets](#11-configuration-and-secrets)
+12. [Security boundaries](#12-security-boundaries)
+13. [Troubleshooting](#13-troubleshooting)
+14. [CLI quick reference](#14-cli-quick-reference)
+15. [Common recipes](#15-common-recipes)
+16. [Upgrade, backup and uninstall](#16-upgrade-backup-and-uninstall)
+17. [More documentation](#17-more-documentation)
+18. [Agent integration](#18-agent-integration)
 
 ---
 
@@ -53,7 +55,7 @@
 | Item | Requirement | Notes |
 | --- | --- | --- |
 | Python | 3.11+ | 3.11 / 3.12 / 3.13 all work |
-| System | macOS / Linux / Windows 10–11 x64 | Subprocess isolation on Windows is a Job Object plus a wall-clock timeout, without POSIX `rlimit`; see §11 |
+| System | macOS / Linux / Windows 10–11 x64 | Subprocess isolation on Windows is a Job Object plus a wall-clock timeout, without POSIX `rlimit`; see §12 |
 | [uv](https://docs.astral.sh/uv/) | Recommended | Your own venv + `pip` works too |
 | Disk | About 70 MB installed for the core; about 250 MB with build123d/OCP | Disk-usage estimate, not a network download size; modelling engines are installed on demand (`print3d engines install build123d`) |
 | Blender (optional) | 4.2+ | Required by `blender_scene`, `mesh_fit`, `model_preview(quality="render")` |
@@ -166,7 +168,7 @@ The workspace then contains:
   logs/
   profiles/       # slicing profiles (e.g. your U1 preset)
   references/     # generated concept images
-  secrets.json    # optional; readable by you alone (see §10.3)
+  secrets.json    # optional; readable by you alone (see §11.3)
   slices/         # slicing output: plate_1.gcode, statistics.json
 ```
 
@@ -450,7 +452,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
   → model_build → model_preview        # default inlines iso; attach="all" shows every view
 ```
 
-When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.png"` to the same `model_write`; `model_build` then returns `validation`. See [6.2 Dimension evidence and silhouette likeness](#62-dimension-evidence-and-silhouette-likeness). A spec bbox only checks the overall envelope: holes, slot widths, wall thickness and assembly clearances still need calipers, a slicer or a physical fit.
+When dimensions need acceptance, add `spec={...}` and an optional `mask="mask.png"` to the same `model_write`; `model_build` then returns `validation`. See [6.2 Dimension evidence and silhouette likeness](#63-dimension-evidence-and-silhouette-likeness). A spec bbox only checks the overall envelope: holes, slot widths, wall thickness and assembly clearances still need calipers, a slicer or a physical fit.
 
 - `image(action="import")` reads only from the path you give and stores a copy in the workspace `references/`; `image(action="generate")` needs an OpenAI-compatible images API key. The `reference` of `model_write` must be a path **inside the workspace** (`image_path` is), and passing an external absolute path directly is rejected with `path_outside_workspace`. Provider-returned image URLs reject loopback and private addresses by default; for a local provider that returns such URLs, set `images.<id>.allow_private=true` explicitly (or return `b64_json`).
 - Print3D **does not ship a vision model**. It is the host model that looks at the image; it reads proportions, hole positions and structure from the image, while Print3D stores the image on the revision and returns it side by side in the preview for comparison.
@@ -1126,9 +1128,56 @@ With multiple colours it de-duplicates by **physical toolhead**: multi-toolhead 
 
 ---
 
-## 10. Configuration and secrets
+## 10. Asset Hub
 
-### 10.1 Precedence
+The more you build, the more "what was that bracket called again?" matters. The Asset Hub keeps every model in the workspace in a SQLite index (`<workspace>/catalog.db`) with full-text search, status/tag management and a read-only web dashboard. **The disk stays the source of truth** (§4): the index can be rebuilt from `assets/` at any time, and deleting `catalog.db` loses no models.
+
+### 10.1 Index and automatic sync
+
+- Every operation that writes `asset.json` (modelling, building, renaming, status, tags…) syncs the index afterwards; an index failure is logged only and never blocks the main flow.
+- `asset_reindex` rebuilds everything, idempotently: broken manifests are skipped and counted in `skipped`, deleted assets lose their rows; the dashboard also rebuilds once on startup.
+- Provenance records are append-only: when, which tool, which call touched which asset. Assets created before the hub shipped may have no provenance records — expected degradation; search still works.
+- The full-text index is FTS5 trigram, so Chinese matches by substring; queries shorter than 3 characters fall back to LIKE automatically.
+
+### 10.2 MCP tools
+
+| Tool | What it does | Confirmation |
+| --- | --- | --- |
+| `asset_search` | Full-text search (names, tags, prompts, Chinese and English), with status and tag filters, sorting and cursor pagination | read-only |
+| `asset_detail` | One asset's full record: entity, every revision (prompts, checks, artifacts), provenance timeline | read-only |
+| `asset_list` | Revision list; goes through the index when `tags` / `status` / `cursor` are given, plain calls keep the legacy shape | read-only |
+| `asset_status` | Set status: `active` / `archived` / `trashed` | `STATUS <id> <status>` |
+| `asset_tag` | Replace the tag list (controlled vocabulary, de-duplicated; an empty list clears) | `TAG <id> <comma-joined tags>`; clearing is `TAG <id>` |
+| `asset_rename` | Rename (2–41 lowercase letters, digits, `-`, `_`) | `RENAME <id> <new_name>` |
+| `asset_reindex` | Rebuild the index from the manifests on disk | `REINDEX` |
+
+Write tools are manifest-first: `asset.json` is written before the index; confirmation strings are compared character by character, and a mismatch returns `confirmation_mismatch` without writing anything. Sorts: `updated_desc` (default), `updated_asc`, `name`, `created_desc`; `limit` 1–200, pass `next_cursor` back verbatim to page.
+
+### 10.3 Tag vocabulary
+
+Tags use a **controlled vocabulary** (v1, nine entries): `功能件` (functional parts), `灯具` (lamps), `收纳` (storage), `场景` (scenes), `机械` (mechanical), `无人机` (drones), `桌面` (desktop), `测试` (test), `旧版` (legacy). A tag outside the vocabulary is rejected outright (`invalid_argument`); extending it is a deliberate code change (`catalog_service.TAG_VOCABULARY`), never a runtime write — this keeps tags from sprawling so the sidebar filters stay useful.
+
+### 10.4 Read-only web dashboard
+
+```bash
+print3d asset serve [--port 8765]                        # defaults to http://127.0.0.1:8765
+print3d asset --workspace /path/to/ws serve --port 9000  # --workspace belongs to the asset level
+```
+
+- **Binds `127.0.0.1` only**: any other host is rejected outright; do not forward it to a LAN or the public internet.
+- **Read-only**: the page has no write entry point. Status, tags and names change through the MCP tools' confirmation flow (§10.2); the drawer's viewer button reuses the page `model_view` generated.
+- Features: search, status/tag filters, sorting, grid/list toggle, detail drawer (revision timeline + provenance). Thumbnails are a read-only cache (`cache/previews/`); the dashboard never renders models.
+- Rebuilds the index once on startup; Ctrl+C stops it.
+
+P1 covers model assets only; references, slices and print records come in later versions.
+
+---
+
+---
+
+## 11. Configuration and secrets
+
+### 11.1 Precedence
 
 ```text
 CLI flags > environment variables > <workspace>/config.json > defaults
@@ -1147,7 +1196,7 @@ Provider key resolution order: the variable named by `api_key_env` → `PRINT3D_
 
 Printer credentials do not use that provider resolution and never fall back to `<ID>_API_KEY`: first `PRINT3D_PRINTER_<ID>_<ROLE>` (non-alphanumerics in the ID become `_`, then upper-case; ROLE is `API_KEY` / `ACCESS_CODE` / `PASSWORD`), then `printers.<id>.<role>` in `secrets.json`. The pre-0.8.0 `api_key_env`, `access_code_env` and `password_env` fields on printer objects are now ignored.
 
-### 10.2 config.json structure
+### 11.2 config.json structure
 
 ```json
 {
@@ -1168,7 +1217,7 @@ Secrets are **not written into config.json**. `print3d config` reports only `has
 
 `server.payload_mode` defaults to `"compact"` (the same JSON without indentation); set `"full"` to keep the historical indented JSON. Tool results no longer also return a duplicate `structuredContent` block — parse the JSON in the text block. It only affects the text size returned to the Agent; the JSON fields are unchanged.
 
-### 10.3 secrets.json
+### 11.3 secrets.json
 
 ```json
 {
@@ -1211,15 +1260,15 @@ command above.
 Keeping keys in environment variables is still preferable, especially on shared
 machines and in CI.
 
-### 10.4 Multiple instances
+### 11.4 Multiple instances
 
 Use different `--workspace` / `PRINT3D_WORKSPACE` values to isolate assets, jobs and configuration. Do not share one workspace between two instances: job queues, slice directories and `config.json` will all trip over each other.
 
 ---
 
-## 11. Security boundaries
+## 12. Security boundaries
 
-1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset(action="list")`, `model_show`, `printability_check`, `design_rules`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
+1. **Read-only tools are free**: `capabilities`, `system_status`, `job_status`, `asset(action="list")`, `asset_list`, `asset_search`, `asset_detail`, `model_show`, `printability_check`, `design_rules`, `orientation_plan` need no confirmation and return `writes_performed: false`; `model_preview` only writes the preview cache.
 2. **Writes require exact confirmation**: confirmation strings are compared character by character; a mismatch returns `confirmation_mismatch` and writes no files. Do not assemble `confirm` from memory — copy it from `slice(action="plan")` or a tool result.
 3. **Path sandbox**: except for `image(action="import")` reading an image you specify, every user-supplied path is resolved (symlinks included) and validated; an escape returns `path_outside_workspace`. `asset(action="export")`'s `out_path` is confined to the export-only `exports/` directory, so it cannot overwrite workspace files such as `config.json` or `secrets.json`.
 4. **Script policy + subprocess isolation**: build123d scripts pass an AST allowlist first, then run in a separate process group with CPU/file/handle limits, a timeout SIGKILL and a clean environment; sculta, FreeCAD and third-party `cad.engines` engines run with the same limits. bpy scripts are reviewed and then run the same way. Static review is defence in depth, not a multi-tenant sandbox. On Windows the child runs in a Job Object and a timeout kills the whole tree, but there are no CPU/file-size/handle limits — `capabilities.sandbox` is the authoritative answer.
@@ -1234,7 +1283,7 @@ The `sandbox` field of `print3d capabilities` is exactly what this machine enfor
 
 ---
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 Every failed tool returns one envelope:
 
@@ -1259,7 +1308,7 @@ Every failed tool returns one envelope:
 | `job_invalid_state` | Job state does not allow the operation | Wait for the job to finish, or submit it again |
 | `internal_error` | Unexpected exception | Check the message and the host's MCP logs; reproduce geometry problems with `print3d cad run` |
 
-### 12.1 Symptom → action
+### 13.1 Symptom → action
 
 | Symptom | Check first |
 | --- | --- |
@@ -1285,7 +1334,7 @@ Every failed tool returns one envelope:
 | The viewer does not update | Regenerate it with `model_view(asset_id, confirm="VIEW <asset_id>")`; make sure you opened the asset-level `viewer.html` |
 | A script reports a strange `ModuleNotFoundError` | Run it from a clean directory; the script's own directory goes on `sys.path` and can shadow standard library modules |
 
-### 12.2 Logs and evidence
+### 13.2 Logs and evidence
 
 - `<workspace>/jobs/<job_id>/job.json`: job state, progress, result, errors;
 - `<workspace>/slices/<slice_id>/`: `plate_1.gcode`, `slice.json`, optionally `statistics.json`;
@@ -1296,7 +1345,7 @@ When troubleshooting, keep the job and asset directories around; do not delete t
 
 ---
 
-## 13. CLI quick reference
+## 14. CLI quick reference
 
 | Command | Purpose |
 | --- | --- |
@@ -1327,9 +1376,9 @@ print3d preview a_20261114T000000Z_abcdef12 --revision v001 --workspace /tmp/ws
 
 ---
 
-## 14. Common recipes
+## 15. Common recipes
 
-### 14.1 Change one hole in an existing STEP
+### 15.1 Change one hole in an existing STEP
 
 ```text
 asset_id = model_write(script_with_INPUT_STEP, name="bracket-v2", confirm="WRITE bracket-v2")
@@ -1340,7 +1389,7 @@ asset_id = model_write(script_with_INPUT_STEP, name="bracket-v2", confirm="WRITE
 
 In the script, read the source file with `import_step(INPUT_STEP)` and export only the new revision; the original STEP is untouched.
 
-### 14.2 Image-to-3D where dimensions must be exact
+### 15.2 Image-to-3D where dimensions must be exact
 
 ```text
 generate(action="cloud", provider="tripo", image="/path/ref.png", name="shell",
@@ -1351,7 +1400,7 @@ generate(action="cloud", provider="tripo", image="/path/ref.png", name="shell",
 
 `size_mm` runs the same mesh fit automatically after download, landing directly in three-axis millimetres. Without three-axis data, scale proportionally with `max_dimension_mm`, then fine-tune with `mesh_fit`.
 
-### 14.3 Reference modelling from an image
+### 15.3 Reference modelling from an image
 
 ```text
 image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPORT lamp-base")
@@ -1362,7 +1411,7 @@ image(action="import", path="/path/sketch.jpg", name="lamp-base", confirm="IMPOR
 
 The host model looks at the image; you supply the dimensions and the back-side structure in the prompt.
 
-### 14.4 Dry run first, then send
+### 15.4 Dry run first, then send
 
 ```text
 printability_check(asset_id, target="u1")
@@ -1375,7 +1424,7 @@ printability_check(asset_id, target="u1")
 → send(slice_id, printer_id="u1", confirm="PRINT u1 <slice_id>", start=true)    # start after confirmation
 ```
 
-### 14.5 Slice only, no printing
+### 15.5 Slice only, no printing
 
 ```text
 slice(action="run", ...)
@@ -1386,9 +1435,9 @@ The G-code stays in the workspace; you can copy it out yourself or have the slic
 
 ---
 
-## 15. Upgrade, backup and uninstall
+## 16. Upgrade, backup and uninstall
 
-### 15.1 Upgrade
+### 16.1 Upgrade
 
 PyPI / `uv tool` install:
 
@@ -1415,7 +1464,7 @@ uv run python -m pytest -q
 
 Restart the host so that it relaunches `print3d serve --stdio`. After upgrading, check `print3d version` and `capabilities()` to confirm the version and capabilities.
 
-### 15.2 Backup
+### 16.2 Backup
 
 What needs backing up:
 
@@ -1426,7 +1475,7 @@ What needs backing up:
 
 `cache/` and `jobs/` can be rebuilt or discarded; keep the G-code under `slices/` as needed.
 
-### 15.3 Uninstall
+### 16.3 Uninstall
 
 ```bash
 # PyPI / uv tool install
@@ -1445,7 +1494,7 @@ If a key has ever been in a shared environment or a log, **rotate** it in the pr
 
 ---
 
-## 16. More documentation
+## 17. More documentation
 
 - [README](../README.en.md) — project overview, features, 0.4.2 updates, 0.3.0/0.2.0 history and acknowledgements
 - [NOTICE](../NOTICE) — reference-project attribution, copyright and full MIT license text
@@ -1453,11 +1502,11 @@ If a key has ever been in a shared environment or a log, **rotate** it in the pr
 
 ---
 
-## 17. Agent integration
+## 18. Agent integration
 
 > This chapter covers the agent integration added in 0.4.2. Versions 0.3.0 and earlier do not have these commands.
 
-### 17.1 MCP resources
+### 18.1 MCP resources
 
 Resources are read-only JSON snapshots, useful before calling tools:
 
@@ -1471,7 +1520,7 @@ Resources are read-only JSON snapshots, useful before calling tools:
 
 Resources never contain API keys. Ids are validated; an unknown id returns an MCP error rather than an empty object.
 
-### 17.2 Prompts
+### 18.2 Prompts
 
 Four prompts encode the workflow for the host:
 
@@ -1482,7 +1531,7 @@ Four prompts encode the workflow for the host:
 
 Prompts are text; they do not call tools for the agent. The hard limits remain in tool arguments and confirm strings.
 
-### 17.3 Tool tiers
+### 18.3 Tool tiers
 
 ```bash
 print3d tools --tier core
@@ -1495,7 +1544,7 @@ print3d serve --stdio --tier core
 
 Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools. Pre-0.4.0 names are not registered at all since 0.5.0.
 
-### 17.4 Client setup (install-mcp)
+### 18.4 Client setup (install-mcp)
 
 ```bash
 print3d install-mcp                                # dry run: show paths
@@ -1512,7 +1561,7 @@ Supported: `claude-desktop`, `cursor`, `gemini`, `windsurf`, `claude-code`, `cod
 
 The entry uses the resolved `print3d` executable and `serve --stdio`. If the host cannot find Python/uvx, fix the command as in §2.1.
 
-### 17.5 `.mcpb` and Docker
+### 18.5 `.mcpb` and Docker
 
 ```bash
 print3d bundle --out dist/print3d.mcpb
@@ -1527,7 +1576,7 @@ docker run -i --rm -v print3d-data:/data print3d
 
 The image is `python:3.12-slim` with `.[cad]`, runs as uid 10001 (non-root), and keeps the workspace at `/data`. It contains **no** slicer, Blender or printer network access; real slicing runs on the host or in a derived image.
 
-### 17.6 Recipes and skill
+### 18.6 Recipes and skill
 
 ```bash
 print3d recipe list
@@ -1539,7 +1588,7 @@ print3d skill install print3d-blender --dest ~/.dsh/skills
 
 `recipe render` returns a script, a spec v2 and static checks; it does not write an asset. The result names its `engine`: a `cad` script goes to `model_write`, a `blender` script goes to `blender_scene(action="build")`, and only then does a revision exist. Unknown, negative or geometrically impossible parameters are rejected. The skill is instructions for the agent, not executable code.
 
-### 17.7 PrusaSlicer and Bambu Studio
+### 18.7 PrusaSlicer and Bambu Studio
 
 Set the target's `slicer` field:
 
