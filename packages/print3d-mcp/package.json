@@ -1,6 +1,6 @@
 {
   "name": "print3d-mcp",
-  "version": "0.9.1",
+  "version": "1.0.0",
   "description": "Print3D MCP server for DeepSeek Harness: parametric CAD, image/mesh/Blender generation, measured features and dimension validation, slicing, and printer control.",
   "license": "MIT",
   "bin": {

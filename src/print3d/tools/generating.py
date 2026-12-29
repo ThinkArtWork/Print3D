@@ -405,6 +405,7 @@ def generate_cloud(
                 artifacts=artifacts,
                 kind="cloud",
                 status="built",
+                source_tool="generate",
             )
             viewer = _viewer(rt, assets, manifest["asset_id"], record["revision"])
             return {
@@ -533,6 +534,7 @@ def generate_local(
             artifacts={"model.stl": Path(result.mesh)},
             kind="local",
             status="built",
+            source_tool="generate",
         )
         viewer = _viewer(rt, assets, manifest["asset_id"], record["revision"])
         return {
@@ -1037,6 +1039,7 @@ def _register_blender_run(server: FastMCP, rt: Runtime) -> None:
                 spec=spec_doc,
                 kind="blender",
                 route=route_record,
+                source_tool="blender_scene",
             )
             revision = record["revision"]
             render_config = rt.loaded.config.render
@@ -1265,6 +1268,7 @@ def _register_mesh_fit(server: FastMCP, rt: Runtime) -> None:
             reference=image_path,
             reference_meta=reference_meta(image_path),
             kind="blender",
+            source_tool="mesh_fit",
         )
         revision = record["revision"]
         render_config = rt.loaded.config.render

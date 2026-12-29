@@ -513,7 +513,7 @@ def cmd_view(args: argparse.Namespace) -> int:
 
 
 def cmd_asset(args: argparse.Namespace) -> int:
-    from .web import DEFAULT_PORT, serve
+    from .web.server import DEFAULT_PORT, serve
 
     ws = _workspace(args)
     port = args.port if args.port is not None else DEFAULT_PORT

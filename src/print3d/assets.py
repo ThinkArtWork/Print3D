@@ -842,6 +842,7 @@ class AssetStore:
         kind: str = "build123d",
         status: str = "pending",
         route: dict[str, Any] | None = None,
+        source_tool: str = "model_write",
     ) -> dict[str, Any]:
         """Write the script, provenance and build artifacts; return the revision.
 
@@ -856,6 +857,7 @@ class AssetStore:
         decision the agent recorded with ``route`` (chosen route, acceptance and
         the reasons): it stays in ``params.json`` and is projected into the
         manifest so a later build can report whether the geometry kept it.
+        ``source_tool`` labels the originating MCP tool in catalog provenance.
         """
 
         manifest = self.load(asset_id)
@@ -910,7 +912,7 @@ class AssetStore:
             self._write_manifest(
                 asset_id,
                 manifest,
-                provenance={"source_tool": "model_write", "prompt": prompt, "model": model},
+                provenance={"source_tool": source_tool, "prompt": prompt, "model": model},
             )
             return record
         except BaseException:
@@ -1216,16 +1218,13 @@ class AssetStore:
 
         Opens a short-lived :class:`~print3d.catalog.Catalog` per call and
         closes it again; ``rebuild()`` is the fallback if a sync is lost.
-        The import is deferred because ``catalog`` imports :data:`MANIFEST`
-        from this module.
+        The import is deferred to keep ``catalog`` off the module-level import graph.
         """
         try:
             from .catalog import Catalog
 
             with Catalog(self.workspace) as catalog:
-                catalog.upsert_entity(manifest)
-                if provenance is not None:
-                    catalog.record_provenance(asset_id, **provenance)
+                catalog.upsert_entity(manifest, provenance=provenance)
         except Exception:
             _LOG.exception("catalog sync failed for %s", asset_id)
 

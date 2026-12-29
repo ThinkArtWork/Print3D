@@ -93,6 +93,7 @@ def _model_split_impl(
             model="mcp-split",
             modeler="mcp-split",
             kind="build123d",
+            source_tool="model_split",
         )
         piece_revision = revision_record["revision"]
         store.store_input(part_id, piece_revision, step)

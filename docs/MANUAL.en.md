@@ -2,14 +2,15 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.9.1 was released on 2026-12-22 (PyPI + GitHub Releases).** The `uvx` commands below are live; the core package no longer forces a CAD dependency.
+> **1.0.0 is a release candidate (2026-12-29) and has not been released yet; it will be published to PyPI + GitHub Releases after the Windows regression passes.** The latest published release is still 0.9.1. The install commands below are written for 1.0.0; before the release, replace `1.0.0` with `0.9.1`. The core package no longer forces a CAD dependency.
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
-> - To get the project overview first: see "What's new in 0.4.2" and "Features" in the [README](../README.en.md).
+> - To get the project overview first: see "1.0.0 Asset Hub and stability hardening" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §13.
 > - Looking for a model you made earlier, or want a dashboard: see §10, the Asset Hub.
+> - 1.0.0 (release candidate 2026-12-29, Windows regression pending): adds the Asset Hub (7 `asset_*` tools, SQLite FTS5 Chinese/English search, statuses and controlled tags, a provenance timeline and a read-only web dashboard); the tier distribution becomes 14 / 31 / 41. Fixes migration concurrency, search, web security and tool annotations, and corrects documentation counts. See "1.0.0 Asset Hub and stability hardening (release candidate, Windows regression pending)" in the [README](../README.en.md).
 > - 0.9.1 (released 2026-12-22; engine loop, on-demand context and 3MF mesh editing): `route.next.arguments` now carries the recommended engine and `model_write` uses that engine for a new asset when installed; `core` grows to 14 tools; instructions are generated per tier and trimmed; four 3MF tools (`mesh_inspect`, `mesh_compare`, `mesh_hole_resize`, `mesh_repair`) are added in `all`, with a new `networkx` dependency. See "Engine loop, on-demand context and 3MF mesh editing in 0.9.1 (released)" in the [README](../README.en.md).
 > - 0.9.0 (released 2026-12-22; security, engine and integrity review fixes): fixes 20 security, engine and data-integrity issues; the tool count and confirmation strings are unchanged; compact JSON is now the default and the duplicate `structuredContent` is gone. See “Security, engine and integrity review fixes in 0.9.0 (released)” in the [README](../README.en.md).
 > - Version 0.5.2 (released; Windows regression passed) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild (since the 2026-12-22 revision, a failed rebuild of an already built revision keeps its last good artifacts), leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
@@ -19,8 +20,8 @@
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install "print3d==0.9.1"`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from "print3d==0.9.1" print3d ...`;
+> - installed with `uv tool install "print3d==1.0.0"`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from "print3d==1.0.0" print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -74,11 +75,11 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from "print3d==0.9.1" print3d init. Do not add [cad]; the core package carries no CAD dependency.
+2. Run: uvx --python 3.11 --from "print3d==1.0.0" print3d init. Do not add [cad]; the core package carries no CAD dependency.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the modelling engines, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
-6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d.
+6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d.
 7. Do not ask for API keys; core features do not need one. Finally, give me a test prompt.
 ```
 
@@ -89,20 +90,20 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.1" print3d init
-uvx --python 3.11 --from "print3d==0.9.1" print3d capabilities
+uvx --python 3.11 --from "print3d==1.0.0" print3d init
+uvx --python 3.11 --from "print3d==1.0.0" print3d capabilities
 ```
 
 The core package no longer forces a CAD dependency: the first run downloads only Python 3.11 (if missing) and the core dependencies. Parametric modelling and STEP feature measurement need a modelling engine; install it when you need it:
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d
+uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d
 ```
 
-That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==0.9.1` with `print3d[cad]==0.9.1`. Note that the `uvx` environment is temporary: when its cache is cleared or the spec changes, engines installed into it are not kept. For regular use, install it persistently instead:
+That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==1.0.0` with `print3d[cad]==1.0.0`. Note that the `uvx` environment is temporary: when its cache is cleared or the spec changes, engines installed into it are not kept. For regular use, install it persistently instead:
 
 ```bash
-uv tool install "print3d==0.9.1"
+uv tool install "print3d==1.0.0"
 print3d init
 print3d capabilities
 print3d engines install build123d   # when you need parametric modelling
@@ -193,7 +194,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.9.1", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==1.0.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -205,7 +206,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads Python and the core dependencies** (no longer the build123d/OCP CAD stack); how long that takes depends on your network and package mirror and may exceed the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses — that environment is temporary and the engine must be reinstalled if its cache is cleared. You can also warm it with `uv tool install "print3d==0.9.1"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`, and install engines into that persistent environment with `print3d engines install build123d`.
+- **The first start downloads Python and the core dependencies** (no longer the build123d/OCP CAD stack); how long that takes depends on your network and package mirror and may exceed the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses — that environment is temporary and the engine must be reinstalled if its cache is cleared. You can also warm it with `uv tool install "print3d==1.0.0"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`, and install engines into that persistent environment with `print3d engines install build123d`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -1135,16 +1136,17 @@ The more you build, the more "what was that bracket called again?" matters. The 
 ### 10.1 Index and automatic sync
 
 - Every operation that writes `asset.json` (modelling, building, renaming, status, tags…) syncs the index afterwards; an index failure is logged only and never blocks the main flow.
-- `asset_reindex` rebuilds everything, idempotently: broken manifests are skipped and counted in `skipped`, deleted assets lose their rows; the dashboard also rebuilds once on startup.
-- Provenance records are append-only: when, which tool, which call touched which asset. Assets created before the hub shipped may have no provenance records — expected degradation; search still works.
-- The full-text index is FTS5 trigram, so Chinese matches by substring; queries shorter than 3 characters fall back to LIKE automatically.
+- `asset_reindex` rebuilds everything, idempotently: broken manifests or invalid `asset_id` values are skipped and counted in `skipped`, deleted assets lose their rows; the dashboard also rebuilds once on startup.
+- Provenance records are append-only: when, which tool, which call touched which asset. `asset_status` / `asset_tag` / `asset_rename` record their own tool names; `model_write`, `generate`, `blender_scene`, `mesh_fit` and `model_split` also record their real source tool when adding a revision. Assets created before the hub shipped may have no provenance records — expected degradation; search still works.
+- The full-text index is FTS5 trigram over `asset_id`, name, tags and prompt; a complete valid asset ID goes straight to a primary-key exact lookup, and queries shorter than 3 characters fall back to LIKE (searching ID, name, tags and prompt only, never `meta` build logs). Chinese matches by substring.
+- Controlled writes (status, tags, rename) serialise read-modify-write under the same cross-process file lock as `AssetStore`, keeping manifest, index and provenance writes in the same order.
 
 ### 10.2 MCP tools
 
 | Tool | What it does | Confirmation |
 | --- | --- | --- |
-| `asset_search` | Full-text search (names, tags, prompts, Chinese and English), with status and tag filters, sorting and cursor pagination | read-only |
-| `asset_detail` | One asset's full record: entity, every revision (prompts, checks, artifacts), provenance timeline | read-only |
+| `asset_search` | Full-text search (names, tags, prompts, `asset_id`, Chinese and English), with status and tag filters, sorting and cursor pagination | read-only |
+| `asset_detail` | One asset's full record: entity, every revision (prompts, checks, artifacts), provenance timeline; pass `compact=true` to omit build logs and other bulky fields | read-only |
 | `asset_list` | Revision list; goes through the index when `tags` / `status` / `cursor` are given, plain calls keep the legacy shape | read-only |
 | `asset_status` | Set status: `active` / `archived` / `trashed` | `STATUS <id> <status>` |
 | `asset_tag` | Replace the tag list (controlled vocabulary, de-duplicated; an empty list clears) | `TAG <id> <comma-joined tags>`; clearing is `TAG <id>` |
@@ -1166,8 +1168,8 @@ print3d asset --workspace /path/to/ws serve --port 9000  # --workspace belongs t
 
 - **Binds `127.0.0.1` only**: any other host is rejected outright; do not forward it to a LAN or the public internet.
 - **Read-only**: the page has no write entry point. Status, tags and names change through the MCP tools' confirmation flow (§10.2); the drawer's viewer button reuses the page `model_view` generated.
-- Features: search, status/tag filters, sorting, grid/list toggle, detail drawer (revision timeline + provenance). Thumbnails are a read-only cache (`cache/previews/`); the dashboard never renders models.
-- Rebuilds the index once on startup; Ctrl+C stops it.
+- Features: search, status/tag filters, sorting, grid/list toggle, detail drawer (revision timeline + provenance). Thumbnails read only cached previews for the asset's latest revision (`cache/previews/`, matching `print3d preview` default names, MCP `model_preview` hash-suffixed names and Blender render subdirectories, preferring `iso` and never falling back to older revisions); the dashboard never renders models. Only loopback `Host` headers (`127.0.0.1` or `localhost`) are accepted, blocking DNS rebinding; page, API and viewer responses send `Cache-Control: no-store`, while thumbnails send `no-cache`, so refreshing after a preview re-render shows the new thumbnail immediately.
+- Rebuilds the index once on startup; serves GET/HEAD only (write methods get 405); Ctrl+C stops it.
 
 P1 covers model assets only; references, slices and print records come in later versions.
 
@@ -1539,8 +1541,10 @@ print3d serve --stdio --tier core
 ```
 
 - `core` (14 tools): model, measure, printability, slice dry-run/run, printer status and `send` — the short "make one part" loop.
-- `standard`: core plus assets, previews, drawings, assembly, splitting, diff, likeness, recipes, route decisions (`route`), slice inspection and printer setup.
-- `all` (34 tools): the full surface (default), including `generate`, `mesh_fit` and the four 3MF mesh tools.
+- `standard` (31 tools): core plus assets, asset search and detail (`asset_list`, `asset_search`, `asset_detail`), previews, drawings, assembly, splitting, diff, likeness, recipes, route decisions (`route`), slice inspection and printer setup.
+- `all` (41 tools): the full surface (default), including `generate`, `mesh_fit`, the four 3MF mesh tools and asset management tools (`asset_reindex`, `asset_rename`, `asset_status`, `asset_tag`).
+
+These are the 1.0.0 (main branch) counts: 14 / 31 / 41; the 0.9.1 release has 14 / 28 / 34.
 
 Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools. Pre-0.4.0 names are not registered at all since 0.5.0.
 

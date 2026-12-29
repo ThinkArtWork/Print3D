@@ -247,25 +247,17 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 <script>
 "use strict";
 const $ = (sel, el = document) => el.querySelector(sel);
-
-/* ---- state ----------------------------------------------------------- */
 const state = {
   q: "", tags: [], status: null, type: "model", sort: "updated_desc",
   limit: 60, cursor: null, nextCursor: null, items: [], facets: null, view: "grid",
 };
-
-/* ---- glyphs (§3: name-prefix mapped linear glyphs, hue from id hash) -- */
 const GLYPHS = {
   stand: '<path d="M8 5l8-1 2 14-8 1z"/><path d="M5 20h14"/>',
   lamp: '<path d="M8 4h8l3 7H5z"/><path d="M12 11v7"/><path d="M8 20h8"/>',
-  gear: '<circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3'
-      + 'M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M18.4 5.6l-2.2 2.2M7.8 16.2l-2.2 2.2"/>',
+  gear: '<circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M18.4 5.6l-2.2 2.2M7.8 16.2l-2.2 2.2"/>',
   terrain: '<path d="M3 19l6-9 4 5 3-4 5 8z"/>',
   organizer: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
-  drone: '<circle cx="12" cy="12" r="2"/><path d="M10.5 10.5L6 6M13.5 10.5L18 6'
-      + 'M10.5 13.5L6 18M13.5 13.5L18 18"/>'
-      + '<circle cx="6" cy="6" r="1.8"/><circle cx="18" cy="6" r="1.8"/>'
-      + '<circle cx="6" cy="18" r="1.8"/><circle cx="18" cy="18" r="1.8"/>',
+  drone: '<circle cx="12" cy="12" r="2"/><path d="M10.5 10.5L6 6M13.5 10.5L18 6M10.5 13.5L6 18M13.5 13.5L18 18"/><circle cx="6" cy="6" r="1.8"/><circle cx="18" cy="6" r="1.8"/><circle cx="6" cy="18" r="1.8"/><circle cx="18" cy="18" r="1.8"/>',
   clip: '<path d="M16 5a8 8 0 1 0 0 14"/><path d="M16 8a5 5 0 1 0 0 8"/>',
   hook: '<path d="M14 4v10a4 4 0 0 1-8 0"/><path d="M14 4h4"/><circle cx="14" cy="4" r="1.4"/>',
   dragon: '<path d="M6 18c7 2 12-3 10-8-1.4-3.6-6-4.6-8-1.6-2 3 1 6.4 4.4 5.2"/>',
@@ -278,6 +270,7 @@ const GLYPH_PREFIX = [
   ["storage", "organizer"], ["box", "organizer"], ["garden", "terrain"], ["scene", "terrain"],
   ["terrain", "terrain"], ["landscape", "terrain"], ["dragon", "dragon"],
 ];
+const STATUS_LABEL = { active: "活跃", archived: "已归档", trashed: "回收站" };
 function glyphKey(name) {
   const n = (name || "").toLowerCase();
   for (const [prefix, key] of GLYPH_PREFIX) if (n.startsWith(prefix)) return key;
@@ -289,33 +282,22 @@ function hueFor(id) {
   return h % 360;
 }
 function glyphSVG(name, id) {
-  const hue = hueFor(id);
-  const gid = "g-" + String(id).replace(/[^a-z0-9_-]/gi, "");
-  const light = `hsl(${hue} 70% 64%)`, dark = `hsl(${hue} 72% 42%)`;
-  return `<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">`
-    + `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">`
-    + `<stop offset="0" stop-color="${light}"/><stop offset="1" stop-color="${dark}"/>`
-    + `</linearGradient></defs>`
+  const hue = hueFor(id), gid = "g-" + String(id).replace(/[^a-z0-9_-]/gi, "");
+  return `<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">`
+    + `<stop offset="0" stop-color="hsl(${hue} 70% 64%)"/><stop offset="1" stop-color="hsl(${hue} 72% 42%)"/></linearGradient></defs>`
     + `<ellipse cx="12" cy="21.4" rx="6" ry="1.1" fill="rgba(0,0,0,.4)"/>`
-    + `<g fill="none" stroke="url(#${gid})" stroke-width="1.5" stroke-linecap="round"`
-    + ` stroke-linejoin="round">${GLYPHS[glyphKey(name)] || GLYPHS.cube}</g></svg>`;
+    + `<g fill="none" stroke="url(#${gid})" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[glyphKey(name)] || GLYPHS.cube}</g></svg>`;
 }
-
-/* ---- helpers ---------------------------------------------------------- */
-function esc(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (c) => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
-  ));
-}
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const shortDate = (v) => String(v ?? "").replace("T", " ").slice(0, 16);
 function showError(message) {
   const toast = $("#toast");
-  toast.textContent = message;
-  toast.hidden = false;
+  toast.textContent = message; toast.hidden = false;
   clearTimeout(showError._t);
   showError._t = setTimeout(() => { toast.hidden = true; }, 4000);
 }
-async function fetchJSON(url) {
-  const res = await fetch(url);
+async function fetchJSON(url, signal) {
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
     try { message = (await res.json()).error?.message || message; } catch { /* keep status */ }
@@ -323,45 +305,23 @@ async function fetchJSON(url) {
   }
   return res.json();
 }
-function thumbHTML(item) {
-  return `<div class="thumb" style="--hue:${hueFor(item.id)}"><div class="glow"></div>`
-    + glyphSVG(item.name, item.id)
-    + `<img src="/thumb/${encodeURIComponent(item.id)}" alt="" loading="lazy" hidden>`
-    + `</div>`;
-}
-function wireThumbs(root) {
-  for (const img of root.querySelectorAll(".thumb img")) {
-    img.addEventListener("load", () => { img.hidden = false; });
-    img.addEventListener("error", () => img.remove()); // 404 -> keep glyph placeholder
-  }
-}
-const STATUS_LABEL = { active: "活跃", archived: "已归档", trashed: "回收站" };
-function shortDate(value) {
-  return String(value ?? "").replace("T", " ").slice(0, 16);
-}
+const thumbHTML = (item) => `<div class="thumb" style="--hue:${hueFor(item.id)}"><div class="glow"></div>`
+  + `${glyphSVG(item.name, item.id)}<img src="/thumb/${encodeURIComponent(item.id)}" alt="" loading="lazy" hidden></div>`;
 
-/* ---- search + render --------------------------------------------------- */
-function searchURL() {
-  const p = new URLSearchParams();
-  if (state.q) p.set("q", state.q);
-  if (state.tags.length) p.set("tags", state.tags.join(","));
-  if (state.status) p.set("status", state.status);
-  p.set("type", state.type);
-  p.set("sort", state.sort);
-  p.set("limit", String(state.limit));
-  if (state.cursor) p.set("cursor", state.cursor);
-  return "/api/search?" + p;
-}
+let loadSeq = 0, loadCtrl = null;
 async function load(reset = true) {
   if (reset) { state.cursor = null; state.items = []; state.nextCursor = null; }
+  const seq = ++loadSeq;
+  loadCtrl?.abort();
+  const ctrl = loadCtrl = new AbortController();
   try {
-    const data = await fetchJSON(searchURL());
-    state.items = reset ? data.items : state.items.concat(
-      data.items.filter((item) => !state.items.some((old) => old.id === item.id))
-    );
+    const data = await fetchJSON(searchURL(), ctrl.signal);
+    if (seq !== loadSeq) return;
+    const seen = new Set(state.items.map((old) => old.id));
+    state.items = reset ? data.items : [...state.items, ...data.items.filter((item) => !seen.has(item.id))];
     state.nextCursor = data.next_cursor ?? null;
     render();
-  } catch (err) { showError(err.message); }
+  } catch (err) { if (err.name !== "AbortError") showError(err.message); }
 }
 async function loadFacets() {
   try {
@@ -369,191 +329,142 @@ async function loadFacets() {
     renderFacets();
   } catch (err) { showError(err.message); }
 }
+function searchURL() {
+  const p = new URLSearchParams({ type: state.type, sort: state.sort, limit: String(state.limit) });
+  if (state.q) p.set("q", state.q);
+  if (state.tags.length) p.set("tags", state.tags.join(","));
+  if (state.status) p.set("status", state.status);
+  if (state.cursor) p.set("cursor", state.cursor);
+  return "/api/search?" + p;
+}
 function cardHTML(item) {
-  const tags = (item.tags || []).slice(0, 3)
-    .map((tag) => `<span class="mini-tag">${esc(tag)}</span>`).join("");
-  return `<article class="card" tabindex="0" data-id="${esc(item.id)}" role="button"`
-    + ` aria-label="${esc(item.name)}">`
-    + thumbHTML(item)
-    + `<div class="card-body">`
-    + `<div class="card-name" title="${esc(item.name)}">${esc(item.name)}</div>`
-    + `<div class="status-line"><span class="dot ${esc(item.status)}"></span>`
-    + `${esc(STATUS_LABEL[item.status] || item.status)}`
+  const tags = (item.tags || []).slice(0, 3).map((t) => `<span class="mini-tag">${esc(t)}</span>`).join("");
+  return `<article class="card" tabindex="0" data-id="${esc(item.id)}" role="button" aria-label="${esc(item.name)}">`
+    + `${thumbHTML(item)}<div class="card-body"><div class="card-name" title="${esc(item.name)}">${esc(item.name)}</div>`
+    + `<div class="status-line"><span class="dot ${esc(item.status)}"></span>${esc(STATUS_LABEL[item.status] || item.status)}`
     + `<span class="num">· ${item.revisions} 个版本</span></div>`
-    + (tags ? `<div class="card-tags">${tags}</div>` : "")
-    + `<div class="card-meta num">${esc(shortDate(item.updated_at))}</div>`
-    + `</div></article>`;
+    + `${tags ? `<div class="card-tags">${tags}</div>` : ""}<div class="card-meta num">${esc(shortDate(item.updated_at))}</div></div></article>`;
+}
+function renderView() {
+  $("#grid").classList.toggle("list", state.view === "list");
+  for (const b of $("#view-seg").querySelectorAll("button")) b.classList.toggle("on", b.dataset.view === state.view);
 }
 function render() {
-  const grid = $("#grid");
-  grid.className = "grid" + (state.view === "list" ? " list" : "");
-  grid.innerHTML = state.items.map(cardHTML).join("");
-  wireThumbs(grid);
+  $("#grid").innerHTML = state.items.map(cardHTML).join("");
+  renderView();
   $("#count").textContent = `${state.items.length} 个资产`;
   $("#empty").hidden = state.items.length > 0;
   $("#more").hidden = !state.nextCursor;
   renderChips();
-  for (const card of grid.querySelectorAll(".card")) {
-    card.addEventListener("click", () => openDrawer(card.dataset.id));
-    card.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openDrawer(card.dataset.id);
-      }
-    });
-  }
 }
 function renderChips() {
   const chips = [];
-  if (state.q) chips.push({ label: `关键词：${state.q}`, clear: () => { state.q = ""; $("#q").value = ""; } });
-  if (state.status) {
-    chips.push({ label: STATUS_LABEL[state.status] || state.status, clear: () => { state.status = null; } });
-  }
-  for (const tag of [...state.tags]) {
-    chips.push({ label: `#${tag}`, clear: () => { state.tags = state.tags.filter((t) => t !== tag); } });
-  }
-  const box = $("#chips");
-  box.innerHTML = "";
-  for (const chip of chips) {
-    const el = document.createElement("span");
-    el.className = "chip";
-    el.innerHTML = `${esc(chip.label)}<button aria-label="移除筛选">×</button>`;
-    el.querySelector("button").addEventListener("click", () => { chip.clear(); renderFacets(); load(); });
-    box.appendChild(el);
-  }
+  if (state.q) chips.push({ k: "q", label: `关键词：${state.q}` });
+  if (state.status) chips.push({ k: "status", label: STATUS_LABEL[state.status] || state.status });
+  for (const tag of state.tags) chips.push({ k: `tag:${tag}`, label: `#${tag}` });
+  $("#chips").innerHTML = chips.map((c) =>
+    `<span class="chip">${esc(c.label)}<button data-k="${esc(c.k)}" aria-label="移除筛选">×</button></span>`
+  ).join("");
 }
 function renderFacets() {
   const facets = state.facets;
   if (!facets) return;
-  const statusBox = $("#status-facets");
-  statusBox.innerHTML = "";
-  const allBtn = document.createElement("button");
-  allBtn.className = "facet-item" + (state.status ? "" : " on");
-  allBtn.innerHTML = `全部<span class="n num">${Object.values(facets.status).reduce((a, b) => a + b, 0)}</span>`;
-  allBtn.addEventListener("click", () => { state.status = null; renderFacets(); load(); });
-  statusBox.appendChild(allBtn);
-  for (const [status, n] of Object.entries(facets.status)) {
-    const btn = document.createElement("button");
-    btn.className = "facet-item" + (state.status === status ? " on" : "");
-    btn.innerHTML = `<span class="dot ${esc(status)}"></span>${esc(STATUS_LABEL[status] || status)}`
-      + `<span class="n num">${n}</span>`;
-    btn.addEventListener("click", () => {
-      state.status = state.status === status ? null : status;
-      renderFacets(); load();
-    });
-    statusBox.appendChild(btn);
-  }
-  const cloud = $("#tag-cloud");
-  cloud.innerHTML = "";
+  const total = Object.values(facets.status).reduce((a, b) => a + b, 0);
+  $("#status-facets").innerHTML = `<button class="facet-item${state.status ? "" : " on"}" data-status="">全部<span class="n num">${total}</span></button>`
+    + Object.entries(facets.status).map(([s, n]) =>
+      `<button class="facet-item${state.status === s ? " on" : ""}" data-status="${esc(s)}">`
+      + `<span class="dot ${esc(s)}"></span>${esc(STATUS_LABEL[s] || s)}<span class="n num">${n}</span></button>`
+    ).join("");
   const tagNames = Object.keys(facets.tags).sort();
-  if (!tagNames.length) cloud.innerHTML = '<span class="pill">暂无标签</span>';
-  for (const tag of tagNames) {
-    const btn = document.createElement("button");
-    const on = state.tags.includes(tag);
-    btn.className = "tag-btn" + (on ? " on" : "");
-    btn.innerHTML = `#${esc(tag)}<span class="n num">${facets.tags[tag]}</span>`;
-    btn.addEventListener("click", () => {
-      state.tags = on ? state.tags.filter((t) => t !== tag) : [...state.tags, tag];
-      renderFacets(); load();
-    });
-    cloud.appendChild(btn);
-  }
+  $("#tag-cloud").innerHTML = tagNames.length ? tagNames.map((tag) =>
+    `<button class="tag-btn${state.tags.includes(tag) ? " on" : ""}" data-tag="${esc(tag)}">#${esc(tag)}<span class="n num">${facets.tags[tag]}</span></button>`
+  ).join("") : '<span class="pill">暂无标签</span>';
   $("#n-all").textContent = facets.types.model ?? 0;
-  $("#index-info").textContent =
-    `已索引 ${facets.types.model ?? 0} 个模型 · ${tagNames.length} 个标签`;
+  $("#index-info").textContent = `已索引 ${facets.types.model ?? 0} 个模型 · ${tagNames.length} 个标签`;
 }
 
-/* ---- detail drawer ------------------------------------------------------ */
-let drawerId = null;
+let drawerId = null, drawerSeq = 0;
 async function openDrawer(id) {
+  drawerId = id;
+  const seq = ++drawerSeq;
   try {
     const data = await fetchJSON("/api/detail?id=" + encodeURIComponent(id));
-    drawerId = id;
+    if (seq !== drawerSeq) return;
     renderDrawer(data);
     $("#drawer").classList.add("open");
     $("#drawer").setAttribute("aria-hidden", "false");
     $("#scrim").classList.add("open");
     history.replaceState(null, "", `?drawer=${encodeURIComponent(id)}`);
-  } catch (err) { showError(err.message); }
+  } catch (err) { if (seq === drawerSeq) showError(err.message); }
 }
 function closeDrawer() {
-  drawerId = null;
+  drawerSeq++; drawerId = null;
   $("#drawer").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
   $("#scrim").classList.remove("open");
   history.replaceState(null, "", location.pathname);
 }
 function renderDrawer(data) {
-  const entity = data.entity || {};
-  const meta = entity.meta || {};
-  const revisions = meta.revisions || [];
+  const entity = data.entity || {}, meta = entity.meta || {}, revisions = meta.revisions || [];
   $("#drawer-name").textContent = entity.name || drawerId;
-
   const rows = [
-    ["ID", entity.id, true], ["状态", STATUS_LABEL[entity.status] || entity.status],
-    ["版本数", String(revisions.length), true], ["类型", meta.kind || entity.type],
-    ["创建", shortDate(meta.created_at || entity.created_at), true],
-    ["更新", shortDate(meta.updated_at || entity.updated_at), true],
+    ["ID", entity.id, 1], ["状态", STATUS_LABEL[entity.status] || entity.status],
+    ["版本数", String(revisions.length), 1], ["类型", meta.kind || entity.type],
+    ["创建", shortDate(entity.created_at), 1], ["更新", shortDate(entity.updated_at), 1],
     ["标签", (entity.tags || []).map((t) => "#" + t).join(" ") || "—"],
   ];
-  const item = state.items.find((x) => x.id === drawerId) || { id: entity.id, name: entity.name };
-
-  let html = `<section>${thumbHTML({ ...item, id: entity.id || item.id, name: entity.name || item.name })}</section>`;
-  html += `<section><h3 class="sec-title">概览</h3><dl class="meta-grid">`;
-  for (const [k, v, mono] of rows) {
-    html += `<dt>${esc(k)}</dt><dd${mono ? ' class="mono"' : ""}>${esc(v)}</dd>`;
-  }
-  html += `</dl></section>`;
-
-  html += `<section><h3 class="sec-title">版本时间线</h3>`;
-  if (!revisions.length) html += `<div class="p2-card">尚无版本</div>`;
-  else {
-    html += `<ol class="timeline">`;
-    for (const rev of [...revisions].reverse()) {
-      const checks = rev.checks && typeof rev.checks === "object" ? Object.entries(rev.checks) : [];
-      const checkLine = checks.length
-        ? checks.slice(0, 4).map(([k, v]) => `${k}: ${v}`).join(" · ") : "";
-      html += `<li><span class="rev">${esc(rev.revision)}</span>`
-        + `<span class="when num">${esc(shortDate(rev.created_at))}</span>`
-        + (rev.prompt ? `<p class="prompt">${esc(rev.prompt)}</p>` : "")
-        + `<p class="sub">${esc(rev.model || "")}${rev.modeler ? " · " + esc(rev.modeler) : ""}`
-        + (checkLine ? `<br>${esc(checkLine)}` : "") + `</p></li>`;
-    }
-    html += `</ol>`;
-  }
-  html += `</section>`;
-
-  const provenance = data.provenance || [];
-  html += `<section><h3 class="sec-title">出处</h3>`;
-  if (!provenance.length) html += `<div class="p2-card">无出处记录</div>`;
-  for (const prov of provenance) {
-    const fields = [
-      ["工具", prov.source_tool], ["Job", prov.job_id], ["会话", prov.session_label],
-      ["Provider", prov.provider], ["模型", prov.model], ["Prompt", prov.prompt],
-      ["时间", shortDate(prov.recorded_at)],
-    ].filter(([, v]) => v);
-    html += `<div class="prov-card">` + fields.map(([k, v]) =>
-      `<div class="row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`
-    ).join("") + `</div>`;
-  }
-  html += `</section>`;
-
-  html += `<section><h3 class="sec-title">关联 <span class="pill">P2</span></h3>`
-    + `<div class="p2-card">参考图 / 切片 / 打印记录 — 即将上线</div></section>`;
-
-  const body = $("#drawer-body");
-  body.innerHTML = html;
-  wireThumbs(body);
-  body.scrollTop = 0;
-
-  $("#drawer-actions").innerHTML =
-    `<a class="btn-primary" href="/viewer/${encodeURIComponent(entity.id || "")}" target="_blank"`
-    + ` rel="noopener"` + (entity.id ? "" : ' hidden') + `>打开查看器</a>`
+  const tl = revisions.length ? `<ol class="timeline">${[...revisions].reverse().map((rev) => {
+    const checks = rev.checks && typeof rev.checks === "object" ? Object.entries(rev.checks) : [];
+    const line = checks.slice(0, 4).map(([k, v]) => `${k}: ${v}`).join(" · ");
+    return `<li><span class="rev">${esc(rev.revision)}</span><span class="when num">${esc(shortDate(rev.created_at))}</span>`
+      + `${rev.prompt ? `<p class="prompt">${esc(rev.prompt)}</p>` : ""}<p class="sub">${esc(rev.model || "")}`
+      + `${rev.modeler ? " · " + esc(rev.modeler) : ""}${line ? `<br>${esc(line)}` : ""}</p></li>`;
+  }).join("")}</ol>` : '<div class="p2-card">尚无版本</div>';
+  const prov = (data.provenance || []).map((p) => {
+    const fields = [["工具", p.source_tool], ["Job", p.job_id], ["会话", p.session_label], ["Provider", p.provider],
+      ["模型", p.model], ["Prompt", p.prompt], ["时间", shortDate(p.recorded_at)]].filter(([, v]) => v);
+    return `<div class="prov-card">${fields.map(([k, v]) => `<div class="row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("")}</div>`;
+  }).join("") || '<div class="p2-card">无出处记录</div>';
+  $("#drawer-body").innerHTML = `<section>${thumbHTML(entity)}</section>`
+    + `<section><h3 class="sec-title">概览</h3><dl class="meta-grid">${rows.map(([k, v, m]) => `<dt>${esc(k)}</dt><dd${m ? ' class="mono"' : ""}>${esc(v)}</dd>`).join("")}</dl></section>`
+    + `<section><h3 class="sec-title">版本时间线</h3>${tl}</section>`
+    + `<section><h3 class="sec-title">出处</h3>${prov}</section>`
+    + `<section><h3 class="sec-title">关联 <span class="pill">P2</span></h3><div class="p2-card">参考图 / 切片 / 打印记录 — 即将上线</div></section>`;
+  $("#drawer-body").scrollTop = 0;
+  $("#drawer-actions").innerHTML = `<a class="btn-primary" href="/viewer/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">打开查看器</a>`
     + `<button class="btn-ghost" disabled title="导出为写操作，请走 MCP confirm 流程">导出</button>`
     + `<button class="btn-ghost" disabled title="切片为写操作，请走 MCP confirm 流程">切片</button>`;
 }
 
-/* ---- events ------------------------------------------------------------- */
+/* Stable delegated listeners: cards, tags, chips and lazy thumbnails never re-bind on render. */
+document.addEventListener("load", (e) => { if (e.target.matches?.(".thumb img")) e.target.hidden = false; }, true);
+document.addEventListener("error", (e) => { if (e.target.matches?.(".thumb img")) e.target.remove(); }, true);
+$("#grid").addEventListener("click", (e) => { const c = e.target.closest(".card"); if (c) openDrawer(c.dataset.id); });
+$("#grid").addEventListener("keydown", (e) => {
+  const c = e.target.closest(".card");
+  if (c && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDrawer(c.dataset.id); }
+});
+$("#chips").addEventListener("click", (e) => {
+  const k = e.target.closest("button")?.dataset.k;
+  if (!k) return;
+  if (k === "q") { state.q = ""; $("#q").value = ""; }
+  else if (k === "status") state.status = null;
+  else state.tags = state.tags.filter((t) => t !== k.slice(4));
+  renderFacets(); load();
+});
+$("#status-facets").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-status]");
+  if (!btn) return;
+  state.status = btn.dataset.status && state.status !== btn.dataset.status ? btn.dataset.status : null;
+  renderFacets(); load();
+});
+$("#tag-cloud").addEventListener("click", (e) => {
+  const tag = e.target.closest("button[data-tag]")?.dataset.tag;
+  if (tag === undefined) return;
+  state.tags = state.tags.includes(tag) ? state.tags.filter((t) => t !== tag) : [...state.tags, tag];
+  renderFacets(); load();
+});
+
 let debounce = null;
 $("#q").addEventListener("input", () => {
   clearTimeout(debounce);
@@ -562,15 +473,11 @@ $("#q").addEventListener("input", () => {
 $("#sort").addEventListener("change", () => { state.sort = $("#sort").value; load(); });
 $("#view-seg").addEventListener("click", (event) => {
   const btn = event.target.closest("button[data-view]");
-  if (!btn) return;
+  if (!btn || btn.dataset.view === state.view) return;
   state.view = btn.dataset.view;
-  for (const b of $("#view-seg").querySelectorAll("button")) b.classList.toggle("on", b === btn);
-  render();
+  renderView();
 });
-$("#more").addEventListener("click", () => {
-  state.cursor = state.nextCursor;
-  load(false);
-});
+$("#more").addEventListener("click", () => { state.cursor = state.nextCursor; load(false); });
 $("#clear-filters").addEventListener("click", () => {
   state.q = ""; state.tags = []; state.status = null; $("#q").value = "";
   renderFacets(); load();
@@ -579,9 +486,7 @@ $("#lib").addEventListener("click", (event) => {
   const btn = event.target.closest("button[data-type]");
   if (!btn || btn.disabled) return;
   state.type = btn.dataset.type;
-  for (const b of $("#lib").querySelectorAll("button[data-type]")) {
-    b.classList.toggle("on", b === btn);
-  }
+  for (const b of $("#lib").querySelectorAll("button[data-type]")) b.classList.toggle("on", b === btn);
   loadFacets(); load();
 });
 $("#drawer-close").addEventListener("click", closeDrawer);
@@ -595,16 +500,14 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-/* ---- init ---------------------------------------------------------------- */
 (function init() {
   const initial = window.__INITIAL__;
-  if (initial && initial.search) {
+  if (initial?.search) {
     state.items = initial.search.items || [];
     state.nextCursor = initial.search.next_cursor ?? null;
     state.facets = initial.facets || null;
   }
-  render();
-  renderFacets();
+  render(); renderFacets();
   if (!initial) { load(); loadFacets(); }
   const wanted = new URLSearchParams(location.search).get("drawer");
   if (wanted) openDrawer(wanted);

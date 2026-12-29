@@ -2,14 +2,15 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **0.9.1 已于 2026-12-22 发布（PyPI + GitHub Releases）。** 下文的 `uvx` 安装命令可直接使用；核心包不再强制安装 CAD 依赖。
+> **1.0.0 是发布候选（2026-12-29），尚未发布；待 Windows 回归验证通过后再发布到 PyPI + GitHub Releases。** 当前最新已发布版本为 0.9.1；下文安装命令已按 1.0.0 编写，发布前请把 `1.0.0` 换成 `0.9.1`。核心包不再强制安装 CAD 依赖。
 
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
-> - 想先了解项目全貌：看 [README](../README.md) 的「0.4.2 更新」与「功能」。
+> - 想先了解项目全貌：看 [README](../README.md) 的「1.0.0 资产平台与稳定性强化」与「功能」。
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §13。
 > - 想找回以前做过的模型，或想要一个看板：见 §10 资产平台。
+> - 1.0.0（2026-12-29 发布候选，待 Windows 回归）：新增资产平台（7 个 `asset_*` 工具、SQLite FTS5 中英文检索、状态与受控标签、出处时间线、只读 Web 看板），tier 分布变为 14 / 31 / 41；修复迁移并发、检索、Web 安全与工具注解问题，并更新文档计数。详见 README「1.0.0 资产平台与稳定性强化（发布候选，待 Windows 回归验证）」。
 > - 0.9.1（2026-12-22 已发布，引擎闭环、按需上下文与 3MF 网格编辑）：`route` 的 `next.arguments` 自动给出推荐引擎，`model_write` 对新资产采用 route 推荐且已安装的引擎；`core` 增到 14 个工具；instructions 按 tier 生成并精简；新增 `mesh_inspect`/`mesh_compare`/`mesh_hole_resize`/`mesh_repair` 四个 3MF 工具（`all`），新增 `networkx` 依赖。详见 README「0.9.1 引擎闭环、按需上下文与 3MF 网格编辑（已发布）」。
 > - 0.9.0（2026-12-22 已发布，安全、引擎与完整性审查修订）：修复 20 项安全、引擎与数据完整性问题；工具数与确认串不变；默认紧凑 JSON 且不再返回重复的 `structuredContent`。详见 README「0.9.0 安全、引擎与完整性审查修订（已发布）」。
 > - 0.5.2（已发布，Windows 回归通过）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射（2026-12-22 修订后，已成功版本在重建失败时保留上次成功产物）、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
@@ -19,8 +20,8 @@
 >
 > 文中命令统一写 `print3d`：
 >
-> - 已用 `uv tool install "print3d==0.9.1"` 安装：直接运行；
-> - 只想临时运行：用 `uvx --python 3.11 --from "print3d==0.9.1" print3d ...`；
+> - 已用 `uv tool install "print3d==1.0.0"` 安装：直接运行；
+> - 只想临时运行：用 `uvx --python 3.11 --from "print3d==1.0.0" print3d ...`；
 > - 从源码开发：在仓库根目录把 `print3d` 换成 `uv run print3d`。
 >
 > 只有源码安装需要在仓库根目录执行；PyPI 安装可以在任意目录运行。
@@ -74,11 +75,11 @@
 依赖：Python 3.11+、uv；源码安装另需 git。
 
 1. 检查系统和依赖；缺 uv 就按官方方式安装；Python 版本不够就告诉我，不要擅自改系统 Python。
-2. 运行 uvx --python 3.11 --from "print3d==0.9.1" print3d init。不要加 [cad]，核心包不含 CAD 依赖。
+2. 运行 uvx --python 3.11 --from "print3d==1.0.0" print3d init。不要加 [cad]，核心包不含 CAD 依赖。
 3. 运行 print3d doctor 和 print3d capabilities（源码安装用 uv run），报告建模引擎、渲染、切片器、打印机状态。
 4. 检查 OrcaSlicer 和 Blender 是否安装；缺失只报告，不要自动下载大文件。
 5. 根据我的 Agent（DSH / Claude Desktop / Codex / WorkBuddy / Trae）生成 stdio 配置，优先用 uvx；如果 GUI 找不到 uvx，用 command -v uvx 的绝对路径。写入前先给我确认。
-6. 先不要安装建模引擎。等我需要参数化建模时，再运行 uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d。
+6. 先不要安装建模引擎。等我需要参数化建模时，再运行 uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d。
 7. 不要索要 API key，核心功能不需要。最后给我一条测试提示词。
 ```
 
@@ -89,20 +90,20 @@
 临时运行，不污染全局环境：
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.1" print3d init
-uvx --python 3.11 --from "print3d==0.9.1" print3d capabilities
+uvx --python 3.11 --from "print3d==1.0.0" print3d init
+uvx --python 3.11 --from "print3d==1.0.0" print3d capabilities
 ```
 
 核心包不再强制安装 CAD 依赖：首次只下载 Python 3.11（本机没有时）与核心依赖。参数化建模和 STEP 特征测量需要建模引擎，到用的时候再装：
 
 ```bash
-uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d
+uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d
 ```
 
-这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==0.9.1` 换成 `print3d[cad]==0.9.1`。注意 `uvx` 环境是临时的：缓存被清理或规格变化后，装进该环境的引擎不会保留。需要经常使用时，改成持久安装：
+这条命令会把 build123d/OCP（约 250 MB）装进同一个 uvx 环境；`print3d engines` 查看全部引擎状态，FreeCAD 需自行安装，Sculta 用 `print3d engines install sculta`。想一步装好 CAD，把 `print3d==1.0.0` 换成 `print3d[cad]==1.0.0`。注意 `uvx` 环境是临时的：缓存被清理或规格变化后，装进该环境的引擎不会保留。需要经常使用时，改成持久安装：
 
 ```bash
-uv tool install "print3d==0.9.1"
+uv tool install "print3d==1.0.0"
 print3d init
 print3d capabilities
 print3d engines install build123d   # 需要参数化建模时
@@ -193,7 +194,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==0.9.1", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==1.0.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -205,7 +206,7 @@ Print3D 是一个标准 MCP server，本身没有 UI。宿主（DSH、Claude Des
 三个容易踩的点：
 
 - **`command` 必须能被宿主找到**：放在 PATH 上，或写绝对路径；宿主不会替你 `cd`，也不会展开 `~`。macOS 上 `uvx` 通常在 `~/.local/bin`，从 GUI 启动的宿主可能没有这个 PATH，这时用 `command -v uvx` 的结果。Windows 用 `uvx.exe` 的绝对路径，JSON 里反斜杠要写成 `\\`。
-- **首次启动会下载 Python 与核心依赖**（不再强制下载 build123d/OCP），耗时取决于网络与包镜像，可能超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==0.9.1" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境——该环境是临时的，缓存被清理后需要重装。也可以先 `uv tool install "print3d==0.9.1"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`，引擎也用 `print3d engines install build123d` 装进同一个持久环境。
+- **首次启动会下载 Python 与核心依赖**（不再强制下载 build123d/OCP），耗时取决于网络与包镜像，可能超过宿主默认超时；需要建模时用同一个 `--from` 规格运行 `uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d`，引擎会装进宿主实际使用的 uvx 环境——该环境是临时的，缓存被清理后需要重装。也可以先 `uv tool install "print3d==1.0.0"` 预热，再把 `command` 改成 `print3d`，`args` 改成 `["serve", "--stdio"]`，引擎也用 `print3d engines install build123d` 装进同一个持久环境。
 - 如果希望工作区跟着项目走，把 `PRINT3D_WORKSPACE` 指到项目的 `.print3d`；否则默认用 `~/.print3d`（Windows 是 `%USERPROFILE%\.print3d`）。
 
 ### 2.2 DSH
@@ -1135,16 +1136,17 @@ SET_PRINT_PREFERENCES FLOW_CALIBRATE=1
 ### 10.1 索引与自动同步
 
 - 任何写 `asset.json` 的操作（建模、构建、改名、状态、标签……）完成后自动同步索引；索引失败只记日志，不影响主流程。
-- `asset_reindex` 全量重建，幂等：坏 manifest 跳过并计入 `skipped`，已删除的资产清行；看板启动时也会自动重建一次。
-- 出处（provenance）记录 append-only：什么时间、哪个工具、哪次调用动了哪个资产。索引功能上线前创建的历史资产可能没有出处记录，属预期降级，不影响检索。
-- 全文索引是 FTS5 trigram，中文按子串匹配；不足 3 字的查询自动回退 LIKE。
+- `asset_reindex` 全量重建，幂等：坏 manifest 或非法 `asset_id` 跳过并计入 `skipped`，已删除的资产清行；看板启动时也会自动重建一次。
+- 出处（provenance）记录 append-only：什么时间、哪个工具、哪次调用动了哪个资产。`asset_status` / `asset_tag` / `asset_rename` 记录各自的工具名；`model_write`、`generate`、`blender_scene`、`mesh_fit`、`model_split` 写入新版本时也记录真实来源工具名。索引功能上线前创建的历史资产可能没有出处记录，属预期降级，不影响检索。
+- 全文索引是 FTS5 trigram，覆盖 `asset_id`、名称、标签和 prompt；完整合法的资产 ID 直接走主键精确查找，不足 3 字的查询自动回退 LIKE（只查 ID、名称、标签和 prompt，不扫构建日志等 `meta` 字段），中文按子串匹配。
+- 受控写（状态、标签、改名）使用与 `AssetStore` 相同的跨进程文件锁串行读改写，manifest、索引和出处写入保持同一顺序。
 
 ### 10.2 MCP 工具
 
 | 工具 | 作用 | 确认串 |
 | --- | --- | --- |
-| `asset_search` | 全文检索（名称、标签、prompt，中英文），可按状态、标签过滤，支持排序与游标分页 | 只读 |
-| `asset_detail` | 单资产完整记录：实体信息、全部版本（prompt、检查、产物）、出处时间线 | 只读 |
+| `asset_search` | 全文检索（名称、标签、prompt、`asset_id`，中英文），可按状态、标签过滤，支持排序与游标分页 | 只读 |
+| `asset_detail` | 单资产完整记录：实体信息、全部版本（prompt、检查、产物）、出处时间线；传 `compact=true` 可省略构建日志等大字段以节省上下文 | 只读 |
 | `asset_list` | 版本列表；带 `tags` / `status` / `cursor` 时走索引，裸调用保持旧返回形状 | 只读 |
 | `asset_status` | 设状态：`active`（活跃）/ `archived`（已归档）/ `trashed`（回收站） | `STATUS <id> <status>` |
 | `asset_tag` | 替换标签列表（受控词表、自动去重；空列表清空） | `TAG <id> <逗号分隔标签>`；清空为 `TAG <id>` |
@@ -1166,8 +1168,8 @@ print3d asset --workspace /path/to/ws serve --port 9000  # --workspace 属于 as
 
 - **仅绑定 `127.0.0.1`**：传其他 host 直接拒绝；不要把它转发到局域网或公网。
 - **只读**：页面没有写入口。改状态、标签、名字走 MCP 工具的确认流程（§10.2）；详情抽屉的 viewer 按钮复用 `model_view` 生成的交互页面。
-- 功能：搜索、按状态/标签过滤、排序、网格/列表切换、详情抽屉（版本时间线 + 出处）。缩略图只读缓存（`cache/previews/`），看板从不渲染模型。
-- 启动时自动重建一次索引；Ctrl+C 停止。
+- 功能：搜索、按状态/标签过滤、排序、网格/列表切换、详情抽屉（版本时间线 + 出处）。缩略图只读最新版本已缓存的预览图（`cache/previews/`，兼容 `print3d preview` 默认命名、MCP `model_preview` 带参数哈希的命名及 Blender 渲染子目录，优先取 iso 视角，不回退旧版本），看板从不渲染模型。仅接受 `Host` 为 `127.0.0.1` 或 `localhost` 的请求（防 DNS rebinding）；页面、API 与 viewer 响应返回 `Cache-Control: no-store`，缩略图返回 `no-cache`，重渲预览后刷新页面即可看到新缩略图。
+- 启动时自动重建一次索引；仅支持 GET/HEAD（写方法返回 405）；Ctrl+C 停止。
 
 P1 只覆盖模型资产；参考图、切片、打印记录在后续版本接入。
 
@@ -1529,8 +1531,10 @@ print3d serve --stdio --tier core
 ```
 
 - `core`（14 个）：建模、测量、可打印性、切片 dry-run/run、打印机状态与 `send`，适合“只做零件”的宿主。
-- `standard`（28 个）：在 core 上加资产、预览、工程图、diff、likeness、配方、路线判断（`route`）、切片检查、打印机配置、`blender_scene`、`model_assembly`、`model_split`。
-- `all`（34 个）：完整工具面（默认），额外包含 `generate`、`mesh_fit` 与 4 个 3MF 网格编辑工具。
+- `standard`（31 个）：在 core 上加资产、资产检索与详情（`asset_list`、`asset_search`、`asset_detail`）、预览、工程图、diff、likeness、配方、路线判断（`route`）、切片检查、打印机配置、`blender_scene`、`model_assembly`、`model_split`。
+- `all`（41 个）：完整工具面（默认），额外包含 `generate`、`mesh_fit`、4 个 3MF 网格编辑工具与资产治理工具（`asset_reindex`、`asset_rename`、`asset_status`、`asset_tag`）。
+
+以上计数为 1.0.0（main 分支）口径：14 / 31 / 41；0.9.1 发布版为 14 / 28 / 34。
 
 工具面按动词分组：`printer`、`slice`、`asset`、`recipe`、`image`、`generate`、`blender_scene` 用 `action=` 分派，参数 schema 更小。旧名（如 `printer_save`、`slice_run`、`blender_run`）在 0.5.0 已移除：不注册、不列出、调用即 unknown tool；请使用分组工具。
 
