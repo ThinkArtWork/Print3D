@@ -1,6 +1,6 @@
 # Print3D 1.0.0
 
-> 2026-12-29 发布候选，待 Windows 回归验证通过后发布。本版加入资产平台（Asset Hub），并完成一轮面向发布的质量、稳定性、性能与上下文成本优化。工具面变为 core 14 / standard 31 / all 41。
+> 2026-12-30 已发布。本版加入资产平台（Asset Hub），并完成一轮面向发布的质量、稳定性、性能与上下文成本优化。工具面变为 core 14 / standard 31 / all 41。
 
 ## 资产平台（Asset Hub）
 
@@ -18,6 +18,7 @@
 - Web 初始状态 JSON 对 `<` 转义，避免资产名称/标签中的 `</script>` 等内容突破脚本块；看板对动态文本统一做 HTML 转义；响应带 `X-Content-Type-Options: nosniff`，API 与页面按用途设置 `Cache-Control`。
 - `Host` 校验覆盖带端口与非法端口形式；`asset_detail` 等工具恢复只读注解（`readOnlyHint` / `idempotentHint` 等），不再被通用包装器覆盖。
 - 查询投影只读取当前页所需的 JSON 元数据，避免全量匹配行参与排序与物化；索引缺失时返回明确错误与重建提示。
+- `printer(action="probe_slots")` 修复：Bambu 适配器补上 `filament_slots()`，按既有适配器契约抛出结构化 `AdapterUnavailable`（提示用 `printer(action="save")` 手工维护槽位），不再抛 `AttributeError`，也不会清空手工配置的槽位表；新增 `test_filament_slots_raises_adapter_unavailable` 回归用例。
 
 ## 更快、更省上下文
 
@@ -30,21 +31,29 @@
 
 - 修正 README / 手册中 `Cache-Control`、`Host` 校验、资产平台写入说明与工具分层的旧口径；中英手册计数统一为 1.0.0 的 14 / 31 / 41，并保留 0.9.1 发布版 14 / 28 / 34 的历史说明。
 - 新增资产并发初始化、迁移、`LIKE` 转义、游标边界、Web `Host` 与详情投影、只读注解与版本一致性等回归用例。
-- 验证：`PRINT3D_REQUIRE_BLENDER=1 .venv/bin/python -m pytest -q` 全量 **1259 passed, 12 skipped, 0 failed**（237.01 s；Blender 5.3.0 实机用例开启）、`ruff check src`、`print3d tools --check`（41 个工具）通过；本轮仅在 macOS 验证，**Windows 回归待用户执行**。
+- 验证：macOS 全量 `PRINT3D_REQUIRE_BLENDER=1 .venv/bin/python -m pytest -q` **1259 passed / 12 skipped / 0 failed**（237.01 s；Blender 5.3.0 实机用例开启）、`ruff check src`、`print3d tools --check`（41 个工具）通过。Windows 11 x64 回归基于发布候选提交 `a90d2e7`：无 Blender gate **1200 passed / 71 skipped / 0 failed**（382.58 s），Blender 5.3.0 gate **1218 passed / 53 skipped / 0 failed**（416.52 s），`ruff check src` 与工具检查通过。Windows 回归期间定位的 `probe_slots` 补丁与 8 个测试夹具修复详见下节；补丁合入最终 1.0.0 代码后，macOS 全量复跑 **1260 passed / 12 skipped / 0 failed**。
+
+## Windows 回归与真机补验
+
+- Windows 11 x64（Python 3.13.18、Blender 5.3.0）首轮回归 8 个失败均定位为测试夹具/环境问题：cp936 下写出的无编码 shebang 在非 ASCII 路径解释器中触发 `SyntaxError`，以及便携版 Blender 未加入 PATH 导致 `mesh_fit` 不可用；产品行为本身正确。修复测试夹具后第二轮全绿：无 Blender gate **1200 passed / 71 skipped / 0 failed**（382.58 s），Blender 5.3.0 gate **1218 passed / 53 skipped / 0 failed**（416.52 s）；`ruff check src`、`print3d tools --check` 与版本检查通过。
+- Bambu Lab A1 真机补验（Windows）：MQTT/TLS 认证、状态读取、Bambu Studio 无头切片、FTPS 上传与 LAN 发送握手通过；直接启动打印被 A1 固件拒绝（`0500-4003`），物理打印未完成。`probe_slots` 修复在真机上返回结构化 `adapter_unavailable`；`pytest tests/test_bambu.py tests/test_printer_tools.py` 91 项通过，ruff 全绿。
+- 上述 `probe_slots` 补丁（`src/print3d/bambu.py`、`tests/test_bambu.py`）已原样合入最终 1.0.0 代码；合入后 macOS 全量复跑 **1260 passed / 12 skipped / 0 failed**。
+
+## 已知问题与验证边界
+
+- **Bambu LAN**：已在 Bambu Lab A1 上验证 MQTT/TLS 认证、状态读取、Bambu Studio 无头切片、FTPS 上传和 LAN 发送握手；**物理打印尚未完成**，`cancel` / `flow_calibrate` 未做真机验证，X1 / P1 未验证。A1 固件要求第三方 LAN 打印任务经 Bambu Connect 启动，当前版本直接发送的启动请求会被固件拒绝（`0500-4003`）；Bambu Connect 交接计划在 1.0.1 实现。
 
 ## 兼容性
 
 - 新增 7 个 `asset_*` 工具；`core` 仍为 14，`standard` 28 → 31，`all` 34 → 41。既有工具名、输入 schema 与确认串不变。
 - 已有工作区的 `catalog.db` 在首次打开时自动补齐新表结构，无需手工迁移；索引可随时从 manifest 重建。建议升级前照常备份工作区。
 - 版本口径升级为 1.0.0（语义化版本）；Python 包、`server.json`、DSH bundle 与 npm 启动器版本保持同步。npm 启动器 `print3d-mcp@1.0.0` 固定 `print3d==1.0.0`。
-- `README` 与手册已注明：1.0.0 尚未发布，Windows 回归通过后再同步 GitHub Releases、PyPI 与 npm；当前最新已发布版本仍为 0.9.1。
+- `README` 与手册已同步为 1.0.0 已发布口径；npm 启动器 `print3d-mcp@1.0.0` 固定 `print3d==1.0.0`。
 
 ## 安装
-
-发布后可用：
 
 ```bash
 uvx --python 3.11 --from "print3d[cad]==1.0.0" print3d init
 ```
 
-只做切片/打印时用 `print3d==1.0.0`（不含 CAD 依赖）。npm 启动器：`npx -y print3d-mcp@1.0.0`。在 1.0.0 正式发布前，请把版本号换成 `0.9.1`。
+只做切片/打印时用 `print3d==1.0.0`（不含 CAD 依赖）。npm 启动器：`npx -y print3d-mcp@1.0.0`。

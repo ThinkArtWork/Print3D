@@ -458,6 +458,22 @@ class BambuLanPrinter:
             }
         )
 
+    def filament_slots(self) -> dict[str, Any]:
+        """Report the filament loaded in each slot, when the printer publishes it.
+
+        Bambu's MQTT reports carry AMS state only when an AMS or AMS lite is
+        attached, and the payload differs between the two; there is no
+        fleet-wide slot query to rely on yet, so raise ``AdapterUnavailable``
+        and let the caller keep the configured table instead of clearing it.
+        """
+        raise AdapterUnavailable(
+            "The 'bambu_lan' adapter cannot report loaded filament",
+            hint=(
+                "Keep printers[].slots configured by hand with printer(action='save'); "
+                "Bambu printers with an attached AMS may report slots in a future version."
+            ),
+        )
+
 
 def _md5(data: bytes) -> str:
     import hashlib

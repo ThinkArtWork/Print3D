@@ -2,7 +2,7 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **1.0.0 is a release candidate (2026-12-29) and has not been released yet; it will be published to PyPI + GitHub Releases after the Windows regression passes.** The latest published release is still 0.9.1. The install commands below are written for 1.0.0; before the release, replace `1.0.0` with `0.9.1`. The core package no longer forces a CAD dependency.
+> **Current version 1.0.0 (released 2026-12-30).** The install commands below are written for 1.0.0. The core package no longer forces a CAD dependency.
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
@@ -10,7 +10,7 @@
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §13.
 > - Looking for a model you made earlier, or want a dashboard: see §10, the Asset Hub.
-> - 1.0.0 (release candidate 2026-12-29, Windows regression pending): adds the Asset Hub (7 `asset_*` tools, SQLite FTS5 Chinese/English search, statuses and controlled tags, a provenance timeline and a read-only web dashboard); the tier distribution becomes 14 / 31 / 41. Fixes migration concurrency, search, web security and tool annotations, and corrects documentation counts. See "1.0.0 Asset Hub and stability hardening (release candidate, Windows regression pending)" in the [README](../README.en.md).
+> - 1.0.0 (released 2026-12-30): adds the Asset Hub (7 `asset_*` tools, SQLite FTS5 Chinese/English search, statuses and controlled tags, a provenance timeline and a read-only web dashboard); the tier distribution becomes 14 / 31 / 41. Fixes migration concurrency, search, web security and tool annotations, and corrects documentation counts. See "1.0.0 Asset Hub and stability hardening (released)" in the [README](../README.en.md).
 > - 0.9.1 (released 2026-12-22; engine loop, on-demand context and 3MF mesh editing): `route.next.arguments` now carries the recommended engine and `model_write` uses that engine for a new asset when installed; `core` grows to 14 tools; instructions are generated per tier and trimmed; four 3MF tools (`mesh_inspect`, `mesh_compare`, `mesh_hole_resize`, `mesh_repair`) are added in `all`, with a new `networkx` dependency. See "Engine loop, on-demand context and 3MF mesh editing in 0.9.1 (released)" in the [README](../README.en.md).
 > - 0.9.0 (released 2026-12-22; security, engine and integrity review fixes): fixes 20 security, engine and data-integrity issues; the tool count and confirmation strings are unchanged; compact JSON is now the default and the duplicate `structuredContent` is gone. See “Security, engine and integrity review fixes in 0.9.0 (released)” in the [README](../README.en.md).
 > - Version 0.5.2 (released; Windows regression passed) merges printers field-by-field inside the lock, recognises Windows lock contention, clears artifact mappings on a failed rebuild (since the 2026-12-22 revision, a failed rebuild of an already built revision keeps its last good artifacts), leases a job before writing `job.json`, and recovers stale jobs only when the server starts.
@@ -1081,7 +1081,7 @@ printer(action="save", printer_id="u1", adapter="moonraker", base_url="http://19
 | --- | --- | --- |
 | `moonraker` | Klipper / Snapmaker U1 and so on | `/server/files/upload` + `/printer/print/start`; supports configured G-code calibration commands and JSON calibration factors |
 | `octoprint` | OctoPrint | `/api/files/local` + `/api/job` |
-| `bambu_lan` | Bambu LAN mode | MQTT/TLS + implicit FTPS + 3MF; community protocol implementation, **not yet verified on hardware** |
+| `bambu_lan` | Bambu LAN mode | MQTT/TLS + implicit FTPS + 3MF; verified on a Bambu Lab A1 for connection, status, headless Bambu Studio slicing and FTPS upload; starting a print is subject to A1 firmware authorization (requires Bambu Connect), so no physical print has been completed yet; `probe_slots` returns a structured unavailable notice without crashing or clearing the configured slot table (maintain slots with `printer(action="save")`) |
 | `prusalink` | PrusaLink | HTTP Digest; the password is the one on the printer screen, not an API key |
 | `http` | Unknown / in-house printers | Endpoints, field paths and state names all live in configuration; no code changes needed |
 

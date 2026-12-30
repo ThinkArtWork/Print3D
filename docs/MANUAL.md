@@ -2,7 +2,7 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **1.0.0 是发布候选（2026-12-29），尚未发布；待 Windows 回归验证通过后再发布到 PyPI + GitHub Releases。** 当前最新已发布版本为 0.9.1；下文安装命令已按 1.0.0 编写，发布前请把 `1.0.0` 换成 `0.9.1`。核心包不再强制安装 CAD 依赖。
+> **当前版本 1.0.0（2026-12-30 已发布）。** 下文安装命令按 1.0.0 编写；核心包不再强制安装 CAD 依赖。
 
 > 这是一份面向使用者的操作手册：从安装、接入 MCP 宿主，到建模、预览、切片、上机，以及出错时先查哪里。
 >
@@ -10,7 +10,7 @@
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §13。
 > - 想找回以前做过的模型，或想要一个看板：见 §10 资产平台。
-> - 1.0.0（2026-12-29 发布候选，待 Windows 回归）：新增资产平台（7 个 `asset_*` 工具、SQLite FTS5 中英文检索、状态与受控标签、出处时间线、只读 Web 看板），tier 分布变为 14 / 31 / 41；修复迁移并发、检索、Web 安全与工具注解问题，并更新文档计数。详见 README「1.0.0 资产平台与稳定性强化（发布候选，待 Windows 回归验证）」。
+> - 1.0.0（2026-12-30 已发布）：新增资产平台（7 个 `asset_*` 工具、SQLite FTS5 中英文检索、状态与受控标签、出处时间线、只读 Web 看板），tier 分布变为 14 / 31 / 41；修复迁移并发、检索、Web 安全与工具注解问题，并更新文档计数。详见 README「1.0.0 资产平台与稳定性强化（已发布）」。
 > - 0.9.1（2026-12-22 已发布，引擎闭环、按需上下文与 3MF 网格编辑）：`route` 的 `next.arguments` 自动给出推荐引擎，`model_write` 对新资产采用 route 推荐且已安装的引擎；`core` 增到 14 个工具；instructions 按 tier 生成并精简；新增 `mesh_inspect`/`mesh_compare`/`mesh_hole_resize`/`mesh_repair` 四个 3MF 工具（`all`），新增 `networkx` 依赖。详见 README「0.9.1 引擎闭环、按需上下文与 3MF 网格编辑（已发布）」。
 > - 0.9.0（2026-12-22 已发布，安全、引擎与完整性审查修订）：修复 20 项安全、引擎与数据完整性问题；工具数与确认串不变；默认紧凑 JSON 且不再返回重复的 `structuredContent`。详见 README「0.9.0 安全、引擎与完整性审查修订（已发布）」。
 > - 0.5.2（已发布，Windows 回归通过）：锁内字段级合并打印机、Windows 锁冲突识别、失败重建清空产物映射（2026-12-22 修订后，已成功版本在重建失败时保留上次成功产物）、任务先租约后写 `job.json`、启动恢复只在服务器启动时执行。
@@ -1081,7 +1081,7 @@ printer(action="save", printer_id="u1", adapter="moonraker", base_url="http://19
 | --- | --- | --- |
 | `moonraker` | Klipper / Snapmaker U1 等 | `/server/files/upload` + `/printer/print/start`；支持配置的 G-code 校准命令和 JSON 校准系数 |
 | `octoprint` | OctoPrint | `/api/files/local` + `/api/job` |
-| `bambu_lan` | 拓竹 LAN 模式 | MQTT/TLS + 隐式 FTPS + 3MF；社区协议实现，**尚未真机验证** |
+| `bambu_lan` | 拓竹 LAN 模式 | MQTT/TLS + 隐式 FTPS + 3MF；已在 Bambu Lab A1 上验证连接、状态、Bambu Studio 无头切片与 FTPS 上传；启动打印受 A1 固件授权限制（需经 Bambu Connect），尚未完成实机打印；`probe_slots` 返回结构化不可用提示（不会崩溃或清空已有槽位表，槽位请用 `printer(action="save")` 维护） |
 | `prusalink` | PrusaLink | HTTP Digest；密码用打印机屏幕上的 password，不是 API key |
 | `http` | 未知/自研打印机 | 端点、字段路径、状态名全部写在配置里，不用改代码 |
 

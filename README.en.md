@@ -57,12 +57,12 @@ For exact tools, parameters and limits, see [Supported](#supported) and the [man
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents; `print3d install-mcp` writes host config and `print3d bundle` builds a `.mcpb`.
 - **Security boundaries**: workspace path sandbox, static script review plus POSIX subprocess limits, exact confirmation strings and secret redaction; printer credentials come only from environment variables or `secrets.json`, and a printer with stored credentials cannot be moved to another origin through a tool; SSRF guard for concept-image URLs, Bambu certificate verification by default and asset exports restricted to `exports/`. Windows has no rlimit equivalent: only wall-clock timeout and process-tree termination.
 
-## 1.0.0 Asset Hub and stability hardening (release candidate, Windows regression pending)
+## 1.0.0 Asset Hub and stability hardening (released)
 
 - **Asset Hub**: adds 7 asset tools (`asset_detail`, `asset_list`, `asset_reindex`, `asset_rename`, `asset_search`, `asset_status`, `asset_tag`); the tier distribution is **14 / 31 / 41**, with existing tool names, schemas and confirm strings unchanged. On-disk manifests stay the source of truth; a rebuildable SQLite index and FTS5 Chinese/English full-text search cover name, tags and prompt, alongside statuses (active/archived/trashed), controlled tags and a provenance timeline. The read-only `print3d asset serve` web dashboard binds `127.0.0.1` only, validates `Host`, and projects detail responses to display fields only.
 - **Stability and security**: serialised SQLite migrations with atomic table creation, escaped `LIKE` wildcards, serialised index rebuilds, and bounded and validated browse cursors; the web detail API returns display fields only, the initial state JSON blocks script-tag injection, and read-only tool annotations are restored.
 - **Faster and fewer tokens**: hot Asset Hub searches benchmark 123–142× (default search 15.22 → 0.11 ms, short-term search 15.86 → 0.12 ms), broad FTS 10.06×; facets regress slightly from 12.19 to 13.26 ms. The five core asset files go from 1831 to 1511 lines (−17.48%); the asset tool-group wire payload goes from 3330 to 2571 chars and 793 to 641 tokens (−19.17%), and all 41 tool schemas go from 21,592 to 20,833 chars and 5,329 to 5,177 tokens.
-- **Docs and verification**: corrects `Cache-Control`, `Host` validation, `standard/all` tier counts and write descriptions. macOS full suite `1259 passed / 12 skipped`; `ruff check src` and `tools --check` pass. **Windows regression is still pending**; tag and publish only after it passes.
+- **Docs and verification**: corrects `Cache-Control`, `Host` validation, `standard/all` tier counts and write descriptions. macOS full suite `1259 passed / 12 skipped`; Windows 11 x64 regression ran `1200 passed / 71 skipped` without the Blender gate and `1218 passed / 53 skipped / 0 failed` with the Blender 5.3.0 gate; `ruff check src` and `tools --check` pass. The 8 first-round Windows failures were test-fixture environment issues (shebangs written without UTF-8 under cp936, Blender absent from PATH); the r2 test fixes made the suite green. The `probe_slots` fix found during the Windows regression is included in 1.0.0: Bambu's adapter now implements `filament_slots()` and returns a structured unavailable error instead of crashing or clearing manually configured slots; the macOS full suite was re-run afterwards with `1260 passed / 12 skipped`.
 - **Compatibility**: adds 7 `asset_*` tools; `standard` is 31 and `all` is 41 (0.9.1 was 14 / 28 / 34); existing tool names, schemas and confirm strings are unchanged. The npm launcher `print3d-mcp@1.0.0` pins `print3d==1.0.0`.
 
 <details>
@@ -322,17 +322,16 @@ uv sync --extra dev --extra cad
 - **A hosted multi-tenant modelling platform**: this is a single-user, self-hosted service; do not expose HTTP mode to the public internet.
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
-- **Hardware-verified Bambu LAN / PrusaLink**: Bambu LAN has been verified on a Bambu Lab A1 for connection, status, slicing and upload (starting the print is not yet verified); PrusaLink still has simulated tests only. The Snapmaker U1 remains the only target with a full verified print.
-- **A stable release**: `1.0.0` is a release candidate and will be published to GitHub Releases, PyPI and npm after the Windows regression passes; the latest published release is still `0.9.1`. Starting with 1.0 the project follows semantic versioning, so breaking changes only land in major versions — read the release notes before upgrading.
+- **Hardware-verified Bambu LAN / PrusaLink**: Bambu LAN has been verified on a Bambu Lab A1 for MQTT/TLS authentication, status, headless Bambu Studio slicing, FTPS upload and the send handshake; **the physical print is not yet complete** — A1 firmware rejects LAN start commands that do not come through Bambu Connect (`0500-4003`). `printer(action="probe_slots")` returns a structured unavailable error for Bambu without crashing or clearing manually configured slots, and `cancel` / `flow_calibrate` have not been hardware-verified; X1 / P1 are unverified. PrusaLink still has simulated tests only. The Snapmaker U1 remains the only target with a full verified print.
+- **A stable release**: `1.0.0` was released on 2026-12-30 on GitHub Releases, PyPI and npm. Starting with 1.0 the project follows semantic versioning, so breaking changes only land in major versions — read the release notes before upgrading.
 
 ## Version history
 
 Each release has its own tag and GitHub Release; published versions are never overwritten or moved. Pin the exact version for a fixed install. Release notes for every version are archived in [release-notes/](release-notes/README.md).
 
-`1.0.0` is still a release candidate: no tag exists and nothing has been published yet. It will enter this table once the Windows regression passes.
-
 | Version | Released | Install | Notes |
 | --- | --- | --- | --- |
+| 1.0.0 | 2026-12-30 | `print3d[cad]==1.0.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v1.0.0) |
 | 0.9.1 | 2026-12-22 | `print3d[cad]==0.9.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.9.1) |
 | 0.9.0 | 2026-12-22 | `print3d[cad]==0.9.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.9.0) |
 | 0.8.0 | 2026-12-21 | `print3d[cad]==0.8.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.8.0) |
