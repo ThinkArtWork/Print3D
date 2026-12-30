@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from ..assets import AssetStore, validate_asset_id
+from ..catalog import IMAGE_MIME
 from ..catalog_service import CatalogService
 from ..errors import InvalidArgument, NotFound, Print3DError
 from ..viewer import viewer_alias_path
@@ -29,6 +30,16 @@ _HTML_TYPE = "text/html; charset=utf-8"
 _PNG_TYPE = "image/png"
 _INITIAL_TOKEN = "__PRINT3D_INITIAL__"
 _INITIAL_LIMIT = 60
+_REFERENCE_ID_RE = re.compile(r"^r_[A-Za-z0-9_]{6,64}$")
+_REFERENCE_FIELDS = ("file", "prompt", "provider", "model", "size", "mime")
+_SLICE_FIELDS = (
+    "asset_id", "revision", "target", "printer_model", "ok", "duration_s", "error",
+    "material", "layer_height", "infill_density", "gcode", "estimated_seconds", "total_layers",
+)
+_PRINT_FIELDS = (
+    "printer_id", "slice_id", "asset_id", "revision", "started", "flow_calibrate",
+    "filename", "error", "error_code", "duration_seconds", "finished_at",
+)
 
 _TEMPLATE = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
 if _INITIAL_TOKEN not in _TEMPLATE:  # pragma: no cover - packaging guard
@@ -209,6 +220,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return _TEMPLATE.replace(_INITIAL_TOKEN, payload).encode("utf-8")
 
     def _send_thumbnail(self, asset_id: str, head_only: bool) -> None:
+        if asset_id.startswith("r_"):
+            self._send_reference_image(asset_id, head_only)
+            return
         validate_asset_id(asset_id)
         entity = self.dashboard.service.catalog.get(asset_id)
         revisions = ((entity or {}).get("meta") or {}).get("revisions") or []
@@ -220,6 +234,28 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         if candidate is None:
             raise NotFound(f"No cached preview for {asset_id}", hint="Run preview first (CLI or model_preview).")
         self._respond(200, _PNG_TYPE, candidate.read_bytes(), head_only=head_only, cache="no-cache")
+
+    def _send_reference_image(self, entity_id: str, head_only: bool) -> None:
+        if not _REFERENCE_ID_RE.fullmatch(entity_id):
+            raise InvalidArgument(
+                f"Invalid reference id: {entity_id!r}", hint="Reference ids look like r_<timestamp>_<suffix>."
+            )
+        entity = self.dashboard.service.catalog.get(entity_id)
+        if entity is None or entity.get("type") != "reference":
+            raise NotFound(f"Unknown reference image: {entity_id}", hint="Run asset_reindex to refresh the index.")
+        meta = entity.get("meta") or {}
+        file = meta.get("file")
+        if not isinstance(file, str) or not file or Path(file).name != file or "\\" in file or file in {".", ".."}:
+            raise NotFound(f"No image for reference {entity_id}", hint="Re-import the reference image.")
+        directory = self.dashboard.workspace.references_dir / entity_id
+        candidate = directory / file
+        mime = IMAGE_MIME.get(candidate.suffix.lower())
+        if (
+            mime is None or not candidate.is_file()
+            or candidate.resolve().parent != directory.resolve()
+        ):
+            raise NotFound(f"No image for reference {entity_id}", hint="Re-import the reference image.")
+        self._respond(200, mime, candidate.read_bytes(), head_only=head_only, cache="no-cache")
 
     def _cached_preview(self, asset_id: str, revision: str) -> Path | None:
         """Locate a cached PNG for the exact revision across preview writers; never render.
@@ -299,17 +335,25 @@ def _web_detail(service: CatalogService, entity_id: str) -> dict[str, Any]:
     data = service.detail(entity_id)
     entity = data["entity"]
     meta = entity.get("meta") or {}
-    revisions: list[dict[str, Any]] = []
-    for row in meta.get("revisions") or []:
-        if not isinstance(row, dict):
-            continue
-        item = {key: row[key] for key in ("revision", "created_at", "status", "prompt", "model", "modeler", "checks") if key in row}
-        if isinstance(item.get("checks"), dict):
-            item["checks"] = dict(list(item["checks"].items())[:4])
-        revisions.append(item)
+    entity_type = entity.get("type") or "model"
     slim = {key: entity[key] for key in ("id", "name", "status", "tags", "created_at", "updated_at", "type") if key in entity}
-    slim["meta"] = {"kind": meta.get("kind"), "revisions": revisions}
-    return {"entity": slim, "provenance": data["provenance"]}
+    if entity_type == "model":
+        revisions: list[dict[str, Any]] = []
+        for row in meta.get("revisions") or []:
+            if not isinstance(row, dict):
+                continue
+            item = {key: row[key] for key in ("revision", "created_at", "status", "prompt", "model", "modeler", "checks") if key in row}
+            if isinstance(item.get("checks"), dict):
+                item["checks"] = dict(list(item["checks"].items())[:4])
+            revisions.append(item)
+        slim["meta"] = {"kind": meta.get("kind"), "revisions": revisions}
+    else:
+        fields = {"reference": _REFERENCE_FIELDS, "slice": _SLICE_FIELDS, "print": _PRINT_FIELDS}.get(entity_type, ())
+        slim["meta"] = {key: meta.get(key) for key in ("kind", *fields) if key in meta}
+        for key in ("bytes", "sha256"):
+            if entity.get(key) is not None:
+                slim[key] = entity[key]
+    return {"entity": slim, "provenance": data["provenance"], "related": service.relations(entity_id)}
 
 
 def _query_first(query: str, key: str) -> str:

@@ -2,14 +2,15 @@
 
 [中文](MANUAL.md) · [English](MANUAL.en.md)
 
-> **Current version 1.0.1 (released 2026-12-30).** The install commands below are written for 1.0.1. The core package no longer forces a CAD dependency.
+> **Current version 1.1.0 (release candidate, 2026-12-30; not yet published).** The latest published version is 1.0.1; the install commands below are written for 1.1.0 — replace `1.1.0` with `1.0.1` until the release is published. The core package no longer forces a CAD dependency.
 
 > This is an operator's manual for users: from installation and MCP host wiring, through modelling, preview, slicing and sending a print, to where to look first when something goes wrong.
 >
-> - To get the project overview first: see "1.0.1 Dashboard thumbnail fix", "1.0.0 Asset Hub and stability hardening" and "Features" in the [README](../README.en.md).
+> - To get the project overview first: see "1.1.0 Asset Hub P2: reference images, slices and print records (release candidate)", "1.0.1 Dashboard thumbnail fix", "1.0.0 Asset Hub and stability hardening" and "Features" in the [README](../README.en.md).
 > - If you just want it running: use the agent install prompt in §1.2, or install manually per §1.3.
 > - Need every slicing parameter and printer field: see §8 and §9; troubleshooting is in §13.
 > - Looking for a model you made earlier, or want a dashboard: see §10, the Asset Hub.
+> - 1.1.0 (release candidate, 2026-12-30; not yet published): Asset Hub P2 — reference images, slices and print records join the same SQLite index and read-only dashboard, with type/status filtering, cross-record relation navigation and reference-image previews; `/api/search` and `/api/facets` gain `type`, and `/api/detail` adds `related` summaries. The MCP tool surface, parameters and confirmation strings are unchanged (core 14 / standard 31 / all 41); the index schema moves to v3 and migrates automatically. See "1.1.0 Asset Hub P2: reference images, slices and print records (release candidate)" in the [README](../README.en.md).
 > - 1.0.1 (released 2026-12-30): fixes Asset Hub dashboard thumbnails that never loaded because of the `hidden` + `loading="lazy"` conflict; assets with a preview now show it directly and fade it in once loaded, and keep the glyph fallback otherwise. The README showcase now includes the Asset Hub dashboard and the main battle tank split-exploded view. No tool-surface, schema or data-format changes; the Bambu Connect handoff is not part of this release. See "1.0.1 Dashboard thumbnail fix (released)" in the [README](../README.en.md).
 > - 1.0.0 (released 2026-12-30): adds the Asset Hub (7 `asset_*` tools, SQLite FTS5 Chinese/English search, statuses and controlled tags, a provenance timeline and a read-only web dashboard); the tier distribution becomes 14 / 31 / 41. Fixes migration concurrency, search, web security and tool annotations, and corrects documentation counts. See "1.0.0 Asset Hub and stability hardening (released)" in the [README](../README.en.md).
 > - 0.9.1 (released 2026-12-22; engine loop, on-demand context and 3MF mesh editing): `route.next.arguments` now carries the recommended engine and `model_write` uses that engine for a new asset when installed; `core` grows to 14 tools; instructions are generated per tier and trimmed; four 3MF tools (`mesh_inspect`, `mesh_compare`, `mesh_hole_resize`, `mesh_repair`) are added in `all`, with a new `networkx` dependency. See "Engine loop, on-demand context and 3MF mesh editing in 0.9.1 (released)" in the [README](../README.en.md).
@@ -21,8 +22,8 @@
 >
 > Commands below are written as `print3d`:
 >
-> - installed with `uv tool install "print3d==1.0.1"`: run it directly;
-> - one-off runs: use `uvx --python 3.11 --from "print3d==1.0.1" print3d ...`;
+> - installed with `uv tool install "print3d==1.1.0"`: run it directly;
+> - one-off runs: use `uvx --python 3.11 --from "print3d==1.1.0" print3d ...`;
 > - source development: from the repository root, replace `print3d` with `uv run print3d`.
 >
 > Only a source install needs the repository root; a PyPI install works from any directory.
@@ -76,11 +77,11 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the system and dependencies; if uv is missing, install it the official way; if Python is too old, tell me — do not change the system Python on your own.
-2. Run: uvx --python 3.11 --from "print3d==1.0.1" print3d init. Do not add [cad]; the core package carries no CAD dependency.
+2. Run: uvx --python 3.11 --from "print3d==1.1.0" print3d init. Do not add [cad]; the core package carries no CAD dependency.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the modelling engines, rendering, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed; if missing, only report it — do not download large files automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing.
-6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==1.0.1" print3d engines install build123d.
+6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==1.1.0" print3d engines install build123d.
 7. Do not ask for API keys; core features do not need one. Finally, give me a test prompt.
 ```
 
@@ -91,20 +92,20 @@ You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). No repository clone 
 One-off runs, without installing globally:
 
 ```bash
-uvx --python 3.11 --from "print3d==1.0.1" print3d init
-uvx --python 3.11 --from "print3d==1.0.1" print3d capabilities
+uvx --python 3.11 --from "print3d==1.1.0" print3d init
+uvx --python 3.11 --from "print3d==1.1.0" print3d capabilities
 ```
 
 The core package no longer forces a CAD dependency: the first run downloads only Python 3.11 (if missing) and the core dependencies. Parametric modelling and STEP feature measurement need a modelling engine; install it when you need it:
 
 ```bash
-uvx --python 3.11 --from "print3d==1.0.1" print3d engines install build123d
+uvx --python 3.11 --from "print3d==1.1.0" print3d engines install build123d
 ```
 
-That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==1.0.1` with `print3d[cad]==1.0.1`. Note that the `uvx` environment is temporary: when its cache is cleared or the spec changes, engines installed into it are not kept. For regular use, install it persistently instead:
+That installs build123d/OCP (about 250 MB) into the same uvx environment; `print3d engines` shows every engine's status, FreeCAD must be installed separately, and Sculta uses `print3d engines install sculta`. To get CAD in one step, replace `print3d==1.1.0` with `print3d[cad]==1.1.0`. Note that the `uvx` environment is temporary: when its cache is cleared or the spec changes, engines installed into it are not kept. For regular use, install it persistently instead:
 
 ```bash
-uv tool install "print3d==1.0.1"
+uv tool install "print3d==1.1.0"
 print3d init
 print3d capabilities
 print3d engines install build123d   # when you need parametric modelling
@@ -195,7 +196,7 @@ Add an entry to the host's MCP configuration:
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==1.0.1", "print3d", "serve", "--stdio"],
+      "args": ["--python", "3.11", "--from", "print3d==1.1.0", "print3d", "serve", "--stdio"],
       "env": {
         "PRINT3D_WORKSPACE": "/absolute/path/to/.print3d"
       }
@@ -207,7 +208,7 @@ Add an entry to the host's MCP configuration:
 Three things people trip over:
 
 - **The host must be able to find `command`**: either on `PATH` or as an absolute path. The host will not `cd` for you and will not expand `~`. On macOS `uvx` usually lives in `~/.local/bin`, which a GUI-launched host may not have on `PATH`; use the output of `command -v uvx` in that case. On Windows use the absolute path to `uvx.exe` and write backslashes as `\\` in JSON.
-- **The first start downloads Python and the core dependencies** (no longer the build123d/OCP CAD stack); how long that takes depends on your network and package mirror and may exceed the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==1.0.1" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses — that environment is temporary and the engine must be reinstalled if its cache is cleared. You can also warm it with `uv tool install "print3d==1.0.1"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`, and install engines into that persistent environment with `print3d engines install build123d`.
+- **The first start downloads Python and the core dependencies** (no longer the build123d/OCP CAD stack); how long that takes depends on your network and package mirror and may exceed the host's default timeout. When you need modelling, run `uvx --python 3.11 --from "print3d==1.1.0" print3d engines install build123d` with the same `--from` spec so the engine lands in the uvx environment the host uses — that environment is temporary and the engine must be reinstalled if its cache is cleared. You can also warm it with `uv tool install "print3d==1.1.0"`, then set `command` to `print3d` and `args` to `["serve", "--stdio"]`, and install engines into that persistent environment with `print3d engines install build123d`.
 - If you want the workspace to follow the project, point `PRINT3D_WORKSPACE` at the project's `.print3d`; otherwise `~/.print3d` is used (`%USERPROFILE%\.print3d` on Windows).
 
 ### 2.2 DSH
@@ -1132,12 +1133,14 @@ With multiple colours it de-duplicates by **physical toolhead**: multi-toolhead 
 
 ## 10. Asset Hub
 
-The more you build, the more "what was that bracket called again?" matters. The Asset Hub keeps every model in the workspace in a SQLite index (`<workspace>/catalog.db`) with full-text search, status/tag management and a read-only web dashboard. **The disk stays the source of truth** (§4): the index can be rebuilt from `assets/` at any time, and deleting `catalog.db` loses no models.
+The more you build, the more "what was that bracket called again?" matters. The Asset Hub keeps every model, reference image, slice and print record in the workspace in a SQLite index (`<workspace>/catalog.db`) with full-text search, status/tag management and a read-only web dashboard. **The disk stays the source of truth** (§4): the index can be rebuilt from `assets/`, `references/`, `slices/` and `jobs/` at any time, and deleting `catalog.db` loses no assets.
 
 ### 10.1 Index and automatic sync
 
 - Every operation that writes `asset.json` (modelling, building, renaming, status, tags…) syncs the index afterwards; an index failure is logged only and never blocks the main flow.
 - `asset_reindex` rebuilds everything, idempotently: broken manifests or invalid `asset_id` values are skipped and counted in `skipped`, deleted assets lose their rows; the dashboard also rebuilds once on startup.
+- Index scope: models (`assets/`, writable through governance) plus read-only derived records from references (`references/`), slices (`slices/`) and print jobs (`jobs/*/job.json` with `kind=print.send`). Derived records come from their own `meta.json` / `slice.json` / `job.json`; records with mismatched IDs, path escapes or unknown states are skipped and counted in `skipped`. Write tools and `asset_reindex` never touch those sources.
+- Relations: a reference links to its model by the revision's `reference` metadata (`reference_id` first, then `sha256`); a slice links to its model by `asset_id`; a print record links to its slice by `slice_id` and through it to the model. Relations are queryable from both sides and shown only in the dashboard drawer; no MCP tools or parameters are added.
 - Provenance records are append-only: when, which tool, which call touched which asset. `asset_status` / `asset_tag` / `asset_rename` record their own tool names; `model_write`, `generate`, `blender_scene`, `mesh_fit` and `model_split` also record their real source tool when adding a revision. Assets created before the hub shipped may have no provenance records — expected degradation; search still works.
 - The full-text index is FTS5 trigram over `asset_id`, name, tags and prompt; a complete valid asset ID goes straight to a primary-key exact lookup, and queries shorter than 3 characters fall back to LIKE (searching ID, name, tags and prompt only, never `meta` build logs). Chinese matches by substring.
 - Controlled writes (status, tags, rename) serialise read-modify-write under the same cross-process file lock as `AssetStore`, keeping manifest, index and provenance writes in the same order.
@@ -1169,10 +1172,11 @@ print3d asset --workspace /path/to/ws serve --port 9000  # --workspace belongs t
 
 - **Binds `127.0.0.1` only**: any other host is rejected outright; do not forward it to a LAN or the public internet.
 - **Read-only**: the page has no write entry point. Status, tags and names change through the MCP tools' confirmation flow (§10.2); the drawer's viewer button reuses the page `model_view` generated.
-- Features: search, status/tag filters, sorting, grid/list toggle, detail drawer (revision timeline + provenance). Thumbnails read only cached previews for the asset's latest revision (`cache/previews/`, matching `print3d preview` default names, MCP `model_preview` hash-suffixed names and Blender render subdirectories, preferring `iso` and never falling back to older revisions); the dashboard never renders models. Only loopback `Host` headers (`127.0.0.1` or `localhost`) are accepted, blocking DNS rebinding; page, API and viewer responses send `Cache-Control: no-store`, while thumbnails send `no-cache`, so refreshing after a preview re-render shows the new thumbnail immediately.
+- Features: search, type tabs (models / references / slices / print records), status/tag filters, sorting, grid/list toggle, detail drawer (revision timeline + provenance + related records). Reference cards and the drawer show the original image, served read-only by `/thumb/<reference_id>` (only indexed, valid reference records; path traversal and mismatched IDs are refused). Slices and print records have no preview: cards use a glyph placeholder and the drawer shows key metadata, failure reasons and clickable related records. Model thumbnails read only cached previews for the asset's latest revision (`cache/previews/`, matching `print3d preview` default names, MCP `model_preview` hash-suffixed names and Blender render subdirectories, preferring `iso` and never falling back to older revisions); the dashboard never renders models. Only loopback `Host` headers (`127.0.0.1` or `localhost`) are accepted, blocking DNS rebinding; page, API and viewer responses send `Cache-Control: no-store`, while thumbnails send `no-cache`, so refreshing after a preview re-render shows the new thumbnail immediately.
+- Dashboard API: `/api/search` accepts `type=model|reference|slice|print` (default `model`) and the matching `status` filter; `/api/facets` returns per-type counts under `types` plus the `status` distribution for the chosen type; `/api/detail` returns `entity`, `provenance` and `related` (related summaries omit `path` and bulky build logs). Invalid `type` or an unsupported `status` for that type returns 400 with the allowed values in the hint.
 - Rebuilds the index once on startup; serves GET/HEAD only (write methods get 405); Ctrl+C stops it.
 
-P1 covers model assets only; references, slices and print records come in later versions.
+P2 brings references, slices and print records into the index and dashboard; MCP tools, parameters and confirmation strings are unchanged, and the model write path is unchanged.
 
 ---
 
@@ -1545,7 +1549,7 @@ print3d serve --stdio --tier core
 - `standard` (31 tools): core plus assets, asset search and detail (`asset_list`, `asset_search`, `asset_detail`), previews, drawings, assembly, splitting, diff, likeness, recipes, route decisions (`route`), slice inspection and printer setup.
 - `all` (41 tools): the full surface (default), including `generate`, `mesh_fit`, the four 3MF mesh tools and asset management tools (`asset_reindex`, `asset_rename`, `asset_status`, `asset_tag`).
 
-These are the 1.0.1 (main branch) counts: 14 / 31 / 41; the 0.9.1 release has 14 / 28 / 34.
+These are the 1.1.0 (main branch) counts: 14 / 31 / 41; the 0.9.1 release has 14 / 28 / 34.
 
 Precedence: `--tier` > `PRINT3D_TOOL_TIER` > `config.server.tool_tier` > `all`. Filtered tools do not appear in `list_tools`; calls fail as unknown tools. Pre-0.4.0 names are not registered at all since 0.5.0.
 

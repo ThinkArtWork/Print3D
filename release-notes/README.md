@@ -4,6 +4,7 @@
 
 | 版本 | 发布说明 |
 | --- | --- |
+| 1.1.0（发布候选，未发布） | [RELEASE_NOTES_1.1.0.md](RELEASE_NOTES_1.1.0.md) |
 | 1.0.1 | [RELEASE_NOTES_1.0.1.md](RELEASE_NOTES_1.0.1.md) |
 | 1.0.0 | [RELEASE_NOTES_1.0.0.md](RELEASE_NOTES_1.0.0.md) |
 | 0.9.1 | [RELEASE_NOTES_0.9.1.md](RELEASE_NOTES_0.9.1.md) |

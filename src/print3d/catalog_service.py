@@ -9,12 +9,13 @@ Tags for writes are restricted to ``TAG_VOCABULARY`` (extend it in code only).
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from .assets import ASSET_ID_RE, AssetStore, validate_name
+from .assets import AssetStore, validate_name
 from .catalog import Catalog
 from .errors import InvalidArgument, NotFound
 from .filelock import exclusive
@@ -23,10 +24,18 @@ from .workspace import Workspace, atomic_write_text
 TAG_VOCABULARY = frozenset(
     {"功能件", "灯具", "收纳", "场景", "机械", "无人机", "桌面", "测试", "旧版"}
 )
+TYPES = ("model", "reference", "slice", "print")
 STATUSES = frozenset({"active", "archived", "trashed"})
+STATUS_BY_TYPE = {
+    "model": STATUSES,
+    "reference": frozenset({"active"}),
+    "slice": frozenset({"succeeded", "failed"}),
+    "print": frozenset({"queued", "running", "succeeded", "failed", "cancelled"}),
+}
 SORTS = ("updated_desc", "updated_asc", "name", "created_desc")
 MAX_LIMIT = 200
 MAX_OFFSET = 1_000_000
+_ENTITY_ID_RE = re.compile(r"^(?:a_[A-Za-z0-9_]{6,64}|r_[A-Za-z0-9_]{6,64}|s_[A-Za-z0-9_]{6,64}|j_[A-Za-z0-9_]{4,64})$")
 
 _ORDER_BY = {
     "updated_desc": "e.updated_at DESC, e.id DESC",
@@ -56,6 +65,12 @@ def _like_pattern(text: str) -> str:
     """Escape LIKE wildcards so a user query searches for its literal text."""
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+def _check_type(type_: str) -> str:
+    if type_ not in TYPES:
+        raise InvalidArgument(f"Unknown type: {type_!r}", hint=f"Types: {', '.join(TYPES)}.")
+    return type_
 
 
 class CatalogService:
@@ -93,12 +108,16 @@ class CatalogService:
                type_: str = "model", sort: str = "updated_desc", limit: int = 20,
                cursor: str | None = None) -> dict[str, Any]:
         """Compact search items (``id``, ``name``, ``status``, ``tags``, ``updated_at``, counts)."""
+        _check_type(type_)
         if sort not in _ORDER_BY:
             raise InvalidArgument(f"Unknown sort: {sort!r}", hint=f"Sorts: {', '.join(SORTS)}.")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
             raise InvalidArgument(f"limit must be an integer in 1..{MAX_LIMIT}", details={"limit": limit})
-        if status is not None and status not in STATUSES:
-            raise InvalidArgument(f"Unknown status: {status!r}", hint=f"Statuses: {', '.join(sorted(STATUSES))}.")
+        allowed_statuses = STATUS_BY_TYPE[type_]
+        if status is not None and status not in allowed_statuses:
+            raise InvalidArgument(
+                f"Unknown status: {status!r}", hint=f"Statuses: {', '.join(sorted(allowed_statuses))}."
+            )
         if isinstance(tags, str):
             raise InvalidArgument("tags must be a list of strings", hint='Pass tags=["灯具"], not tags="灯具".')
         try:
@@ -119,7 +138,7 @@ class CatalogService:
 
         text = (query or "").strip()
         like = _like_pattern(text)
-        if text and ASSET_ID_RE.fullmatch(text):
+        if text and _ENTITY_ID_RE.fullmatch(text):
             rows = self._fetch(["e.id = ?", *filters], [text, *args], sort, limit, offset)
         elif text and len(text) < 3:
             rows = self._fetch([_LIKE, *filters], [like] * 4 + args, sort, limit, offset)
@@ -171,6 +190,7 @@ class CatalogService:
 
     def facets(self, *, type_: str = "model") -> dict[str, Any]:
         """Sidebar counts: ``{"status": …, "tags": …, "types": …}`` (3 GROUP BYs, no N+1)."""
+        _check_type(type_)
         with self.catalog._lock:
             conn = self.catalog.connection
             status = {r["status"]: r["n"] for r in conn.execute(
@@ -182,6 +202,15 @@ class CatalogService:
             )}
             types = {r["type"]: r["n"] for r in conn.execute("SELECT type, COUNT(*) AS n FROM entity GROUP BY type")}
         return {"status": status, "tags": tags, "types": types}
+
+    def relations(self, entity_id: str) -> list[dict[str, Any]]:
+        """Entities linked to ``entity_id`` (both directions are stored by the indexer)."""
+        with self.catalog._lock:
+            rows = self.catalog.connection.execute(
+                f"SELECT {_COMPACT_COLS}, e.type, r.kind FROM relation r JOIN entity e ON e.id = r.to_id "
+                "WHERE r.from_id = ? ORDER BY e.type, e.updated_at DESC, e.id", (entity_id,)
+            ).fetchall()
+        return [{**self._compact(row), "type": row["type"], "relation": row["kind"]} for row in rows]
 
     def detail(self, entity_id: str) -> dict[str, Any]:
         """Entity (full ``meta.revisions``) plus provenance oldest first; NotFound if unknown."""
@@ -243,4 +272,4 @@ class CatalogService:
         return {"id": entity_id, "updated_at": manifest["updated_at"]}
 
 
-__all__ = ["MAX_LIMIT", "SORTS", "STATUSES", "TAG_VOCABULARY", "CatalogService"]
+__all__ = ["MAX_LIMIT", "SORTS", "STATUSES", "STATUS_BY_TYPE", "TAG_VOCABULARY", "TYPES", "CatalogService"]
