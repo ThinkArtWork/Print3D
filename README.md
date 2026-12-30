@@ -28,6 +28,22 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
       <br><sub>三层中式楼阁 · Blender 脚本 <a href="https://github.com/ThinkArtWork/Print3D/blob/main/docs/examples/build_temple.py"><code>build_temple.py</code></a> 生成 · Blender EEVEE 渲染</sub>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/asset-hub.png">
+        <img src="https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/asset-hub.png" alt="Asset Hub 资产看板：搜索、状态与标签筛选、模型预览与版本时间线" width="880">
+      </a>
+      <br><sub>资产平台 · <code>print3d asset serve</code> 只读 Web 看板（示例库）· 全文检索 / 状态与标签筛选 / 模型预览与版本时间线</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/tank-exploded.png">
+        <img src="https://raw.githubusercontent.com/ThinkArtWork/Print3D/main/docs/images/tank-exploded.png" alt="主战坦克分件爆炸图：12 个部件沿装配方向展开，含炮塔、炮管、履带与轮组" width="520">
+      </a>
+      <br><sub>爆炸图 · 主战坦克分件（Blender 脚本分件与渲染）· 12 个部件、9 处楔形插口，可逐块切片打印</sub>
+    </td>
+  </tr>
 </table>
 
 ## 功能
