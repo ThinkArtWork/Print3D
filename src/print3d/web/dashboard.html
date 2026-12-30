@@ -39,6 +39,8 @@ input,select{font:inherit;color:inherit}
 .searchbox kbd{position:absolute;right:10px;top:7px;padding:1px 7px;border-radius:5px;
   border:1px solid var(--border-strong);background:var(--surface-3);color:var(--text-3);
   font:11px var(--mono)}
+#lang-seg{margin-left:auto;flex:none}
+#lang-seg button{padding:5px 11px}
 
 /* shell: sidebar 248px + main */
 .shell{display:grid;grid-template-columns:248px 1fr;min-height:calc(100vh - 56px)}
@@ -219,31 +221,35 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><b>Print3D</b><span>Asset Hub · 资产看板</span></div>
+  <div class="brand"><b>Print3D</b><span data-i18n="brand.sub">Asset Hub · 资产看板</span></div>
   <div class="searchbox">
     <input id="q" type="search" placeholder="搜索名称 / ID / 标签 / prompt…"
-           autocomplete="off" aria-label="搜索资产">
+           autocomplete="off" aria-label="搜索资产" data-i18n-ph="search.ph" data-i18n-aria="search.aria">
     <kbd>/</kbd>
+  </div>
+  <div class="seg" id="lang-seg" role="group" aria-label="Language / 语言">
+    <button type="button" data-lang="zh" class="on">中文</button>
+    <button type="button" data-lang="en">English</button>
   </div>
 </header>
 
 <div class="shell">
   <aside class="sidebar">
     <section>
-      <h3 class="side-title">库</h3>
+      <h3 class="side-title" data-i18n="side.lib">库</h3>
       <nav id="lib">
-        <button class="lib-item on" data-type="model">全部<span class="n num" id="n-model"></span></button>
-        <button class="lib-item" data-type="reference">参考图<span class="n num" id="n-reference"></span></button>
-        <button class="lib-item" data-type="slice">切片<span class="n num" id="n-slice"></span></button>
-        <button class="lib-item" data-type="print">打印记录<span class="n num" id="n-print"></span></button>
+        <button class="lib-item on" data-type="model"><span data-i18n="lib.model">模型</span><span class="n num" id="n-model"></span></button>
+        <button class="lib-item" data-type="reference"><span data-i18n="lib.reference">参考图</span><span class="n num" id="n-reference"></span></button>
+        <button class="lib-item" data-type="slice"><span data-i18n="lib.slice">切片</span><span class="n num" id="n-slice"></span></button>
+        <button class="lib-item" data-type="print"><span data-i18n="lib.print">打印记录</span><span class="n num" id="n-print"></span></button>
       </nav>
     </section>
     <section>
-      <h3 class="side-title">状态</h3>
+      <h3 class="side-title" data-i18n="side.status">状态</h3>
       <div id="status-facets"></div>
     </section>
     <section>
-      <h3 class="side-title">标签</h3>
+      <h3 class="side-title" data-i18n="side.tags">标签</h3>
       <div id="tag-cloud" class="tag-cloud"></div>
     </section>
     <footer class="side-foot" id="index-info"></footer>
@@ -254,31 +260,31 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
       <span class="count num" id="count"></span>
       <div class="chips" id="chips"></div>
       <span class="spacer"></span>
-      <select id="sort" aria-label="排序">
-        <option value="updated_desc">最近更新</option>
-        <option value="updated_asc">最早更新</option>
-        <option value="name">名称 A→Z</option>
-        <option value="created_desc">最近创建</option>
+      <select id="sort" aria-label="排序" data-i18n-aria="sort.aria">
+        <option value="updated_desc" data-i18n="sort.updated_desc">最近更新</option>
+        <option value="updated_asc" data-i18n="sort.updated_asc">最早更新</option>
+        <option value="name" data-i18n="sort.name">名称 A→Z</option>
+        <option value="created_desc" data-i18n="sort.created_desc">最近创建</option>
       </select>
-      <div class="seg" id="view-seg" role="group" aria-label="视图">
-        <button data-view="grid" class="on">网格</button>
-        <button data-view="list">列表</button>
+      <div class="seg" id="view-seg" role="group" aria-label="视图" data-i18n-aria="view.aria">
+        <button data-view="grid" class="on" data-i18n="view.grid">网格</button>
+        <button data-view="list" data-i18n="view.list">列表</button>
       </div>
     </div>
     <div class="grid" id="grid"></div>
     <div class="empty" id="empty" hidden>
       <span id="empty-text">没有匹配的资产</span>
-      <div><button id="clear-filters">清除筛选</button></div>
+      <div><button id="clear-filters" data-i18n="action.clearFilters">清除筛选</button></div>
     </div>
-    <div class="more-wrap"><button id="more" hidden>加载更多</button></div>
+    <div class="more-wrap"><button id="more" hidden data-i18n="action.loadMore">加载更多</button></div>
   </main>
 </div>
 
 <div class="scrim" id="scrim"></div>
-<aside class="drawer" id="drawer" role="dialog" aria-label="资产详情" aria-hidden="true">
+<aside class="drawer" id="drawer" role="dialog" aria-label="资产详情" aria-hidden="true" data-i18n-aria="drawer.aria">
   <div class="drawer-head">
     <h2 id="drawer-name">…</h2>
-    <button class="close" id="drawer-close" aria-label="关闭">×</button>
+    <button class="close" id="drawer-close" aria-label="关闭" data-i18n-aria="action.close">×</button>
   </div>
   <div class="drawer-body" id="drawer-body"></div>
   <div class="drawer-actions" id="drawer-actions"></div>
@@ -286,15 +292,15 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 </aside>
 
 <div class="modal-backdrop" id="slice-modal" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-label="切片设置">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="切片设置" data-i18n-aria="slice.title">
     <div class="modal-head">
-      <h3>切片设置</h3>
-      <button class="icon-close" type="button" id="slice-modal-close" aria-label="关闭切片设置">×</button>
+      <h3 data-i18n="slice.title">切片设置</h3>
+      <button class="icon-close" type="button" id="slice-modal-close" aria-label="关闭切片设置" data-i18n-aria="slice.closeAria">×</button>
     </div>
     <div class="modal-body" id="slice-modal-body"></div>
     <div class="modal-foot">
-      <button class="btn-ghost" type="button" id="slice-cancel">取消</button>
-      <button class="btn-primary" type="button" id="slice-start" disabled>开始切片</button>
+      <button class="btn-ghost" type="button" id="slice-cancel" data-i18n="action.cancel">取消</button>
+      <button class="btn-primary" type="button" id="slice-start" disabled data-i18n="slice.start">开始切片</button>
     </div>
   </div>
 </div>
@@ -304,6 +310,143 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 <script>
 "use strict";
 const $ = (sel, el = document) => el.querySelector(sel);
+const LANG_KEY = "print3d.dashboard.lang";
+const MESSAGES = {
+  zh: {
+    "brand.sub": "Asset Hub · 资产看板",
+    "search.ph": "搜索名称 / ID / 标签 / prompt…", "search.aria": "搜索资产",
+    "side.lib": "库", "side.status": "状态", "side.tags": "标签",
+    "lib.all": "全部", "lib.model": "模型", "lib.reference": "参考图", "lib.slice": "切片", "lib.print": "打印记录",
+    "sort.aria": "排序", "sort.updated_desc": "最近更新", "sort.updated_asc": "最早更新", "sort.name": "名称 A→Z", "sort.created_desc": "最近创建",
+    "view.aria": "视图", "view.grid": "网格", "view.list": "列表",
+    "action.clearFilters": "清除筛选", "action.loadMore": "加载更多", "action.close": "关闭", "action.cancel": "取消",
+    "action.openViewer": "打开查看器", "action.export": "导出", "action.slice": "切片",
+    "action.exportTitle": "导出最新可用版本（STL / STEP / 3MF）",
+    "action.sliceTitle": "设置切片参数后开始切片，结果进入「切片」模块",
+    "action.viewOriginal": "查看原图", "action.openSourceModel": "打开源模型",
+    "action.viewSlice": "查看切片", "action.viewPrint": "查看打印记录",
+    "drawer.aria": "资产详情",
+    "noun.model": "个模型", "noun.reference": "张参考图", "noun.slice": "个切片", "noun.print": "条打印记录",
+    "empty.model": "没有匹配的模型资产", "empty.reference": "没有匹配的参考图", "empty.slice": "没有匹配的切片", "empty.print": "没有匹配的打印记录",
+    "status.active": "活跃", "status.archived": "已归档", "status.trashed": "回收站",
+    "status.succeeded": "成功", "status.failed": "失败", "status.running": "进行中", "status.queued": "排队中", "status.cancelled": "已取消",
+    "type.model": "模型", "type.reference": "参考图", "type.slice": "切片", "type.print": "打印记录",
+    "card.versions": "{n} 个版本",
+    "chip.keyword": "关键词：{q}", "chip.remove": "移除筛选",
+    "tag.empty": "暂无标签", "index.info": "已索引 {items} 项 · {tags} 个标签",
+    "time.minSec": "{m} 分 {s} 秒", "time.sec": "{s} 秒",
+    "field.status": "状态", "field.type": "类型", "field.revisions": "版本数", "field.created": "创建", "field.updated": "更新",
+    "field.tags": "标签", "field.provider": "提供方", "field.model": "模型", "field.size": "尺寸", "field.sizeBytes": "大小",
+    "field.sourceModel": "源模型", "field.revision": "版本", "field.target": "目标", "field.printer": "打印机",
+    "field.material": "材料", "field.layerHeight": "层高", "field.infill": "填充", "field.duration": "耗时", "field.estimated": "预估",
+    "field.slice": "切片", "field.started": "立即启动", "field.filename": "文件名", "field.finished": "结束", "field.time": "时间",
+    "common.yes": "是", "common.no": "否",
+    "sec.overview": "概览", "sec.timeline": "版本时间线", "sec.provenance": "出处", "sec.error": "错误", "sec.related": "关联",
+    "timeline.empty": "尚无版本", "prov.empty": "无出处记录", "prov.tool": "工具", "prov.session": "会话",
+    "related.empty": "暂无关联记录",
+    "export.chooseFormat": "选择导出格式", "export.version": "版本 {rev}", "export.busy": "导出中…", "export.started": "已开始下载 {name}",
+    "fmt.stlDesc": "通用三角网格，所有切片器可用", "fmt.stepDesc": "CAD 实体模型，适合 CAD 软件继续编辑",
+    "fmt.stepMissing": "当前版本无 STEP 文件", "fmt.3mfDesc": "标准 3MF 网格封装（有缓存缩略图时内嵌）",
+    "slice.title": "切片设置", "slice.closeAria": "关闭切片设置", "slice.start": "开始切片", "slice.submitting": "提交中…",
+    "slice.loading": "正在读取切片目标与预设参数…",
+    "slice.noTargets": "没有就绪的切片目标，暂时无法切片。",
+    "slice.noTargetsHint": "请在 config.json 的 targets 中配置切片器路径、打印机型号与预设后重试。",
+    "slice.busy": "切片中…", "slice.busyTarget": "切片中 · {target}…", "slice.doneNotice": "切片完成，已进入「切片」模块",
+    "job.fallback": "切片{state}",
+    "sp.target": "切片目标",
+    "sp.material": "材料", "sp.layer_height": "层高 (mm)", "sp.infill_density": "填充密度 (%)", "sp.infill": "填充图案",
+    "sp.walls": "壁层数", "sp.top_shells": "顶层数", "sp.bottom_shells": "底层数", "sp.nozzle_temp": "喷嘴温度 (°C)",
+    "sp.bed_temp": "热床温度 (°C)", "sp.build_plate": "热床板类型",
+    "sp.followPreset": "跟随预设", "sp.presetWith": "跟随预设（{val}）", "sp.presetVal": "{val}（预设）",
+    "sp.bedInfo": "成型尺寸 {w} × {d} mm · 切片器 {slicer}", "sp.slicerInfo": "切片器 {slicer}",
+    "sp.hint": "留空的参数沿用所选切片预设。选择材料会自动带入推荐喷嘴与热床温度（单独填写的温度优先）。",
+    "sp.prusaWarn": "当前目标为 PrusaSlicer，仅应用 .ini 预设，以上参数覆盖不会写入生效；如需修改请编辑对应 .ini 预设。",
+  },
+  en: {
+    "brand.sub": "Asset Hub",
+    "search.ph": "Search name / ID / tag / prompt…", "search.aria": "Search assets",
+    "side.lib": "Library", "side.status": "Status", "side.tags": "Tags",
+    "lib.all": "All", "lib.model": "Models", "lib.reference": "References", "lib.slice": "Slices", "lib.print": "Print Jobs",
+    "sort.aria": "Sort by", "sort.updated_desc": "Recently updated", "sort.updated_asc": "Oldest updated", "sort.name": "Name A→Z", "sort.created_desc": "Newest created",
+    "view.aria": "View", "view.grid": "Grid", "view.list": "List",
+    "action.clearFilters": "Clear filters", "action.loadMore": "Load more", "action.close": "Close", "action.cancel": "Cancel",
+    "action.openViewer": "Open Viewer", "action.export": "Export", "action.slice": "Slice",
+    "action.exportTitle": "Export latest usable revision (STL / STEP / 3MF)",
+    "action.sliceTitle": "Configure slicing parameters and start slicing; results land in Slices",
+    "action.viewOriginal": "View Original", "action.openSourceModel": "Open Source Model",
+    "action.viewSlice": "View Slice", "action.viewPrint": "View Print Job",
+    "drawer.aria": "Asset details",
+    "noun.model": "models", "noun.reference": "references", "noun.slice": "slices", "noun.print": "print jobs",
+    "empty.model": "No matching model assets", "empty.reference": "No matching reference images", "empty.slice": "No matching slices", "empty.print": "No matching print jobs",
+    "status.active": "Active", "status.archived": "Archived", "status.trashed": "Trashed",
+    "status.succeeded": "Succeeded", "status.failed": "Failed", "status.running": "Running", "status.queued": "Queued", "status.cancelled": "Cancelled",
+    "type.model": "Model", "type.reference": "Reference", "type.slice": "Slice", "type.print": "Print Job",
+    "card.versions": "{n} rev.",
+    "chip.keyword": "Keyword: {q}", "chip.remove": "Remove filter",
+    "tag.empty": "No tags yet", "index.info": "{items} items indexed · {tags} tags",
+    "time.minSec": "{m} min {s} s", "time.sec": "{s} s",
+    "field.status": "Status", "field.type": "Type", "field.revisions": "Revisions", "field.created": "Created", "field.updated": "Updated",
+    "field.tags": "Tags", "field.provider": "Provider", "field.model": "Model", "field.size": "Size", "field.sizeBytes": "File Size",
+    "field.sourceModel": "Source Model", "field.revision": "Revision", "field.target": "Target", "field.printer": "Printer",
+    "field.material": "Material", "field.layerHeight": "Layer Height", "field.infill": "Infill", "field.duration": "Duration", "field.estimated": "Estimated",
+    "field.slice": "Slice", "field.started": "Start Now", "field.filename": "Filename", "field.finished": "Finished", "field.time": "Time",
+    "common.yes": "Yes", "common.no": "No",
+    "sec.overview": "Overview", "sec.timeline": "Revision Timeline", "sec.provenance": "Provenance", "sec.error": "Error", "sec.related": "Related",
+    "timeline.empty": "No revisions yet", "prov.empty": "No provenance records", "prov.tool": "Tool", "prov.session": "Session",
+    "related.empty": "No related records",
+    "export.chooseFormat": "Choose export format", "export.version": "Revision {rev}", "export.busy": "Exporting…", "export.started": "Downloading {name}",
+    "fmt.stlDesc": "Universal triangle mesh for every slicer", "fmt.stepDesc": "CAD solid model for further CAD editing",
+    "fmt.stepMissing": "No STEP file in this version", "fmt.3mfDesc": "Standard 3MF mesh package (embeds cached thumbnail when available)",
+    "slice.title": "Slice Settings", "slice.closeAria": "Close slice settings", "slice.start": "Start Slicing", "slice.submitting": "Submitting…",
+    "slice.loading": "Loading slice targets and preset defaults…",
+    "slice.noTargets": "No ready slicing target is available right now.",
+    "slice.noTargetsHint": "Configure slicer path, printer model and presets under targets in config.json, then retry.",
+    "slice.busy": "Slicing…", "slice.busyTarget": "Slicing · {target}…", "slice.doneNotice": "Slicing finished — opened in the Slices module",
+    "job.fallback": "Slice {state}",
+    "sp.target": "Slice Target",
+    "sp.material": "Material", "sp.layer_height": "Layer Height (mm)", "sp.infill_density": "Infill Density (%)", "sp.infill": "Infill Pattern",
+    "sp.walls": "Wall Loops", "sp.top_shells": "Top Shells", "sp.bottom_shells": "Bottom Shells", "sp.nozzle_temp": "Nozzle Temp (°C)",
+    "sp.bed_temp": "Bed Temp (°C)", "sp.build_plate": "Build Plate",
+    "sp.followPreset": "Keep preset", "sp.presetWith": "Preset ({val})", "sp.presetVal": "{val} (preset)",
+    "sp.bedInfo": "Build volume {w} × {d} mm · Slicer: {slicer}", "sp.slicerInfo": "Slicer: {slicer}",
+    "sp.hint": "Blank fields keep the selected preset values. Choosing a material applies recommended nozzle and bed temperatures (explicit temperatures take priority).",
+    "sp.prusaWarn": "This target uses PrusaSlicer, which applies .ini profiles only: the overrides above are not written. Edit the .ini profile to change them.",
+  },
+};
+function initialLang() {
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved === "zh" || saved === "en") return saved;
+  } catch { /* storage unavailable */ }
+  return (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+let lang = initialLang();
+function t(key, params) {
+  let s = (MESSAGES[lang] && MESSAGES[lang][key]) || MESSAGES.zh[key] || key;
+  if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
+  return s;
+}
+const statusLabel = (s) => t(`status.${s}`) === `status.${s}` ? (s || "") : t(`status.${s}`);
+function applyStaticI18n() {
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    if (el.id === "slice-start" && sliceSubmitBusy) return;
+    el.textContent = t(el.dataset.i18n);
+  });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  document.querySelectorAll("[data-i18n-aria]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
+  for (const b of document.querySelectorAll("#lang-seg button")) b.classList.toggle("on", b.dataset.lang === lang);
+}
+function setLang(next, persist = true) {
+  if ((next !== "zh" && next !== "en") || next === lang) return;
+  lang = next;
+  if (persist) { try { localStorage.setItem(LANG_KEY, lang); } catch { /* ignore */ } }
+  applyStaticI18n();
+  render();
+  renderFacets();
+  if (drawerId && lastDrawerData && $("#drawer").classList.contains("open")) renderDrawer(lastDrawerData, true);
+  if (!$("#slice-modal").hidden && sliceModalAsset && $("#sp-target")) updateSliceTargetUI();
+}
 const state = {
   q: "", tags: [], status: null, type: "model", sort: "updated_desc",
   limit: 60, cursor: null, nextCursor: null, items: [], facets: null, view: "grid",
@@ -327,17 +470,17 @@ const GLYPH_PREFIX = [
   ["storage", "organizer"], ["box", "organizer"], ["garden", "terrain"], ["scene", "terrain"],
   ["terrain", "terrain"], ["landscape", "terrain"], ["dragon", "dragon"],
 ];
-const STATUS_LABEL = {
-  active: "活跃", archived: "已归档", trashed: "回收站",
-  succeeded: "成功", failed: "失败", running: "进行中", queued: "排队中", cancelled: "已取消",
-};
 const TYPE_META = {
-  model: { noun: "个模型", empty: "没有匹配的模型资产" },
-  reference: { noun: "张参考图", empty: "没有匹配的参考图" },
-  slice: { noun: "个切片", empty: "没有匹配的切片" },
-  print: { noun: "条打印记录", empty: "没有匹配的打印记录" },
+  model: { noun: "noun.model", empty: "empty.model" },
+  reference: { noun: "noun.reference", empty: "empty.reference" },
+  slice: { noun: "noun.slice", empty: "empty.slice" },
+  print: { noun: "noun.print", empty: "empty.print" },
 };
-const RELATED_LABEL = { reference: "参考图", slice: "切片", print: "打印记录", model: "模型" };
+const typeMeta = (type) => {
+  const m = TYPE_META[type] || TYPE_META.model;
+  return { noun: t(m.noun), empty: t(m.empty) };
+};
+const RELATED_LABEL = { reference: "type.reference", slice: "type.slice", print: "type.print", model: "type.model" };
 const TERMINAL_JOB_STATES = new Set(["succeeded", "failed", "cancelled"]);
 function glyphKey(name) {
   const n = (name || "").toLowerCase();
@@ -364,7 +507,7 @@ const fmtBytes = (n) => typeof n === "number"
 const fmtDuration = (s) => {
   if (typeof s !== "number") return "—";
   const total = Math.round(s);
-  return total >= 60 ? `${Math.floor(total / 60)} 分 ${total % 60} 秒` : `${total} 秒`;
+  return total >= 60 ? t("time.minSec", { m: Math.floor(total / 60), s: total % 60 }) : t("time.sec", { s: total });
 };
 function showToast(message, isError) {
   const toast = $("#toast");
@@ -379,7 +522,7 @@ async function responseError(res) {
   try {
     const err = (await res.json()).error || {};
     message = err.message || message;
-    if (err.hint) message += `（${err.hint}）`;
+    if (err.hint) message += lang === "zh" ? `（${err.hint}）` : ` (${err.hint})`;
   } catch { /* keep status */ }
   return message;
 }
@@ -422,11 +565,11 @@ function searchURL() {
   return "/api/search?" + p;
 }
 function cardHTML(item) {
-  const tags = (item.tags || []).slice(0, 3).map((t) => `<span class="mini-tag">${esc(t)}</span>`).join("");
-  const versions = item.id.startsWith("a_") ? `<span class="num">· ${item.revisions} 个版本</span>` : "";
+  const tags = (item.tags || []).slice(0, 3).map((tag) => `<span class="mini-tag">${esc(tag)}</span>`).join("");
+  const versions = item.id.startsWith("a_") ? `<span class="num">· ${esc(t("card.versions", { n: item.revisions }))}</span>` : "";
   return `<article class="card" tabindex="0" data-id="${esc(item.id)}" role="button" aria-label="${esc(item.name)}">`
     + `${thumbHTML(item, hasImage(item.type || state.type))}<div class="card-body"><div class="card-name" title="${esc(item.name)}">${esc(item.name)}</div>`
-    + `<div class="status-line"><span class="dot ${esc(item.status)}"></span>${esc(STATUS_LABEL[item.status] || item.status)}`
+    + `<div class="status-line"><span class="dot ${esc(item.status)}"></span>${esc(statusLabel(item.status))}`
     + `${versions}</div>`
     + `${tags ? `<div class="card-tags">${tags}</div>` : ""}<div class="card-meta num">${esc(shortDate(item.updated_at))}</div></div></article>`;
 }
@@ -435,7 +578,7 @@ function renderView() {
   for (const b of $("#view-seg").querySelectorAll("button")) b.classList.toggle("on", b.dataset.view === state.view);
 }
 function render() {
-  const meta = TYPE_META[state.type] || TYPE_META.model;
+  const meta = typeMeta(state.type);
   $("#grid").innerHTML = state.items.map(cardHTML).join("");
   renderView();
   $("#count").textContent = `${state.items.length} ${meta.noun}`;
@@ -446,32 +589,32 @@ function render() {
 }
 function renderChips() {
   const chips = [];
-  if (state.q) chips.push({ k: "q", label: `关键词：${state.q}` });
-  if (state.status) chips.push({ k: "status", label: STATUS_LABEL[state.status] || state.status });
+  if (state.q) chips.push({ k: "q", label: t("chip.keyword", { q: state.q }) });
+  if (state.status) chips.push({ k: "status", label: statusLabel(state.status) });
   for (const tag of state.tags) chips.push({ k: `tag:${tag}`, label: `#${tag}` });
   $("#chips").innerHTML = chips.map((c) =>
-    `<span class="chip">${esc(c.label)}<button data-k="${esc(c.k)}" aria-label="移除筛选">×</button></span>`
+    `<span class="chip">${esc(c.label)}<button data-k="${esc(c.k)}" aria-label="${esc(t("chip.remove"))}">×</button></span>`
   ).join("");
 }
 function renderFacets() {
   const facets = state.facets;
   if (!facets) return;
   const total = Object.values(facets.status).reduce((a, b) => a + b, 0);
-  $("#status-facets").innerHTML = `<button class="facet-item${state.status ? "" : " on"}" data-status="">全部<span class="n num">${total}</span></button>`
+  $("#status-facets").innerHTML = `<button class="facet-item${state.status ? "" : " on"}" data-status="">${esc(t("lib.all"))}<span class="n num">${total}</span></button>`
     + Object.entries(facets.status).map(([s, n]) =>
       `<button class="facet-item${state.status === s ? " on" : ""}" data-status="${esc(s)}">`
-      + `<span class="dot ${esc(s)}"></span>${esc(STATUS_LABEL[s] || s)}<span class="n num">${n}</span></button>`
+      + `<span class="dot ${esc(s)}"></span>${esc(statusLabel(s))}<span class="n num">${n}</span></button>`
     ).join("");
   const tagNames = Object.keys(facets.tags).sort();
   $("#tag-cloud").innerHTML = tagNames.length ? tagNames.map((tag) =>
     `<button class="tag-btn${state.tags.includes(tag) ? " on" : ""}" data-tag="${esc(tag)}">#${esc(tag)}<span class="n num">${facets.tags[tag]}</span></button>`
-  ).join("") : '<span class="pill">暂无标签</span>';
+  ).join("") : `<span class="pill">${esc(t("tag.empty"))}</span>`;
   for (const type of Object.keys(TYPE_META)) $(`#n-${type}`).textContent = facets.types[type] ?? 0;
   const totalEntries = Object.values(facets.types).reduce((a, b) => a + b, 0);
-  $("#index-info").textContent = `已索引 ${totalEntries} 项 · ${tagNames.length} 个标签`;
+  $("#index-info").textContent = t("index.info", { items: totalEntries, tags: tagNames.length });
 }
 
-let drawerId = null, drawerSeq = 0;
+let drawerId = null, drawerSeq = 0, lastDrawerData = null;
 async function openDrawer(id) {
   drawerId = id;
   const seq = ++drawerSeq;
@@ -486,7 +629,7 @@ async function openDrawer(id) {
   } catch (err) { if (seq === drawerSeq) showError(err.message); }
 }
 function closeDrawer() {
-  drawerSeq++; drawerId = null;
+  drawerSeq++; drawerId = null; lastDrawerData = null;
   closeExportMenu();
   closeSliceModal();
   $("#drawer").classList.remove("open");
@@ -495,66 +638,70 @@ function closeDrawer() {
   history.replaceState(null, "", location.pathname);
 }
 function infoRows(entity, meta, type) {
-  const base = [["ID", entity.id, 1], ["状态", STATUS_LABEL[entity.status] || entity.status], ["类型", meta.kind || type]];
+  const typeText = ["model", "reference", "slice", "print"].includes(meta.kind)
+    ? t(`type.${meta.kind}`) : (meta.kind || t(`type.${type}`));
+  const base = [["ID", entity.id, 1], [t("field.status"), statusLabel(entity.status)], [t("field.type"), typeText]];
   if (type === "model") {
-    return [base[0], base[1], ["版本数", String((meta.revisions || []).length), 1], base[2],
-      ["创建", shortDate(entity.created_at), 1], ["更新", shortDate(entity.updated_at), 1],
-      ["标签", (entity.tags || []).map((t) => "#" + t).join(" ") || "—"]];
+    return [base[0], base[1], [t("field.revisions"), String((meta.revisions || []).length), 1], base[2],
+      [t("field.created"), shortDate(entity.created_at), 1], [t("field.updated"), shortDate(entity.updated_at), 1],
+      [t("field.tags"), (entity.tags || []).map((tag) => "#" + tag).join(" ") || "—"]];
   }
-  const rows = [...base, ["创建", shortDate(entity.created_at), 1], ["更新", shortDate(entity.updated_at), 1]];
+  const rows = [...base, [t("field.created"), shortDate(entity.created_at), 1], [t("field.updated"), shortDate(entity.updated_at), 1]];
   if (type === "reference") {
-    rows.push(["提供方", meta.provider || "—"], ["模型", meta.model || "—"], ["尺寸", meta.size || "—"],
-      ["大小", fmtBytes(entity.bytes), 1], ["Prompt", meta.prompt || "—"]);
+    rows.push([t("field.provider"), meta.provider || "—"], [t("field.model"), meta.model || "—"], [t("field.size"), meta.size || "—"],
+      [t("field.sizeBytes"), fmtBytes(entity.bytes), 1], ["Prompt", meta.prompt || "—"]);
   } else if (type === "slice") {
     const gcode = meta.gcode || {};
-    rows.push(["源模型", meta.asset_id || "—", 1], ["版本", meta.revision || "—", 1], ["目标", meta.target || "—"],
-      ["打印机", meta.printer_model || "—"], ["材料", meta.material || "—"],
-      ["层高", meta.layer_height == null ? "—" : `${meta.layer_height} mm`, 1],
-      ["填充", meta.infill_density == null ? "—" : `${meta.infill_density}%`, 1],
-      ["耗时", fmtDuration(meta.duration_s), 1], ["预估", fmtDuration(meta.estimated_seconds), 1],
+    rows.push([t("field.sourceModel"), meta.asset_id || "—", 1], [t("field.revision"), meta.revision || "—", 1], [t("field.target"), meta.target || "—"],
+      [t("field.printer"), meta.printer_model || "—"], [t("field.material"), meta.material || "—"],
+      [t("field.layerHeight"), meta.layer_height == null ? "—" : `${meta.layer_height} mm`, 1],
+      [t("field.infill"), meta.infill_density == null ? "—" : `${meta.infill_density}%`, 1],
+      [t("field.duration"), fmtDuration(meta.duration_s), 1], [t("field.estimated"), fmtDuration(meta.estimated_seconds), 1],
       ["G-code", gcode.file ? `${gcode.file} · ${fmtBytes(gcode.bytes)}` : "—", 1]);
   } else {
-    rows.push(["打印机", meta.printer_id || "—"], ["源模型", meta.asset_id || "—", 1],
-      ["切片", meta.slice_id || "—", 1], ["立即启动", meta.started ? "是" : "否"],
-      ["文件名", meta.filename || "—", 1], ["耗时", fmtDuration(meta.duration_seconds), 1],
-      ["结束", shortDate(meta.finished_at) || "—", 1]);
+    rows.push([t("field.printer"), meta.printer_id || "—"], [t("field.sourceModel"), meta.asset_id || "—", 1],
+      [t("field.slice"), meta.slice_id || "—", 1], [t("field.started"), meta.started ? t("common.yes") : t("common.no")],
+      [t("field.filename"), meta.filename || "—", 1], [t("field.duration"), fmtDuration(meta.duration_seconds), 1],
+      [t("field.finished"), shortDate(meta.finished_at) || "—", 1]);
   }
   return rows;
 }
 function relatedHTML(related) {
-  if (!related.length) return '<div class="empty-card">暂无关联记录</div>';
+  if (!related.length) return `<div class="empty-card">${esc(t("related.empty"))}</div>`;
   return `<div class="rel-list">${related.map((r) =>
     `<button class="rel-row" data-open-id="${esc(r.id)}" title="${esc(r.name)}">`
     + `<span class="dot ${esc(r.status)}"></span><span class="rel-name">${esc(r.name)}</span>`
-    + `<span class="rel-type">${esc(RELATED_LABEL[r.type] || r.type)} · ${esc(STATUS_LABEL[r.status] || r.status)}</span></button>`
+    + `<span class="rel-type">${esc(RELATED_LABEL[r.type] ? t(RELATED_LABEL[r.type]) : r.type)} · ${esc(statusLabel(r.status))}</span></button>`
   ).join("")}</div>`;
 }
 function actionsHTML(entity, type, related) {
+  const id = esc(entity.id || "");
   if (type === "model") {
-    return `<a class="btn-primary" href="/viewer/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">打开查看器</a>`
-      + `<button class="btn-ghost" type="button" data-model-action="export" data-id="${esc(entity.id || "")}" title="导出最新可用版本（STL / STEP / 3MF）">导出</button>`
-      + `<button class="btn-ghost" type="button" data-model-action="slice" data-id="${esc(entity.id || "")}" title="设置切片参数后开始切片，结果进入「切片」模块">切片</button>`;
+    return `<a class="btn-primary" href="/viewer/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">${esc(t("action.openViewer"))}</a>`
+      + `<button class="btn-ghost" type="button" data-model-action="export" data-id="${id}" title="${esc(t("action.exportTitle"))}">${esc(t("action.export"))}</button>`
+      + `<button class="btn-ghost" type="button" data-model-action="slice" data-id="${id}" title="${esc(t("action.sliceTitle"))}">${esc(t("action.slice"))}</button>`;
   }
   const actions = [];
   if (type === "reference") {
-    actions.push(`<a class="btn-primary" href="/thumb/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">查看原图</a>`);
+    actions.push(`<a class="btn-primary" href="/thumb/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">${esc(t("action.viewOriginal"))}</a>`);
   }
   const model = related.find((r) => r.type === "model");
-  if (model) actions.push(`<button class="btn-primary" data-open-id="${esc(model.id)}">打开源模型</button>`);
+  if (model) actions.push(`<button class="btn-primary" data-open-id="${esc(model.id)}">${esc(t("action.openSourceModel"))}</button>`);
   if (type === "print") {
     const slice = related.find((r) => r.type === "slice");
-    if (slice) actions.push(`<button class="btn-ghost" data-open-id="${esc(slice.id)}">查看切片</button>`);
+    if (slice) actions.push(`<button class="btn-ghost" data-open-id="${esc(slice.id)}">${esc(t("action.viewSlice"))}</button>`);
   } else {
     const print = related.find((r) => r.type === "print");
-    if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">查看打印记录</button>`);
+    if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">${esc(t("action.viewPrint"))}</button>`);
   }
   return actions.join("");
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function jobErrorText(job) {
   const err = job.error && typeof job.error === "object" ? job.error : { message: job.error };
-  const base = err.message || job.message || `切片${STATUS_LABEL[job.state] || job.state || "失败"}`;
-  return err.hint ? `${base}（${err.hint}）` : base;
+  const stateText = statusLabel(job.state) || job.state || t("status.failed");
+  const base = err.message || job.message || t("job.fallback", { state: stateText });
+  return err.hint ? (lang === "zh" ? `${base}（${err.hint}）` : `${base} (${err.hint})`) : base;
 }
 async function waitSliceJob(jobId) {
   let failures = 0;
@@ -579,15 +726,15 @@ function toggleExportMenu() {
   const pop = $("#export-pop");
   if (!pop.hidden) { closeExportMenu(); return; }
   const formats = [
-    { id: "stl", ext: "STL", desc: "通用三角网格，所有切片器可用" },
-    { id: "step", ext: "STEP", desc: "CAD 实体模型，适合 CAD 软件继续编辑" },
-    { id: "3mf", ext: "3MF", desc: "标准 3MF 网格封装（有缓存缩略图时内嵌）" },
+    { id: "stl", ext: "STL", desc: t("fmt.stlDesc") },
+    { id: "step", ext: "STEP", desc: t("fmt.stepDesc") },
+    { id: "3mf", ext: "3MF", desc: t("fmt.3mfDesc") },
   ];
-  pop.innerHTML = `<div class="pop-head"><span>选择导出格式</span>`
-    + `<span class="pop-sub num">${esc(drawerExportRevision ? "版本 " + drawerExportRevision : "")}</span></div>`
+  pop.innerHTML = `<div class="pop-head"><span>${esc(t("export.chooseFormat"))}</span>`
+    + `<span class="pop-sub num">${esc(drawerExportRevision ? t("export.version", { rev: drawerExportRevision }) : "")}</span></div>`
     + formats.map((f) => {
       const ok = drawerExportFormats.includes(f.id);
-      const desc = f.id === "step" && !ok ? "当前版本无 STEP 文件" : f.desc;
+      const desc = f.id === "step" && !ok ? t("fmt.stepMissing") : f.desc;
       return `<button type="button" class="fmt-item" data-export-fmt="${f.id}"${ok ? "" : " disabled"}>`
         + `<span class="fmt-ext">${f.ext}</span><span class="fmt-desc">${esc(desc)}</span></button>`;
     }).join("");
@@ -595,8 +742,7 @@ function toggleExportMenu() {
 }
 async function exportModel(id, format, btn) {
   if (btn.dataset.busy === "1") return;
-  const label = btn.textContent;
-  btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = "导出中…";
+  btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = t("export.busy");
   try {
     const res = await fetch("/api/export", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, format }),
@@ -611,11 +757,11 @@ async function exportModel(id, format, btn) {
     const a = document.createElement("a");
     a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showNotice(`已开始下载 ${filename}`);
+    showNotice(t("export.started", { name: filename }));
   } catch (err) {
     showError(err.message);
   } finally {
-    if (btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; }
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = t("action.export"); delete btn.dataset.busy; }
   }
 }
 async function showSliceModule(sliceId) {
@@ -629,35 +775,34 @@ async function showSliceModule(sliceId) {
   if (sliceId) await openDrawer(sliceId);
 }
 async function runSliceJob(started, btn) {
-  const label = btn ? btn.textContent : "切片";
   if (btn && btn.isConnected) {
     btn.dataset.busy = "1"; btn.disabled = true;
-    btn.textContent = started.target ? `切片中 · ${started.target}…` : "切片中…";
+    btn.textContent = started.target ? t("slice.busyTarget", { target: started.target }) : t("slice.busy");
   }
   try {
     const job = await waitSliceJob(started.job_id);
     if (job.state !== "succeeded") throw new Error(jobErrorText(job));
-    showNotice("切片完成，已进入「切片」模块");
+    showNotice(t("slice.doneNotice"));
     await showSliceModule(started.slice_id);
   } catch (err) {
     showError(err.message);
   } finally {
-    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; }
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = t("action.slice"); delete btn.dataset.busy; }
   }
 }
 
 /* Slice parameter settings modal: empty fields keep preset values. */
 const SLICE_FIELDS = [
-  { key: "material", label: "材料", kind: "material" },
-  { key: "layer_height", label: "层高 (mm)", min: 0.05, max: 1, step: "any" },
-  { key: "infill_density", label: "填充密度 (%)", min: 0, max: 100, step: "any" },
-  { key: "infill", label: "填充图案", kind: "infill" },
-  { key: "walls", label: "壁层数", min: 1, max: 10, step: 1 },
-  { key: "top_shells", label: "顶层数", min: 1, max: 20, step: 1 },
-  { key: "bottom_shells", label: "底层数", min: 1, max: 20, step: 1 },
-  { key: "nozzle_temp", label: "喷嘴温度 (°C)", min: 150, max: 350, step: 1 },
-  { key: "bed_temp", label: "热床温度 (°C)", min: 0, max: 150, step: 1 },
-  { key: "build_plate", label: "热床板类型", kind: "plate" },
+  { key: "material", label: "sp.material", kind: "material" },
+  { key: "layer_height", label: "sp.layer_height", min: 0.05, max: 1, step: "any" },
+  { key: "infill_density", label: "sp.infill_density", min: 0, max: 100, step: "any" },
+  { key: "infill", label: "sp.infill", kind: "infill" },
+  { key: "walls", label: "sp.walls", min: 1, max: 10, step: 1 },
+  { key: "top_shells", label: "sp.top_shells", min: 1, max: 20, step: 1 },
+  { key: "bottom_shells", label: "sp.bottom_shells", min: 1, max: 20, step: 1 },
+  { key: "nozzle_temp", label: "sp.nozzle_temp", min: 150, max: 350, step: 1 },
+  { key: "bed_temp", label: "sp.bed_temp", min: 0, max: 150, step: 1 },
+  { key: "build_plate", label: "sp.build_plate", kind: "plate" },
 ];
 let sliceModalAsset = null, sliceSubmitBusy = false, sliceModalData = null;
 function closeSliceModal() {
@@ -668,8 +813,8 @@ async function openSliceModal(id) {
   closeExportMenu();
   sliceModalAsset = id; sliceSubmitBusy = false;
   $("#slice-modal").hidden = false;
-  $("#slice-modal-body").innerHTML = '<div class="empty-card">正在读取切片目标与预设参数…</div>';
-  $("#slice-start").disabled = true; $("#slice-start").textContent = "开始切片";
+  $("#slice-modal-body").innerHTML = `<div class="empty-card">${esc(t("slice.loading"))}</div>`;
+  $("#slice-start").disabled = true; $("#slice-start").textContent = t("slice.start");
   try {
     const data = await fetchJSON("/api/slice/options");
     if (sliceModalAsset !== id) return;
@@ -681,6 +826,7 @@ async function openSliceModal(id) {
   }
 }
 function sliceFieldHTML(spec, data) {
+  const label = `<label for="sp-${spec.key}" data-i18n="${spec.label}">${esc(t(spec.label))}</label>`;
   if (spec.kind) {
     let opts = [];
     if (spec.kind === "material") {
@@ -690,39 +836,39 @@ function sliceFieldHTML(spec, data) {
     } else {
       opts = (data.build_plates || []).map((b) => `<option value="${esc(b.id)}">${esc(b.label)}</option>`);
     }
-    return `<div class="field"><label for="sp-${spec.key}">${spec.label}</label>`
-      + `<select id="sp-${spec.key}" data-sp-field="${spec.key}"><option value="">跟随预设</option>${opts.join("")}</select></div>`;
+    return `<div class="field">${label}`
+      + `<select id="sp-${spec.key}" data-sp-field="${spec.key}"><option value="">${esc(t("sp.followPreset"))}</option>${opts.join("")}</select></div>`;
   }
-  return `<div class="field"><label for="sp-${spec.key}">${spec.label}</label>`
+  return `<div class="field">${label}`
     + `<input id="sp-${spec.key}" type="number" data-sp-field="${spec.key}" min="${spec.min}" max="${spec.max}" step="${spec.step}"></div>`;
 }
 function renderSliceForm() {
   const data = sliceModalData || {};
-  const targets = (data.targets || []).filter((t) => t.ready);
+  const targets = (data.targets || []).filter((item) => item.ready);
   $("#slice-start").disabled = true;
   if (!targets.length) {
-    const problems = (data.targets || []).flatMap((t) => t.problems || []).slice(0, 3);
-    $("#slice-modal-body").innerHTML = '<div class="empty-card error-card">没有就绪的切片目标，暂时无法切片。'
-      + (problems.length ? `<br>${esc(problems.join("；"))}` : "")
-      + '<br>请在 config.json 的 targets 中配置切片器路径、打印机型号与预设后重试。</div>';
+    const problems = (data.targets || []).flatMap((item) => item.problems || []).slice(0, 3);
+    $("#slice-modal-body").innerHTML = `<div class="empty-card error-card">${esc(t("slice.noTargets"))}`
+      + (problems.length ? `<br>${esc(problems.join(lang === "zh" ? "；" : "; "))}` : "")
+      + `<br>${esc(t("slice.noTargetsHint"))}</div>`;
     return;
   }
   $("#slice-modal-body").innerHTML = `<form id="slice-form">`
-    + `<div class="field"><label for="sp-target">切片目标</label><select id="sp-target">`
-    + targets.map((t) => `<option value="${esc(t.name)}">${esc(t.name)} · ${esc(t.printer_model)}</option>`).join("")
+    + `<div class="field"><label for="sp-target" data-i18n="sp.target">${esc(t("sp.target"))}</label><select id="sp-target">`
+    + targets.map((item) => `<option value="${esc(item.name)}">${esc(item.name)} · ${esc(item.printer_model)}</option>`).join("")
     + `</select><span class="form-hint" id="sp-target-info"></span></div>`
     + `<div class="form-grid">${SLICE_FIELDS.map((s) => sliceFieldHTML(s, data)).join("")}</div>`
-    + `<div class="form-hint">留空的参数沿用所选切片预设。选择材料会自动带入推荐喷嘴与热床温度（单独填写的温度优先）。</div>`
-    + `<div class="form-warn" id="sp-prusa-warn" hidden>当前目标为 PrusaSlicer，仅应用 .ini 预设，以上参数覆盖不会写入生效；如需修改请编辑对应 .ini 预设。</div>`
+    + `<div class="form-hint" data-i18n="sp.hint">${esc(t("sp.hint"))}</div>`
+    + `<div class="form-warn" id="sp-prusa-warn" data-i18n="sp.prusaWarn" hidden>${esc(t("sp.prusaWarn"))}</div>`
     + `</form>`;
   $("#sp-target").addEventListener("change", updateSliceTargetUI);
   $("#slice-form").addEventListener("submit", (e) => { e.preventDefault(); submitSlice(); });
   updateSliceTargetUI();
 }
 function updateSliceTargetUI() {
-  const targets = ((sliceModalData && sliceModalData.targets) || []).filter((t) => t.ready);
+  const targets = ((sliceModalData && sliceModalData.targets) || []).filter((item) => item.ready);
   const sel = $("#sp-target");
-  const chosen = targets.find((t) => t.name === (sel && sel.value)) || targets[0];
+  const chosen = targets.find((item) => item.name === (sel && sel.value)) || targets[0];
   if (!chosen) return;
   const defs = chosen.defaults || {};
   for (const spec of SLICE_FIELDS) {
@@ -731,15 +877,16 @@ function updateSliceTargetUI() {
     const val = defs[spec.key];
     if (spec.kind) {
       const first = el.options[0];
-      first.textContent = val != null && val !== "" ? `跟随预设（${val}）` : "跟随预设";
+      first.textContent = val != null && val !== "" ? t("sp.presetWith", { val }) : t("sp.followPreset");
     } else {
-      el.placeholder = val != null ? `${val}（预设）` : "跟随预设";
+      el.placeholder = val != null ? t("sp.presetVal", { val }) : t("sp.followPreset");
     }
   }
   $("#sp-target-info").textContent = chosen.bed_mm
-    ? `成型尺寸 ${chosen.bed_mm[0]} × ${chosen.bed_mm[1]} mm · 切片器 ${chosen.slicer}` : `切片器 ${chosen.slicer}`;
+    ? t("sp.bedInfo", { w: chosen.bed_mm[0], d: chosen.bed_mm[1], slicer: chosen.slicer })
+    : t("sp.slicerInfo", { slicer: chosen.slicer });
   $("#sp-prusa-warn").hidden = chosen.overrides_supported !== false;
-  $("#slice-start").disabled = false;
+  if (!sliceSubmitBusy) $("#slice-start").disabled = false;
 }
 async function submitSlice() {
   if (!sliceModalAsset || sliceSubmitBusy) return;
@@ -757,7 +904,7 @@ async function submitSlice() {
   const id = sliceModalAsset;
   sliceSubmitBusy = true;
   const startBtn = $("#slice-start");
-  startBtn.disabled = true; startBtn.textContent = "提交中…";
+  startBtn.disabled = true; startBtn.textContent = t("slice.submitting");
   try {
     const res = await fetch("/api/slice", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -772,12 +919,13 @@ async function submitSlice() {
     showError(err.message);
   } finally {
     sliceSubmitBusy = false;
-    startBtn.textContent = "开始切片";
+    startBtn.textContent = t("slice.start");
     if (sliceModalAsset) startBtn.disabled = false;
   }
 }
-function renderDrawer(data) {
+function renderDrawer(data, keepScroll = false) {
   closeExportMenu();
+  lastDrawerData = data;
   const entity = data.entity || {}, meta = entity.meta || {}, type = entity.type || "model";
   drawerExportFormats = Array.isArray(meta.export_formats) ? meta.export_formats : [];
   drawerExportRevision = meta.export_revision || "";
@@ -786,7 +934,7 @@ function renderDrawer(data) {
   const rows = infoRows(entity, meta, type);
   const sections = [];
   if (hasImage(type)) sections.push(`<section>${thumbHTML(entity, true)}</section>`);
-  sections.push(`<section><h3 class="sec-title">概览</h3><dl class="meta-grid">${rows.map(([k, v, m]) =>
+  sections.push(`<section><h3 class="sec-title" data-i18n="sec.overview">${esc(t("sec.overview"))}</h3><dl class="meta-grid">${rows.map(([k, v, m]) =>
     `<dt>${esc(k)}</dt><dd${m ? ' class="mono"' : ""}>${esc(v == null || v === "" ? "—" : v)}</dd>`).join("")}</dl></section>`);
   if (type === "model") {
     const tl = revisions.length ? `<ol class="timeline">${[...revisions].reverse().map((rev) => {
@@ -795,20 +943,21 @@ function renderDrawer(data) {
       return `<li><span class="rev">${esc(rev.revision)}</span><span class="when num">${esc(shortDate(rev.created_at))}</span>`
         + `${rev.prompt ? `<p class="prompt">${esc(rev.prompt)}</p>` : ""}<p class="sub">${esc(rev.model || "")}`
         + `${rev.modeler ? " · " + esc(rev.modeler) : ""}${line ? `<br>${esc(line)}` : ""}</p></li>`;
-    }).join("")}</ol>` : '<div class="empty-card">尚无版本</div>';
+    }).join("")}</ol>` : `<div class="empty-card">${esc(t("timeline.empty"))}</div>`;
     const prov = (data.provenance || []).map((p) => {
-      const fields = [["工具", p.source_tool], ["Job", p.job_id], ["会话", p.session_label], ["Provider", p.provider],
-        ["模型", p.model], ["Prompt", p.prompt], ["时间", shortDate(p.recorded_at)]].filter(([, v]) => v);
+      const fields = [[t("prov.tool"), p.source_tool], ["Job", p.job_id], [t("prov.session"), p.session_label], ["Provider", p.provider],
+        [t("field.model"), p.model], ["Prompt", p.prompt], [t("field.time"), shortDate(p.recorded_at)]].filter(([, v]) => v);
       return `<div class="prov-card">${fields.map(([k, v]) => `<div class="row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("")}</div>`;
-    }).join("") || '<div class="empty-card">无出处记录</div>';
-    sections.push(`<section><h3 class="sec-title">版本时间线</h3>${tl}</section>`);
-    sections.push(`<section><h3 class="sec-title">出处</h3>${prov}</section>`);
+    }).join("") || `<div class="empty-card">${esc(t("prov.empty"))}</div>`;
+    sections.push(`<section><h3 class="sec-title" data-i18n="sec.timeline">${esc(t("sec.timeline"))}</h3>${tl}</section>`);
+    sections.push(`<section><h3 class="sec-title" data-i18n="sec.provenance">${esc(t("sec.provenance"))}</h3>${prov}</section>`);
   } else if (meta.error) {
-    sections.push(`<section><h3 class="sec-title">错误</h3><div class="empty-card error-card">${esc(meta.error)}</div></section>`);
+    sections.push(`<section><h3 class="sec-title" data-i18n="sec.error">${esc(t("sec.error"))}</h3><div class="empty-card error-card">${esc(meta.error)}</div></section>`);
   }
-  sections.push(`<section><h3 class="sec-title">关联</h3>${relatedHTML(related)}</section>`);
-  $("#drawer-body").innerHTML = sections.join("");
-  $("#drawer-body").scrollTop = 0;
+  sections.push(`<section><h3 class="sec-title" data-i18n="sec.related">${esc(t("sec.related"))}</h3>${relatedHTML(related)}</section>`);
+  const body = $("#drawer-body"), prevScroll = body.scrollTop;
+  body.innerHTML = sections.join("");
+  body.scrollTop = keepScroll ? prevScroll : 0;
   const actions = actionsHTML(entity, type, related);
   $("#drawer-actions").innerHTML = actions;
   $("#drawer-actions").hidden = !actions;
@@ -896,6 +1045,13 @@ $("#slice-modal-close").addEventListener("click", closeSliceModal);
 $("#slice-cancel").addEventListener("click", closeSliceModal);
 $("#slice-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeSliceModal(); });
 $("#slice-start").addEventListener("click", submitSlice);
+$("#lang-seg").addEventListener("click", (event) => {
+  const btn = event.target.closest("button[data-lang]");
+  if (btn) setLang(btn.dataset.lang);
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === LANG_KEY && (event.newValue === "zh" || event.newValue === "en")) setLang(event.newValue, false);
+});
 document.addEventListener("keydown", (event) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
   if (event.key === "/" && !typing) { event.preventDefault(); $("#q").focus(); }
@@ -914,6 +1070,7 @@ document.addEventListener("keydown", (event) => {
     state.nextCursor = initial.search.next_cursor ?? null;
     state.facets = initial.facets || null;
   }
+  applyStaticI18n();
   render(); renderFacets();
   if (!initial) { load(); loadFacets(); }
   const wanted = new URLSearchParams(location.search).get("drawer");
