@@ -132,8 +132,8 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 .drawer-head{display:flex;align-items:center;gap:10px;padding:16px 18px;
   border-bottom:1px solid var(--border)}
 .drawer-head h2{margin:0;font-size:16px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.drawer-head .close{font-size:20px;color:var(--text-3);padding:2px 8px;border-radius:var(--r-sm)}
-.drawer-head .close:hover{background:var(--surface-2);color:var(--text)}
+.drawer-head .close,.icon-close{font-size:20px;color:var(--text-3);padding:2px 8px;border-radius:var(--r-sm)}
+.drawer-head .close:hover,.icon-close:hover{background:var(--surface-2);color:var(--text)}
 .drawer-body{flex:1;overflow-y:auto;padding:16px 18px 20px;display:flex;flex-direction:column;gap:18px}
 .sec-title{margin:0 0 8px;font-size:11px;font-weight:600;letter-spacing:.12em;
   text-transform:uppercase;color:var(--text-3)}
@@ -171,7 +171,38 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 .btn-primary:hover{filter:brightness(1.08)}
 .btn-ghost{border:1px solid var(--border-strong);color:var(--text-2);background:var(--surface-2)}
 .btn-ghost:hover{color:var(--text)}
-.btn-ghost:disabled{opacity:.45;cursor:not-allowed}
+.btn-ghost:disabled,.btn-primary:disabled{opacity:.45;cursor:not-allowed}
+
+/* export format popover & slice settings modal */
+.drawer-pop{position:absolute;left:18px;right:18px;bottom:72px;z-index:45;padding:12px 14px;
+  background:var(--surface-2);border:1px solid var(--border-strong);border-radius:var(--r-lg);box-shadow:var(--shadow)}
+.pop-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;
+  font-size:12px;font-weight:600;color:var(--text)}
+.pop-sub{font:11px var(--mono);color:var(--text-3);font-weight:400}
+.fmt-item{display:flex;align-items:center;gap:12px;width:100%;padding:10px;border-radius:var(--r-md);
+  background:var(--surface);border:1px solid var(--border);text-align:left;margin-bottom:6px}
+.fmt-item:last-child{margin-bottom:0}
+.fmt-item:hover:not(:disabled){border-color:var(--accent)}
+.fmt-item:disabled{opacity:.42;cursor:not-allowed}
+.fmt-ext{font:600 12px var(--mono);color:var(--accent);width:36px;flex:none}
+.fmt-desc{font-size:12.5px;color:var(--text-2);flex:1}
+.modal-backdrop{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.62);
+  display:flex;align-items:center;justify-content:center;padding:20px}
+.modal{width:min(560px,100%);max-height:88vh;display:flex;flex-direction:column;background:var(--surface);
+  border:1px solid var(--border-strong);border-radius:var(--r-lg);box-shadow:var(--shadow)}
+.modal-head{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--border)}
+.modal-head h3{margin:0;font-size:15px;flex:1}
+.modal-body{padding:14px 18px;overflow-y:auto}
+#slice-form{display:flex;flex-direction:column;gap:12px}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px}
+.field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text-2)}
+.field input,.field select{width:100%;height:34px;padding:0 9px;border-radius:var(--r-sm);
+  border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);outline:none}
+.field input:focus,.field select:focus{border-color:var(--accent)}
+.form-hint{font-size:12px;color:var(--text-3);line-height:1.5}
+.form-warn{font-size:12px;color:var(--warn);line-height:1.5}
+.modal-foot{display:flex;gap:10px;padding:12px 18px;border-top:1px solid var(--border)}
+.modal-foot button{flex:1;padding:8px 0;border-radius:var(--r-md);font-weight:600;font-size:13px}
 
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:60;
   max-width:min(680px,90vw);padding:9px 18px;border-radius:var(--r-md);background:var(--surface-3);
@@ -251,7 +282,22 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
   </div>
   <div class="drawer-body" id="drawer-body"></div>
   <div class="drawer-actions" id="drawer-actions"></div>
+  <div class="drawer-pop" id="export-pop" hidden></div>
 </aside>
+
+<div class="modal-backdrop" id="slice-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="切片设置">
+    <div class="modal-head">
+      <h3>切片设置</h3>
+      <button class="icon-close" type="button" id="slice-modal-close" aria-label="关闭切片设置">×</button>
+    </div>
+    <div class="modal-body" id="slice-modal-body"></div>
+    <div class="modal-foot">
+      <button class="btn-ghost" type="button" id="slice-cancel">取消</button>
+      <button class="btn-primary" type="button" id="slice-start" disabled>开始切片</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast" hidden></div>
 
 <script>window.__INITIAL__ = __PRINT3D_INITIAL__;</script>
@@ -312,7 +358,7 @@ function glyphSVG(name, id) {
 }
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const shortDate = (v) => String(v ?? "").replace("T", " ").slice(0, 16);
-const hasImage = (type) => type === "model" || type === "reference";
+const hasImage = (type) => type === "model" || type === "reference" || type === "slice";
 const fmtBytes = (n) => typeof n === "number"
   ? (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`) : "—";
 const fmtDuration = (s) => {
@@ -379,7 +425,7 @@ function cardHTML(item) {
   const tags = (item.tags || []).slice(0, 3).map((t) => `<span class="mini-tag">${esc(t)}</span>`).join("");
   const versions = item.id.startsWith("a_") ? `<span class="num">· ${item.revisions} 个版本</span>` : "";
   return `<article class="card" tabindex="0" data-id="${esc(item.id)}" role="button" aria-label="${esc(item.name)}">`
-    + `${thumbHTML(item, hasImage(state.type))}<div class="card-body"><div class="card-name" title="${esc(item.name)}">${esc(item.name)}</div>`
+    + `${thumbHTML(item, hasImage(item.type || state.type))}<div class="card-body"><div class="card-name" title="${esc(item.name)}">${esc(item.name)}</div>`
     + `<div class="status-line"><span class="dot ${esc(item.status)}"></span>${esc(STATUS_LABEL[item.status] || item.status)}`
     + `${versions}</div>`
     + `${tags ? `<div class="card-tags">${tags}</div>` : ""}<div class="card-meta num">${esc(shortDate(item.updated_at))}</div></div></article>`;
@@ -441,6 +487,8 @@ async function openDrawer(id) {
 }
 function closeDrawer() {
   drawerSeq++; drawerId = null;
+  closeExportMenu();
+  closeSliceModal();
   $("#drawer").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
   $("#scrim").classList.remove("open");
@@ -484,8 +532,8 @@ function relatedHTML(related) {
 function actionsHTML(entity, type, related) {
   if (type === "model") {
     return `<a class="btn-primary" href="/viewer/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">打开查看器</a>`
-      + `<button class="btn-ghost" type="button" data-model-action="export" data-id="${esc(entity.id || "")}" title="下载最新版本的 STL 文件">导出</button>`
-      + `<button class="btn-ghost" type="button" data-model-action="slice" data-id="${esc(entity.id || "")}" title="用本机配置的切片器切片，结果进入「切片」模块">切片</button>`;
+      + `<button class="btn-ghost" type="button" data-model-action="export" data-id="${esc(entity.id || "")}" title="导出最新可用版本（STL / STEP / 3MF）">导出</button>`
+      + `<button class="btn-ghost" type="button" data-model-action="slice" data-id="${esc(entity.id || "")}" title="设置切片参数后开始切片，结果进入「切片」模块">切片</button>`;
   }
   const actions = [];
   if (type === "reference") {
@@ -522,18 +570,42 @@ async function waitSliceJob(jobId) {
     await sleep(1000);
   }
 }
-async function exportModel(id, btn) {
+let drawerExportFormats = [], drawerExportRevision = "";
+function closeExportMenu() {
+  const pop = $("#export-pop");
+  pop.hidden = true; pop.innerHTML = "";
+}
+function toggleExportMenu() {
+  const pop = $("#export-pop");
+  if (!pop.hidden) { closeExportMenu(); return; }
+  const formats = [
+    { id: "stl", ext: "STL", desc: "通用三角网格，所有切片器可用" },
+    { id: "step", ext: "STEP", desc: "CAD 实体模型，适合 CAD 软件继续编辑" },
+    { id: "3mf", ext: "3MF", desc: "标准 3MF 网格封装（有缓存缩略图时内嵌）" },
+  ];
+  pop.innerHTML = `<div class="pop-head"><span>选择导出格式</span>`
+    + `<span class="pop-sub num">${esc(drawerExportRevision ? "版本 " + drawerExportRevision : "")}</span></div>`
+    + formats.map((f) => {
+      const ok = drawerExportFormats.includes(f.id);
+      const desc = f.id === "step" && !ok ? "当前版本无 STEP 文件" : f.desc;
+      return `<button type="button" class="fmt-item" data-export-fmt="${f.id}"${ok ? "" : " disabled"}>`
+        + `<span class="fmt-ext">${f.ext}</span><span class="fmt-desc">${esc(desc)}</span></button>`;
+    }).join("");
+  pop.hidden = false;
+}
+async function exportModel(id, format, btn) {
+  if (btn.dataset.busy === "1") return;
   const label = btn.textContent;
-  btn.disabled = true; btn.textContent = "导出中…";
+  btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = "导出中…";
   try {
     const res = await fetch("/api/export", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, format }),
     });
     if (!res.ok) throw new Error(await responseError(res));
     const blob = await res.blob();
     const disposition = res.headers.get("Content-Disposition") || "";
     const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-    let filename = "model.stl";
+    let filename = `model.${format}`;
     if (match) { try { filename = decodeURIComponent(match[1]); } catch { /* keep fallback */ } }
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -543,7 +615,7 @@ async function exportModel(id, btn) {
   } catch (err) {
     showError(err.message);
   } finally {
-    if (btn.isConnected) { btn.disabled = false; btn.textContent = label; }
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; }
   }
 }
 async function showSliceModule(sliceId) {
@@ -556,17 +628,13 @@ async function showSliceModule(sliceId) {
   await Promise.all([loadFacets(), load()]);
   if (sliceId) await openDrawer(sliceId);
 }
-async function sliceModel(id, btn) {
-  if (btn.dataset.busy === "1") return;
-  const label = btn.textContent;
-  btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = "切片中…";
+async function runSliceJob(started, btn) {
+  const label = btn ? btn.textContent : "切片";
+  if (btn && btn.isConnected) {
+    btn.dataset.busy = "1"; btn.disabled = true;
+    btn.textContent = started.target ? `切片中 · ${started.target}…` : "切片中…";
+  }
   try {
-    const res = await fetch("/api/slice", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
-    });
-    if (!res.ok) throw new Error(await responseError(res));
-    const started = await res.json();
-    if (started.target) btn.textContent = `切片中 · ${started.target}…`;
     const job = await waitSliceJob(started.job_id);
     if (job.state !== "succeeded") throw new Error(jobErrorText(job));
     showNotice("切片完成，已进入「切片」模块");
@@ -574,11 +642,145 @@ async function sliceModel(id, btn) {
   } catch (err) {
     showError(err.message);
   } finally {
-    if (btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; }
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; }
+  }
+}
+
+/* Slice parameter settings modal: empty fields keep preset values. */
+const SLICE_FIELDS = [
+  { key: "material", label: "材料", kind: "material" },
+  { key: "layer_height", label: "层高 (mm)", min: 0.05, max: 1, step: "any" },
+  { key: "infill_density", label: "填充密度 (%)", min: 0, max: 100, step: "any" },
+  { key: "infill", label: "填充图案", kind: "infill" },
+  { key: "walls", label: "壁层数", min: 1, max: 10, step: 1 },
+  { key: "top_shells", label: "顶层数", min: 1, max: 20, step: 1 },
+  { key: "bottom_shells", label: "底层数", min: 1, max: 20, step: 1 },
+  { key: "nozzle_temp", label: "喷嘴温度 (°C)", min: 150, max: 350, step: 1 },
+  { key: "bed_temp", label: "热床温度 (°C)", min: 0, max: 150, step: 1 },
+  { key: "build_plate", label: "热床板类型", kind: "plate" },
+];
+let sliceModalAsset = null, sliceSubmitBusy = false, sliceModalData = null;
+function closeSliceModal() {
+  sliceModalAsset = null;
+  $("#slice-modal").hidden = true;
+}
+async function openSliceModal(id) {
+  closeExportMenu();
+  sliceModalAsset = id; sliceSubmitBusy = false;
+  $("#slice-modal").hidden = false;
+  $("#slice-modal-body").innerHTML = '<div class="empty-card">正在读取切片目标与预设参数…</div>';
+  $("#slice-start").disabled = true; $("#slice-start").textContent = "开始切片";
+  try {
+    const data = await fetchJSON("/api/slice/options");
+    if (sliceModalAsset !== id) return;
+    sliceModalData = data;
+    renderSliceForm();
+  } catch (err) {
+    if (sliceModalAsset !== id) return;
+    $("#slice-modal-body").innerHTML = `<div class="empty-card error-card">${esc(err.message)}</div>`;
+  }
+}
+function sliceFieldHTML(spec, data) {
+  if (spec.kind) {
+    let opts = [];
+    if (spec.kind === "material") {
+      opts = (data.materials || []).map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`);
+    } else if (spec.kind === "infill") {
+      opts = (data.infill_patterns || []).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`);
+    } else {
+      opts = (data.build_plates || []).map((b) => `<option value="${esc(b.id)}">${esc(b.label)}</option>`);
+    }
+    return `<div class="field"><label for="sp-${spec.key}">${spec.label}</label>`
+      + `<select id="sp-${spec.key}" data-sp-field="${spec.key}"><option value="">跟随预设</option>${opts.join("")}</select></div>`;
+  }
+  return `<div class="field"><label for="sp-${spec.key}">${spec.label}</label>`
+    + `<input id="sp-${spec.key}" type="number" data-sp-field="${spec.key}" min="${spec.min}" max="${spec.max}" step="${spec.step}"></div>`;
+}
+function renderSliceForm() {
+  const data = sliceModalData || {};
+  const targets = (data.targets || []).filter((t) => t.ready);
+  $("#slice-start").disabled = true;
+  if (!targets.length) {
+    const problems = (data.targets || []).flatMap((t) => t.problems || []).slice(0, 3);
+    $("#slice-modal-body").innerHTML = '<div class="empty-card error-card">没有就绪的切片目标，暂时无法切片。'
+      + (problems.length ? `<br>${esc(problems.join("；"))}` : "")
+      + '<br>请在 config.json 的 targets 中配置切片器路径、打印机型号与预设后重试。</div>';
+    return;
+  }
+  $("#slice-modal-body").innerHTML = `<form id="slice-form">`
+    + `<div class="field"><label for="sp-target">切片目标</label><select id="sp-target">`
+    + targets.map((t) => `<option value="${esc(t.name)}">${esc(t.name)} · ${esc(t.printer_model)}</option>`).join("")
+    + `</select><span class="form-hint" id="sp-target-info"></span></div>`
+    + `<div class="form-grid">${SLICE_FIELDS.map((s) => sliceFieldHTML(s, data)).join("")}</div>`
+    + `<div class="form-hint">留空的参数沿用所选切片预设。选择材料会自动带入推荐喷嘴与热床温度（单独填写的温度优先）。</div>`
+    + `<div class="form-warn" id="sp-prusa-warn" hidden>当前目标为 PrusaSlicer，仅应用 .ini 预设，以上参数覆盖不会写入生效；如需修改请编辑对应 .ini 预设。</div>`
+    + `</form>`;
+  $("#sp-target").addEventListener("change", updateSliceTargetUI);
+  $("#slice-form").addEventListener("submit", (e) => { e.preventDefault(); submitSlice(); });
+  updateSliceTargetUI();
+}
+function updateSliceTargetUI() {
+  const targets = ((sliceModalData && sliceModalData.targets) || []).filter((t) => t.ready);
+  const sel = $("#sp-target");
+  const chosen = targets.find((t) => t.name === (sel && sel.value)) || targets[0];
+  if (!chosen) return;
+  const defs = chosen.defaults || {};
+  for (const spec of SLICE_FIELDS) {
+    const el = document.querySelector(`[data-sp-field="${spec.key}"]`);
+    if (!el) continue;
+    const val = defs[spec.key];
+    if (spec.kind) {
+      const first = el.options[0];
+      first.textContent = val != null && val !== "" ? `跟随预设（${val}）` : "跟随预设";
+    } else {
+      el.placeholder = val != null ? `${val}（预设）` : "跟随预设";
+    }
+  }
+  $("#sp-target-info").textContent = chosen.bed_mm
+    ? `成型尺寸 ${chosen.bed_mm[0]} × ${chosen.bed_mm[1]} mm · 切片器 ${chosen.slicer}` : `切片器 ${chosen.slicer}`;
+  $("#sp-prusa-warn").hidden = chosen.overrides_supported !== false;
+  $("#slice-start").disabled = false;
+}
+async function submitSlice() {
+  if (!sliceModalAsset || sliceSubmitBusy) return;
+  const form = $("#slice-form");
+  const chosenTarget = $("#sp-target");
+  if (!form || !chosenTarget || !form.reportValidity()) return;
+  const options = {};
+  for (const spec of SLICE_FIELDS) {
+    const el = document.querySelector(`[data-sp-field="${spec.key}"]`);
+    if (!el) continue;
+    const raw = el.value.trim();
+    if (!raw) continue;
+    options[spec.key] = el.tagName === "INPUT" ? Number(raw) : raw;
+  }
+  const id = sliceModalAsset;
+  sliceSubmitBusy = true;
+  const startBtn = $("#slice-start");
+  startBtn.disabled = true; startBtn.textContent = "提交中…";
+  try {
+    const res = await fetch("/api/slice", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, target: chosenTarget.value, options }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    const started = await res.json();
+    closeSliceModal();
+    const btn = document.querySelector('#drawer-actions button[data-model-action="slice"]');
+    runSliceJob(started, btn);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    sliceSubmitBusy = false;
+    startBtn.textContent = "开始切片";
+    if (sliceModalAsset) startBtn.disabled = false;
   }
 }
 function renderDrawer(data) {
+  closeExportMenu();
   const entity = data.entity || {}, meta = entity.meta || {}, type = entity.type || "model";
+  drawerExportFormats = Array.isArray(meta.export_formats) ? meta.export_formats : [];
+  drawerExportRevision = meta.export_revision || "";
   const revisions = meta.revisions || [], related = data.related || [];
   $("#drawer-name").textContent = entity.name || drawerId;
   const rows = infoRows(entity, meta, type);
@@ -675,14 +877,32 @@ $("#drawer").addEventListener("click", (e) => {
 $("#drawer-actions").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-model-action]");
   if (!btn || btn.disabled) return;
-  if (btn.dataset.modelAction === "export") exportModel(btn.dataset.id, btn);
-  else if (btn.dataset.modelAction === "slice") sliceModel(btn.dataset.id, btn);
+  if (btn.dataset.modelAction === "export") toggleExportMenu();
+  else if (btn.dataset.modelAction === "slice") openSliceModal(btn.dataset.id);
 });
+$("#export-pop").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-export-fmt]");
+  if (!item || item.disabled) return;
+  const id = drawerId, format = item.dataset.exportFmt;
+  closeExportMenu();
+  const btn = document.querySelector('#drawer-actions button[data-model-action="export"]');
+  if (id && btn) exportModel(id, format, btn);
+});
+document.addEventListener("click", (e) => {
+  const pop = $("#export-pop");
+  if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('[data-model-action="export"]')) closeExportMenu();
+});
+$("#slice-modal-close").addEventListener("click", closeSliceModal);
+$("#slice-cancel").addEventListener("click", closeSliceModal);
+$("#slice-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeSliceModal(); });
+$("#slice-start").addEventListener("click", submitSlice);
 document.addEventListener("keydown", (event) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
   if (event.key === "/" && !typing) { event.preventDefault(); $("#q").focus(); }
   else if (event.key === "Escape") {
-    if (drawerId) closeDrawer();
+    if (!$("#slice-modal").hidden) closeSliceModal();
+    else if (!$("#export-pop").hidden) closeExportMenu();
+    else if (drawerId) closeDrawer();
     else if (state.q) { state.q = ""; $("#q").value = ""; load(); }
   }
 });

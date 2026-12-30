@@ -1,28 +1,40 @@
 """Local web dashboard for the asset hub — ``print3d asset serve``.
 
 Binds ``127.0.0.1`` only, serves read views from the SQLite catalog, and exposes two
-explicit loopback actions: export an STL and start a slice job whose record lands in
-the slice module. It never renders previews or scans assets on request.
+explicit loopback actions: export a model (STL, STEP when present, or 3MF built from
+the verified STL) and start a slice job (with optional target/parameters) whose record
+lands in the slice module. It never renders previews or scans assets on request.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import math
+import os
 import re
 import threading
+import time
 import traceback
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
+from xml.sax.saxutils import escape as xml_escape
 
 from ..assets import AssetStore, validate_asset_id
 from ..catalog import IMAGE_MIME
 from ..catalog_service import CatalogService
 from ..errors import InvalidArgument, NotFound, Print3DError
+from ..jobs import sha256_file
+from ..preview import load_stl
 from ..runtime import Runtime
+from ..slicer_discovery import normalise_slicer
+from ..slicer_options import BUILD_PLATES, INFILL_PATTERNS, MATERIAL_TEMPS, SliceOptions
+from ..slicer_profiles import load_preset, resolve_profiles
 from ..tools.catalog import dispatch as catalog_dispatch
+from ..tools.common import SLICE_OPTION_KEYS
 from ..tools.slicing import dispatch as slice_dispatch
 from ..viewer import viewer_alias_path
 from ..workspace import Workspace
@@ -33,11 +45,16 @@ _LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 _JSON_TYPE = "application/json; charset=utf-8"
 _HTML_TYPE = "text/html; charset=utf-8"
 _PNG_TYPE = "image/png"
-_STL_TYPE = "model/stl"
+_EXPORT_MIME = {"stl": "model/stl", "step": "model/step", "3mf": "model/3mf"}
 _MAX_JSON_BODY = 64 * 1024
 _INITIAL_TOKEN = "__PRINT3D_INITIAL__"
 _INITIAL_LIMIT = 60
 _REFERENCE_ID_RE = re.compile(r"^r_[A-Za-z0-9_]{6,64}$")
+_SLICE_ID_RE = re.compile(r"^s_[A-Za-z0-9_]{6,64}$")
+_REVISION_RE = re.compile(r"^v\d{3,}$")
+_SLICE_OPTIONS_TTL_S = 30.0
+_SLICE_OPTION_STR_KEYS = frozenset({"material", "infill", "strength", "build_plate"})
+_MATERIAL_ORDER = ("PLA", "PLA+", "PETG", "ABS", "ASA", "TPU", "PC", "PA", "PA-CF", "NYLON")
 _REFERENCE_FIELDS = ("file", "prompt", "provider", "model", "size", "mime")
 _SLICE_FIELDS = (
     "asset_id", "revision", "target", "printer_model", "ok", "duration_s", "error",
@@ -68,6 +85,7 @@ class Dashboard:
         self.service.reindex()
         self._runtime: Runtime | None = None
         self._runtime_lock = threading.Lock()
+        self._slice_opts_cache: tuple[float, dict[str, Any]] | None = None
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -127,15 +145,113 @@ class Dashboard:
                 self._runtime = Runtime.create(workspace=self.workspace)
         return self._runtime
 
-    def export_stl(self, asset_id: str) -> tuple[Path, dict[str, Any]]:
-        """Run the confirm-gated asset export and return the written STL path."""
-        payload = catalog_dispatch(
-            self.runtime(), action="export", asset_id=asset_id, confirm=f"EXPORT {asset_id}"
-        )
-        return Path(str(payload["path"])), payload
+    def export_model(self, asset_id: str, fmt: str = "stl") -> tuple[Path, dict[str, Any]]:
+        """Export the latest usable revision as STL, STEP (when built) or 3MF.
 
-    def start_slice(self, asset_id: str, target: str = "") -> dict[str, Any]:
-        """Slice the asset's latest usable revision with a ready target (first ready by default)."""
+        Returns the exported file path under ``exports/`` and its metadata.
+        """
+        fmt = (fmt or "").strip().lower() if isinstance(fmt, str) else ""
+        if fmt not in _EXPORT_MIME:
+            raise InvalidArgument(
+                f"Unknown export format: {fmt!r}",
+                hint="Supported formats: stl, step (if present), 3mf.",
+            )
+        if fmt in {"stl", "step"}:
+            payload = catalog_dispatch(
+                self.runtime(), action="export", asset_id=asset_id, artifact=fmt,
+                confirm=f"EXPORT {asset_id}",
+            )
+            return Path(str(payload["path"])), payload
+
+        # 3MF is packaged directly from the verified model.stl (no extra STL copy).
+        store = self._store
+        manifest = store.load(asset_id)  # validates asset_id; NotFound if unknown
+        target = store.latest_revision(manifest)
+        if not target:
+            raise InvalidArgument(f"Asset {asset_id} has no revisions", hint="Build the model first.")
+        store.require_geometry(manifest, target, not_found=True)
+        stl = store.revision_dir(asset_id, target) / "model.stl"
+        name = str(manifest.get("name") or asset_id)
+        destination = self.workspace.safe_path(self.workspace.root / "exports" / f"{name}-{target}.3mf")
+        if not self.workspace.rel(destination).startswith("exports/"):
+            raise InvalidArgument("Export destination must stay inside workspace exports/")
+        preview = self.cached_preview(asset_id, target) or self.latest_model_preview(asset_id)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _write_3mf(stl, destination, title=name, preview_png=preview)
+        destination.chmod(0o644)
+        return destination, {
+            "asset_id": asset_id,
+            "revision": target,
+            "artifact": "3mf",
+            "path": str(destination),
+            "bytes": destination.stat().st_size,
+            "sha256": sha256_file(destination),
+        }
+
+    def export_formats(self, asset_id: str) -> dict[str, Any]:
+        """Available export formats for the latest usable revision (for the drawer UI)."""
+        try:
+            manifest = self._store.load(asset_id)
+        except Print3DError:
+            return {"formats": [], "revision": ""}
+        target = self._store.latest_revision(manifest)
+        if not target:
+            return {"formats": [], "revision": ""}
+        formats = ["stl", "3mf"] if self._store.has_geometry(manifest, target) else []
+        record = self._store.revision_record(manifest, target)
+        if "model.step" in (record.get("artifacts") or {}) and (
+            self._store.revision_dir(asset_id, target) / "model.step"
+        ).is_file():
+            formats.insert(1, "step")
+        return {"formats": formats, "revision": target}
+
+    def slice_options(self) -> dict[str, Any]:
+        """Ready slice targets, preset-derived defaults and option vocabularies (30 s cache)."""
+        with self._runtime_lock:
+            cached = self._slice_opts_cache
+            if cached is not None and time.monotonic() - cached[0] < _SLICE_OPTIONS_TTL_S:
+                return cached[1]
+        rt = self.runtime()
+        capabilities = slice_dispatch(rt, "capabilities")
+        raw_targets = [item for item in capabilities.get("targets") or [] if isinstance(item, dict)]
+        targets = []
+        for item in raw_targets:
+            name = str(item.get("name") or "")
+            slicer = str(item.get("slicer") or "")
+            problems = item.get("problems") if isinstance(item.get("problems"), list) else []
+            targets.append({
+                "name": name,
+                "printer_model": item.get("printer_model") or "",
+                "slicer": slicer,
+                "ready": bool(item.get("ready")),
+                "problems": [str(p) for p in problems][:3],
+                "bed_mm": item.get("bed_mm"),
+                "overrides_supported": normalise_slicer(slicer) != "prusaslicer",
+                "defaults": _target_preset_defaults(rt, name) if item.get("ready") else {},
+            })
+        materials = [m for m in _MATERIAL_ORDER if m in MATERIAL_TEMPS]
+        materials.extend(sorted(m for m in MATERIAL_TEMPS if m not in materials))
+        payload = {
+            "ok": True,
+            "targets": targets,
+            "materials": [{"id": m, "nozzle_temp": MATERIAL_TEMPS[m][0], "bed_temp": MATERIAL_TEMPS[m][1]} for m in materials],
+            "infill_patterns": sorted(INFILL_PATTERNS),
+            "build_plates": capabilities.get("build_plates") or [
+                {"id": key, "label": value["label"]} for key, value in BUILD_PLATES.items()
+            ],
+        }
+        with self._runtime_lock:
+            self._slice_opts_cache = (time.monotonic(), payload)
+        return payload
+
+    def start_slice(
+        self,
+        asset_id: str,
+        target: str = "",
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Slice the asset's latest usable revision with a ready target and validated options."""
+        cleaned = _clean_slice_options(options)
         rt = self.runtime()
         capabilities = slice_dispatch(rt, "capabilities")
         targets = [item for item in capabilities.get("targets") or [] if isinstance(item, dict)]
@@ -157,8 +273,85 @@ class Dashboard:
             )
         name = str(chosen["name"])
         return slice_dispatch(
-            rt, action="run", asset_id=asset_id, target=name, confirm=f"SLICE {asset_id} {name}"
+            rt, action="run", asset_id=asset_id, target=name, options=cleaned,
+            confirm=f"SLICE {asset_id} {name}",
         )
+
+    def latest_model_preview(self, asset_id: str) -> Path | None:
+        """Cached PNG for the model's latest indexed revision (never renders)."""
+        validate_asset_id(asset_id)
+        entity = self.service.catalog.get(asset_id)
+        if entity is None or entity.get("type") != "model":
+            return None
+        revisions = (entity.get("meta") or {}).get("revisions") or []
+        last = revisions[-1] if revisions and isinstance(revisions[-1], dict) else {}
+        revision = str(last.get("revision") or "")
+        return self.cached_preview(asset_id, revision) if _REVISION_RE.fullmatch(revision) else None
+
+    def cached_preview(self, asset_id: str, revision: str) -> Path | None:
+        """Locate a cached PNG for the exact revision across preview writers; never render.
+
+        Both ``asset_id`` and ``revision`` are strict-validated here (no glob/path metacharacters).
+        Matches CLI default ``<id>_<rev>.png``, MCP raster ``<id>_<rev>_<digest>_WxH_<views>.png``
+        and Blender subdirs ``<id>_<rev>_<digest>_render_<key>/render_<view>.png``; prefers ``iso``.
+        """
+        validate_asset_id(asset_id)
+        if not _REVISION_RE.fullmatch(revision):
+            return None
+        previews = self.workspace.root / "cache" / "previews"
+        exact = previews / f"{asset_id}_{revision}.png"
+        if exact.is_file():
+            return exact
+        prefix = f"{asset_id}_{revision}"
+        flat_re = re.compile(
+            rf"{re.escape(asset_id)}_{re.escape(revision)}_[0-9a-f]{{8}}_\d+x\d+_[a-z0-9-]+\.png"
+        )
+        render_re = re.compile(
+            rf"{re.escape(asset_id)}_{re.escape(revision)}_[0-9a-f]{{8}}_render_[0-9a-f]{{10}}"
+        )
+        flat = sorted(
+            (p for p in previews.glob(f"{prefix}_*.png") if p.is_file() and flat_re.fullmatch(p.name)),
+            key=lambda p: ("iso" not in p.stem, p.name),
+        )
+        if flat:
+            return flat[0]
+        for render_dir in sorted(previews.glob(f"{prefix}_*_render_*")):
+            if not render_dir.is_dir() or not render_re.fullmatch(render_dir.name):
+                continue
+            iso = render_dir / "render_iso.png"
+            if iso.is_file():
+                return iso
+            inside = sorted(p for p in render_dir.glob("render_*.png") if p.is_file())
+            if inside:
+                return inside[0]
+        return None
+
+    def slice_thumbnail(self, slice_id: str) -> Path:
+        """Cached preview of the slice's source model (sliced revision first, else model's latest)."""
+        if not _SLICE_ID_RE.fullmatch(slice_id):
+            raise InvalidArgument(
+                f"Invalid slice id: {slice_id!r}", hint="Slice ids look like s_<timestamp>_<suffix>."
+            )
+        entity = self.service.catalog.get(slice_id)
+        if entity is None or entity.get("type") != "slice":
+            raise NotFound(f"Unknown slice: {slice_id}", hint="Run asset_reindex to refresh the index.")
+        meta = entity.get("meta") or {}
+        model_id = meta.get("asset_id")
+        if not isinstance(model_id, str):
+            raise NotFound(f"Slice {slice_id} has no source model", hint="Re-index the workspace.")
+        revision = meta.get("revision")
+        candidate = (
+            self.cached_preview(model_id, revision)
+            if isinstance(revision, str) and _REVISION_RE.fullmatch(revision)
+            else None
+        )
+        if candidate is None:
+            candidate = self.latest_model_preview(model_id)
+        if candidate is None:
+            raise NotFound(
+                f"No cached preview for model {model_id}", hint="Run preview first (CLI or model_preview)."
+            )
+        return candidate
 
     def job_view(self, job_id: str) -> dict[str, Any]:
         """Return a small job view; finishing slice jobs re-index so the slice module is current."""
@@ -317,9 +510,14 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return payload
 
     def _post_export(self) -> None:
-        asset_id = _require_asset_id(self._read_json_body())
-        path, result = self.dashboard.export_stl(asset_id)
-        self._respond(200, _STL_TYPE, path.read_bytes(), extra_headers={
+        payload = self._read_json_body()
+        asset_id = _require_asset_id(payload)
+        fmt = payload.get("format", "stl")
+        if not isinstance(fmt, str):
+            raise InvalidArgument("format must be a string", hint="Use one of stl, step, 3mf.")
+        fmt = fmt.strip().lower()
+        path, result = self.dashboard.export_model(asset_id, fmt)
+        self._respond(200, _EXPORT_MIME[fmt], path.read_bytes(), extra_headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name)}",
             "X-Export-Revision": str(result.get("revision") or ""),
             "X-Export-Sha256": str(result.get("sha256") or ""),
@@ -331,7 +529,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         target = payload.get("target", "")
         if not isinstance(target, str):
             raise InvalidArgument("target must be a string", hint="Omit target to use the first ready slice target.")
-        result = self.dashboard.start_slice(asset_id, target.strip())
+        result = self.dashboard.start_slice(asset_id, target.strip(), payload.get("options"))
         self._respond(200, _JSON_TYPE, _json_bytes({
             "ok": True,
             "job_id": result["job_id"],
@@ -367,12 +565,14 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 entity_id = _query_first(query, "id")
                 if not entity_id:
                     raise InvalidArgument("Missing required parameter: id", hint="Example: /api/detail?id=a_...")
-                self._respond(200, _JSON_TYPE, _json_bytes(_web_detail(self.dashboard.service, entity_id)), head_only=head_only)
+                self._respond(200, _JSON_TYPE, _json_bytes(_web_detail(self.dashboard, entity_id)), head_only=head_only)
             elif path == "/api/job":
                 job_id = _query_first(query, "id")
                 if not job_id:
                     raise InvalidArgument("Missing required parameter: id", hint="Example: /api/job?id=j_...")
                 self._respond(200, _JSON_TYPE, _json_bytes({"ok": True, "job": self.dashboard.job_view(job_id)}), head_only=head_only)
+            elif path == "/api/slice/options":
+                self._respond(200, _JSON_TYPE, _json_bytes(self.dashboard.slice_options()), head_only=head_only)
             elif path.startswith("/thumb/"):
                 self._send_thumbnail(path.removeprefix("/thumb/"), head_only)
             elif path.startswith("/viewer/"):
@@ -380,7 +580,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             else:
                 raise NotFound(
                     f"No such route: {path}",
-                    hint="Serves /, /api/search, /api/facets, /api/detail, /api/job, /thumb/<id>, /viewer/<id>; POST /api/export and /api/slice.",
+                    hint="Serves /, /api/search, /api/facets, /api/detail, /api/job, /api/slice/options, /thumb/<id>, /viewer/<id>; POST /api/export and /api/slice.",
                 )
         except Print3DError as exc:
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
@@ -399,20 +599,17 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         payload = json.dumps(initial, ensure_ascii=False).replace("<", "\\u003c")
         return _TEMPLATE.replace(_INITIAL_TOKEN, payload).encode("utf-8")
 
-    def _send_thumbnail(self, asset_id: str, head_only: bool) -> None:
-        if asset_id.startswith("r_"):
-            self._send_reference_image(asset_id, head_only)
+    def _send_thumbnail(self, entity_id: str, head_only: bool) -> None:
+        if entity_id.startswith("r_"):
+            self._send_reference_image(entity_id, head_only)
             return
-        validate_asset_id(asset_id)
-        entity = self.dashboard.service.catalog.get(asset_id)
-        revisions = ((entity or {}).get("meta") or {}).get("revisions") or []
-        last = revisions[-1] if revisions and isinstance(revisions[-1], dict) else {}
-        revision = str(last.get("revision") or "")
-        if not re.fullmatch(r"v\d{3,}", revision):
-            raise NotFound(f"No cached preview for {asset_id}", hint="Run preview first (CLI or model_preview).")
-        candidate = self._cached_preview(asset_id, revision)
-        if candidate is None:
-            raise NotFound(f"No cached preview for {asset_id}", hint="Run preview first (CLI or model_preview).")
+        if entity_id.startswith("s_"):
+            candidate = self.dashboard.slice_thumbnail(entity_id)
+        else:
+            validate_asset_id(entity_id)
+            candidate = self.dashboard.latest_model_preview(entity_id)
+            if candidate is None:
+                raise NotFound(f"No cached preview for {entity_id}", hint="Run preview first (CLI or model_preview).")
         self._respond(200, _PNG_TYPE, candidate.read_bytes(), head_only=head_only, cache="no-cache")
 
     def _send_reference_image(self, entity_id: str, head_only: bool) -> None:
@@ -436,41 +633,6 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         ):
             raise NotFound(f"No image for reference {entity_id}", hint="Re-import the reference image.")
         self._respond(200, mime, candidate.read_bytes(), head_only=head_only, cache="no-cache")
-
-    def _cached_preview(self, asset_id: str, revision: str) -> Path | None:
-        """Locate a cached PNG for the exact revision across preview writers; never render.
-
-        Both ``asset_id`` and ``revision`` are strict-validated here (no glob/path metacharacters).
-        Matches CLI default ``<id>_<rev>.png``, MCP raster ``<id>_<rev>_<digest>_WxH_<views>.png``
-        and Blender subdirs ``<id>_<rev>_<digest>_render_<key>/render_<view>.png``; prefers ``iso``.
-        """
-        previews = self.dashboard.workspace.root / "cache" / "previews"
-        exact = previews / f"{asset_id}_{revision}.png"
-        if exact.is_file():
-            return exact
-        prefix = f"{asset_id}_{revision}"
-        flat_re = re.compile(
-            rf"{re.escape(asset_id)}_{re.escape(revision)}_[0-9a-f]{{8}}_\d+x\d+_[a-z0-9-]+\.png"
-        )
-        render_re = re.compile(
-            rf"{re.escape(asset_id)}_{re.escape(revision)}_[0-9a-f]{{8}}_render_[0-9a-f]{{10}}"
-        )
-        flat = sorted(
-            (p for p in previews.glob(f"{prefix}_*.png") if p.is_file() and flat_re.fullmatch(p.name)),
-            key=lambda p: ("iso" not in p.stem, p.name),
-        )
-        if flat:
-            return flat[0]
-        for render_dir in sorted(previews.glob(f"{prefix}_*_render_*")):
-            if not render_dir.is_dir() or not render_re.fullmatch(render_dir.name):
-                continue
-            iso = render_dir / "render_iso.png"
-            if iso.is_file():
-                return iso
-            inside = sorted(p for p in render_dir.glob("render_*.png") if p.is_file())
-            if inside:
-                return inside[0]
-        return None
 
     def _send_viewer(self, asset_id: str, head_only: bool) -> None:
         validate_asset_id(asset_id)
@@ -516,8 +678,9 @@ def _require_asset_id(payload: dict[str, Any]) -> str:
     return asset_id.strip()
 
 
-def _web_detail(service: CatalogService, entity_id: str) -> dict[str, Any]:
+def _web_detail(dashboard: Dashboard, entity_id: str) -> dict[str, Any]:
     """Project entity detail to what the drawer renders, dropping path/build logs."""
+    service = dashboard.service
     data = service.detail(entity_id)
     entity = data["entity"]
     meta = entity.get("meta") or {}
@@ -532,7 +695,11 @@ def _web_detail(service: CatalogService, entity_id: str) -> dict[str, Any]:
             if isinstance(item.get("checks"), dict):
                 item["checks"] = dict(list(item["checks"].items())[:4])
             revisions.append(item)
-        slim["meta"] = {"kind": meta.get("kind"), "revisions": revisions}
+        export_info = dashboard.export_formats(entity_id)
+        slim["meta"] = {
+            "kind": meta.get("kind"), "revisions": revisions,
+            "export_formats": export_info["formats"], "export_revision": export_info["revision"],
+        }
     else:
         fields = {"reference": _REFERENCE_FIELDS, "slice": _SLICE_FIELDS, "print": _PRINT_FIELDS}.get(entity_type, ())
         slim["meta"] = {key: meta.get(key) for key in ("kind", *fields) if key in meta}
@@ -540,6 +707,165 @@ def _web_detail(service: CatalogService, entity_id: str) -> dict[str, Any]:
             if entity.get(key) is not None:
                 slim[key] = entity[key]
     return {"entity": slim, "provenance": data["provenance"], "related": service.relations(entity_id)}
+
+
+def _write_3mf(stl_path: Path, destination: Path, *, title: str, preview_png: Path | None) -> None:
+    """Package a binary/ASCII STL into a minimal standard 3MF (millimetre units).
+
+    Writes ``[Content_Types].xml``, ``_rels/.rels`` and ``3D/3dmodel.model`` (plus the
+    cached model preview as ``Metadata/thumbnail.png`` when available) atomically.
+    Uses no lxml/trimesh-3mf dependency so core installs work out of the box.
+    """
+    import numpy as np
+
+    triangles = load_stl(stl_path)
+    vertices, inverse = np.unique(np.round(triangles.reshape(-1, 3), 5), axis=0, return_inverse=True)
+    faces = inverse.reshape(-1, 3)
+    vert_xml = "".join(f'<vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in vertices.tolist())
+    tri_xml = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces.tolist())
+    safe_title = xml_escape(title)
+    safe_attr = xml_escape(title, {'"': "&quot;"})
+    model_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+        f'<metadata name="Title">{safe_title}</metadata><metadata name="Application">Print3D</metadata>'
+        f'<resources><object id="1" type="model" name="{safe_attr}"><mesh>'
+        f"<vertices>{vert_xml}</vertices><triangles>{tri_xml}</triangles>"
+        '</mesh></object></resources><build><item objectid="1"/></build></model>'
+    ).encode()
+    png_bytes = preview_png.read_bytes() if preview_png is not None and preview_png.is_file() else None
+    types_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+        + ('<Default Extension="png" ContentType="image/png"/>' if png_bytes else "")
+        + "</Types>"
+    ).encode()
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+        + (
+            '<Relationship Target="/Metadata/thumbnail.png" Id="rel1" '
+            'Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>'
+            if png_bytes else ""
+        )
+        + "</Relationships>"
+    ).encode()
+
+    tmp = destination.with_name(f"{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", types_xml)
+            zf.writestr("_rels/.rels", rels_xml)
+            zf.writestr("3D/3dmodel.model", model_xml)
+            if png_bytes is not None:
+                zf.writestr("Metadata/thumbnail.png", png_bytes)
+        os.replace(tmp, destination)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _clean_slice_options(raw: Any) -> dict[str, Any] | None:
+    """Validate web slice overrides at the HTTP boundary (keys, types and ranges)."""
+    if raw is None or raw == {}:
+        return None
+    if not isinstance(raw, dict):
+        raise InvalidArgument("options must be an object", hint="Pass an object of slice parameter overrides.")
+    unknown = sorted(str(k) for k in set(raw) - SLICE_OPTION_KEYS)
+    if unknown:
+        raise InvalidArgument(
+            f"Unknown slice options: {', '.join(unknown)}",
+            hint=f"Allowed options: {', '.join(sorted(SLICE_OPTION_KEYS))}.",
+        )
+    cleaned: dict[str, Any] = {}
+    for key, value in raw.items():
+        if value is None or value == "":
+            continue
+        if key in _SLICE_OPTION_STR_KEYS:
+            if not isinstance(value, str):
+                raise InvalidArgument(f"{key} must be a string")
+            value = value.strip()
+            if not value:
+                continue
+        elif key == "arc_fitting":
+            if not isinstance(value, bool):
+                raise InvalidArgument("arc_fitting must be a boolean")
+        else:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise InvalidArgument(f"{key} must be a number")
+            if not math.isfinite(value):
+                raise InvalidArgument(f"{key} must be finite")
+        cleaned[key] = value
+    if not cleaned:
+        return None
+    SliceOptions(**cleaned).resolved()  # range/vocabulary check -> InvalidArgument before job submit
+    return cleaned
+
+
+def _opt_num(value: Any) -> int | float | None:
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip().rstrip("%").strip()
+        if not value:
+            return None
+    if not isinstance(value, (int, float, str)):
+        return None
+    try:
+        num = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(num):
+        return None
+    return int(num) if num.is_integer() else num
+
+
+def _opt_str(value: Any, *, upper: bool = False) -> str | None:
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    return text.upper() if upper else text
+
+
+def _target_preset_defaults(rt: Runtime, target_name: str) -> dict[str, Any]:
+    """Read current process/filament preset values (with ``inherits`` resolved) for form placeholders."""
+    configured = rt.loaded.config.targets.get(target_name)
+    if configured is None:
+        return {}
+    try:
+        _, process, filaments = resolve_profiles(configured)
+        proc = load_preset(process) if process.suffix.lower() == ".json" else {}
+        fil = load_preset(filaments[0]) if filaments and filaments[0].suffix.lower() == ".json" else {}
+    except (Print3DError, OSError, ValueError):
+        return {}
+    over = configured.overrides or {}
+
+    def merged(key: str, source: dict[str, Any]) -> Any:
+        return over[key] if key in over else source.get(key)
+
+    defaults: dict[str, Any] = {
+        "material": _opt_str(fil.get("filament_type"), upper=True),
+        "layer_height": _opt_num(merged("layer_height", proc)),
+        "infill_density": _opt_num(merged("sparse_infill_density", proc)),
+        "infill": _opt_str(merged("sparse_infill_pattern", proc)),
+        "walls": _opt_num(merged("wall_loops", proc)),
+        "top_shells": _opt_num(merged("top_shell_layers", proc)),
+        "bottom_shells": _opt_num(merged("bottom_shell_layers", proc)),
+        "nozzle_temp": _opt_num(over.get("nozzle_temperature", fil.get("nozzle_temperature"))),
+        "bed_temp": _opt_num(
+            over.get("textured_plate_temp") or over.get("hot_plate_temp")
+            or fil.get("textured_plate_temp") or fil.get("hot_plate_temp")
+        ),
+    }
+    return {key: value for key, value in defaults.items() if value is not None}
 
 
 def _query_first(query: str, key: str) -> str:
