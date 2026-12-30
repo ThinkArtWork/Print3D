@@ -522,7 +522,8 @@ def cmd_asset(args: argparse.Namespace) -> int:
         {
             "ok": True,
             "url": f"http://127.0.0.1:{dashboard.port}",
-            "readonly": True,
+            "readonly": False,
+            "writes": ["export", "slice"],
             "workspace": str(ws.root),
         }
     )
@@ -708,7 +709,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = _command(sub, "asset", "asset catalog dashboard", None, [common])
     asub = p.add_subparsers(dest="asset_command", required=True)
-    asp = _command(asub, "serve", "serve the read-only web dashboard (binds 127.0.0.1 only)", cmd_asset)
+    asp = _command(asub, "serve", "serve the local web dashboard (binds 127.0.0.1 only)", cmd_asset)
     asp.add_argument("--port", type=int, default=None, help="port to bind (default: 8765)")
 
     p = _command(sub, "version", "print version", cmd_version, [common])

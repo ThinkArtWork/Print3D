@@ -174,8 +174,10 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 .btn-ghost:disabled{opacity:.45;cursor:not-allowed}
 
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:60;
-  padding:9px 18px;border-radius:var(--r-md);background:var(--surface-3);
-  border:1px solid var(--danger);color:var(--text);font-size:13px;box-shadow:var(--shadow)}
+  max-width:min(680px,90vw);padding:9px 18px;border-radius:var(--r-md);background:var(--surface-3);
+  border:1px solid var(--border-strong);color:var(--text);font-size:13px;box-shadow:var(--shadow);
+  text-align:center;word-break:break-word}
+.toast.error{border-color:var(--danger)}
 @media (max-width:900px){
   .shell{grid-template-columns:1fr}
   .sidebar{position:static;height:auto;flex-direction:row;flex-wrap:wrap;gap:14px;
@@ -290,6 +292,7 @@ const TYPE_META = {
   print: { noun: "条打印记录", empty: "没有匹配的打印记录" },
 };
 const RELATED_LABEL = { reference: "参考图", slice: "切片", print: "打印记录", model: "模型" };
+const TERMINAL_JOB_STATES = new Set(["succeeded", "failed", "cancelled"]);
 function glyphKey(name) {
   const n = (name || "").toLowerCase();
   for (const [prefix, key] of GLYPH_PREFIX) if (n.startsWith(prefix)) return key;
@@ -317,19 +320,26 @@ const fmtDuration = (s) => {
   const total = Math.round(s);
   return total >= 60 ? `${Math.floor(total / 60)} 分 ${total % 60} 秒` : `${total} 秒`;
 };
-function showError(message) {
+function showToast(message, isError) {
   const toast = $("#toast");
-  toast.textContent = message; toast.hidden = false;
-  clearTimeout(showError._t);
-  showError._t = setTimeout(() => { toast.hidden = true; }, 4000);
+  toast.textContent = message; toast.classList.toggle("error", isError); toast.hidden = false;
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { toast.hidden = true; }, isError ? 6000 : 3000);
+}
+const showError = (message) => showToast(message, true);
+const showNotice = (message) => showToast(message, false);
+async function responseError(res) {
+  let message = `HTTP ${res.status}`;
+  try {
+    const err = (await res.json()).error || {};
+    message = err.message || message;
+    if (err.hint) message += `（${err.hint}）`;
+  } catch { /* keep status */ }
+  return message;
 }
 async function fetchJSON(url, signal) {
   const res = await fetch(url, { signal });
-  if (!res.ok) {
-    let message = `HTTP ${res.status}`;
-    try { message = (await res.json()).error?.message || message; } catch { /* keep status */ }
-    throw new Error(message);
-  }
+  if (!res.ok) throw new Error(await responseError(res));
   return res.json();
 }
 const thumbHTML = (item, image = true) => `<div class="thumb" style="--hue:${hueFor(item.id)}"><div class="glow"></div>`
@@ -474,8 +484,8 @@ function relatedHTML(related) {
 function actionsHTML(entity, type, related) {
   if (type === "model") {
     return `<a class="btn-primary" href="/viewer/${encodeURIComponent(entity.id || "")}" target="_blank" rel="noopener">打开查看器</a>`
-      + `<button class="btn-ghost" disabled title="导出为写操作，请走 MCP confirm 流程">导出</button>`
-      + `<button class="btn-ghost" disabled title="切片为写操作，请走 MCP confirm 流程">切片</button>`;
+      + `<button class="btn-ghost" type="button" data-model-action="export" data-id="${esc(entity.id || "")}" title="下载最新版本的 STL 文件">导出</button>`
+      + `<button class="btn-ghost" type="button" data-model-action="slice" data-id="${esc(entity.id || "")}" title="用本机配置的切片器切片，结果进入「切片」模块">切片</button>`;
   }
   const actions = [];
   if (type === "reference") {
@@ -491,6 +501,81 @@ function actionsHTML(entity, type, related) {
     if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">查看打印记录</button>`);
   }
   return actions.join("");
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function jobErrorText(job) {
+  const err = job.error && typeof job.error === "object" ? job.error : { message: job.error };
+  const base = err.message || job.message || `切片${STATUS_LABEL[job.state] || job.state || "失败"}`;
+  return err.hint ? `${base}（${err.hint}）` : base;
+}
+async function waitSliceJob(jobId) {
+  let failures = 0;
+  for (;;) {
+    try {
+      const data = await fetchJSON("/api/job?id=" + encodeURIComponent(jobId));
+      failures = 0;
+      const job = data.job || {};
+      if (TERMINAL_JOB_STATES.has(job.state)) return job;
+    } catch (err) {
+      if (++failures >= 3) throw err;
+    }
+    await sleep(1000);
+  }
+}
+async function exportModel(id, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "导出中…";
+  try {
+    const res = await fetch("/api/export", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    const blob = await res.blob();
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    let filename = "model.stl";
+    if (match) { try { filename = decodeURIComponent(match[1]); } catch { /* keep fallback */ } }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice(`已开始下载 ${filename}`);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+async function showSliceModule(sliceId) {
+  closeDrawer();
+  state.type = "slice";
+  state.q = ""; state.tags = []; state.status = null;
+  state.sort = "updated_desc";
+  $("#q").value = ""; $("#sort").value = "updated_desc";
+  for (const b of $("#lib").querySelectorAll("button[data-type]")) b.classList.toggle("on", b.dataset.type === "slice");
+  await Promise.all([loadFacets(), load()]);
+  if (sliceId) await openDrawer(sliceId);
+}
+async function sliceModel(id, btn) {
+  if (btn.dataset.busy === "1") return;
+  const label = btn.textContent;
+  btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = "切片中…";
+  try {
+    const res = await fetch("/api/slice", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    const started = await res.json();
+    if (started.target) btn.textContent = `切片中 · ${started.target}…`;
+    const job = await waitSliceJob(started.job_id);
+    if (job.state !== "succeeded") throw new Error(jobErrorText(job));
+    showNotice("切片完成，已进入「切片」模块");
+    await showSliceModule(started.slice_id);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; }
+  }
 }
 function renderDrawer(data) {
   const entity = data.entity || {}, meta = entity.meta || {}, type = entity.type || "model";
@@ -586,6 +671,12 @@ $("#scrim").addEventListener("click", closeDrawer);
 $("#drawer").addEventListener("click", (e) => {
   const target = e.target.closest("[data-open-id]");
   if (target) openDrawer(target.dataset.openId);
+});
+$("#drawer-actions").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-model-action]");
+  if (!btn || btn.disabled) return;
+  if (btn.dataset.modelAction === "export") exportModel(btn.dataset.id, btn);
+  else if (btn.dataset.modelAction === "slice") sliceModel(btn.dataset.id, btn);
 });
 document.addEventListener("keydown", (event) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");

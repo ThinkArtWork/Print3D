@@ -10,7 +10,7 @@
 > - 只想尽快跑起来：用 §1.2 的 Agent 安装提示词，或按 §1.3 手动安装。
 > - 需要全部切片参数与打印机字段：见 §8、§9；排错见 §13。
 > - 想找回以前做过的模型，或想要一个看板：见 §10 资产平台。
-> - 1.1.0（2026-12-30 发布候选，待发布）：资产平台 P2——参考图、切片与打印记录进入同一 SQLite 索引与只读看板；支持按类型/状态筛选、跨记录关联跳转与参考图原图查看；`/api/search`、`/api/facets` 增加 `type` 参数，详情返回关联摘要。MCP 工具、参数与确认串不变（仍为 core 14 / standard 31 / all 41）；索引 schema 升到 v3 并自动迁移重建。详见 README「1.1.0 资产平台 P2：参考图、切片与打印记录（发布候选，待发布）」。
+> - 1.1.0（2026-12-30 发布候选，待发布）：资产平台 P2——参考图、切片与打印记录进入同一 SQLite 索引与本地看板；支持按类型/状态筛选、跨记录关联跳转与参考图原图查看；模型抽屉支持导出 STL 与发起切片（完成后进入切片模块）；`/api/search`、`/api/facets` 增加 `type` 参数，详情返回关联摘要。MCP 工具、参数与确认串不变（仍为 core 14 / standard 31 / all 41）；索引 schema 升到 v3 并自动迁移重建。详见 README「1.1.0 资产平台 P2：参考图、切片与打印记录（发布候选，待发布）」。
 > - 1.0.1（2026-12-30 已发布）：修复资产平台看板真实缩略图不加载的问题（`hidden` 与 `loading="lazy"` 冲突），有预览直接显示、加载完成后淡入，无图仍回退占位图形；README 顶部新增资产平台看板与主战坦克分件爆炸图。无工具面、schema 或数据格式变更；Bambu Connect 交接不在本版。详见 README「1.0.1 看板缩略图修复（已发布）」。
 > - 1.0.0（2026-12-30 已发布）：新增资产平台（7 个 `asset_*` 工具、SQLite FTS5 中英文检索、状态与受控标签、出处时间线、只读 Web 看板），tier 分布变为 14 / 31 / 41；修复迁移并发、检索、Web 安全与工具注解问题，并更新文档计数。详见 README「1.0.0 资产平台与稳定性强化（已发布）」。
 > - 0.9.1（2026-12-22 已发布，引擎闭环、按需上下文与 3MF 网格编辑）：`route` 的 `next.arguments` 自动给出推荐引擎，`model_write` 对新资产采用 route 推荐且已安装的引擎；`core` 增到 14 个工具；instructions 按 tier 生成并精简；新增 `mesh_inspect`/`mesh_compare`/`mesh_hole_resize`/`mesh_repair` 四个 3MF 工具（`all`），新增 `networkx` 依赖。详见 README「0.9.1 引擎闭环、按需上下文与 3MF 网格编辑（已发布）」。
@@ -1133,7 +1133,7 @@ SET_PRINT_PREFERENCES FLOW_CALIBRATE=1
 
 ## 10. 资产平台（Asset Hub）
 
-对话越攒越多，"上次那个支架叫什么来着"成了主要问题。资产平台把工作区里的模型、参考图、切片和打印记录收进一个 SQLite 索引（`<workspace>/catalog.db`），提供全文检索、状态/标签管理和只读 Web 看板。**磁盘仍是唯一真相**（§4）：索引随时能从 `assets/`、`references/`、`slices/` 和 `jobs/` 重建，删掉 `catalog.db` 不丢任何资产。
+对话越攒越多，"上次那个支架叫什么来着"成了主要问题。资产平台把工作区里的模型、参考图、切片和打印记录收进一个 SQLite 索引（`<workspace>/catalog.db`），提供全文检索、状态/标签管理和本地 Web 看板。**磁盘仍是唯一真相**（§4）：索引随时能从 `assets/`、`references/`、`slices/` 和 `jobs/` 重建，删掉 `catalog.db` 不丢任何资产。
 
 ### 10.1 索引与自动同步
 
@@ -1163,7 +1163,7 @@ SET_PRINT_PREFERENCES FLOW_CALIBRATE=1
 
 标签用**受控词表**（v1，9 个）：`功能件`、`灯具`、`收纳`、`场景`、`机械`、`无人机`、`桌面`、`测试`、`旧版`。词表外的标签直接拒绝（`invalid_argument`）；扩展词表是有意的代码改动（`catalog_service.TAG_VOCABULARY`），不在运行时开放——防止标签蔓延，保证侧栏过滤一直好用。
 
-### 10.4 只读 Web 看板
+### 10.4 本地 Web 看板
 
 ```bash
 print3d asset serve [--port 8765]                        # 默认 http://127.0.0.1:8765
@@ -1171,12 +1171,12 @@ print3d asset --workspace /path/to/ws serve --port 9000  # --workspace 属于 as
 ```
 
 - **仅绑定 `127.0.0.1`**：传其他 host 直接拒绝；不要把它转发到局域网或公网。
-- **只读**：页面没有写入口。改状态、标签、名字走 MCP 工具的确认流程（§10.2）；详情抽屉的 viewer 按钮复用 `model_view` 生成的交互页面。
-- 功能：搜索、按类型（模型 / 参考图 / 切片 / 打印记录）与状态/标签过滤、排序、网格/列表切换、详情抽屉（版本时间线 + 出处 + 关联记录）。参考图卡片与抽屉显示原图，由 `/thumb/<reference_id>` 只读返回（只服务索引中的合法参考图记录，拒绝路径穿越与 ID 不匹配）；切片与打印记录不生成预览，卡片使用字形占位，详情展示关键元数据、失败原因和可点击的关联记录。模型缩略图只读最新版本已缓存的预览图（`cache/previews/`，兼容 `print3d preview` 默认命名、MCP `model_preview` 带参数哈希的命名及 Blender 渲染子目录，优先取 iso 视角，不回退旧版本），看板从不渲染模型。仅接受 `Host` 为 `127.0.0.1` 或 `localhost` 的请求（防 DNS rebinding）；页面、API 与 viewer 响应返回 `Cache-Control: no-store`，缩略图返回 `no-cache`，重渲预览后刷新页面即可看到新缩略图。
-- 看板 API：`/api/search` 支持 `type=model|reference|slice|print`（默认 `model`）及对应 `status` 过滤；`/api/facets` 返回各类型计数 `types` 与所选类型的 `status` 分布；`/api/detail` 返回 `entity`、`provenance` 与 `related`（关联记录摘要，省略 `path` 与构建日志等大字段）。非法 `type` 或该类型不支持的 `status` 返回 400 和可用取值提示。
-- 启动时自动重建一次索引；仅支持 GET/HEAD（写方法返回 405）；Ctrl+C 停止。
+- **浏览与两个写动作**：页面以浏览为主，模型详情抽屉提供「导出」与「切片」两个按钮。「导出」下载最新可用版本的 STL（`POST /api/export`，JSON `{"id": "<asset_id>"}`，返回二进制 `model/stl`，带 `Content-Disposition`、`X-Export-Revision`、`X-Export-Sha256`）；「切片」用本机 `targets` 里已就绪的切片目标运行切片（`POST /api/slice`，JSON `{"id": "<asset_id>"}`，可选 `"target"`；默认取第一个就绪目标），随后轮询 `/api/job?id=<job_id>`，完成后自动切到「切片」模块并打开新切片详情，失败时页面底部提示错误原因。没有就绪切片目标、模型没有可用 STL 或切片失败时，按钮恢复可点并提示原因。改状态、标签、名字仍走 MCP 工具确认流程（§10.2）；写操作只有这两个 POST 端点，校验 `Host`、同源 `Origin`（无 `Origin` 的本地脚本调用也接受）与 `Content-Type: application/json`，请求体不超过 64 KiB，不改模型 manifest、状态或标签。
+- 功能：搜索、按类型（模型 / 参考图 / 切片 / 打印记录）与状态/标签过滤、排序、网格/列表切换、详情抽屉（版本时间线 + 出处 + 关联记录）；模型抽屉可导出最新 STL 或发起切片（结果进入切片模块）。参考图卡片与抽屉显示原图，由 `/thumb/<reference_id>` 只读返回（只服务索引中的合法参考图记录，拒绝路径穿越与 ID 不匹配）；切片与打印记录不生成预览，卡片使用字形占位，详情展示关键元数据、失败原因和可点击的关联记录。模型缩略图只读最新版本已缓存的预览图（`cache/previews/`，兼容 `print3d preview` 默认命名、MCP `model_preview` 带参数哈希的命名及 Blender 渲染子目录，优先取 iso 视角，不回退旧版本），看板从不渲染模型。仅接受 `Host` 为 `127.0.0.1` 或 `localhost` 的请求（防 DNS rebinding）；页面、API 与 viewer 响应返回 `Cache-Control: no-store`，缩略图返回 `no-cache`，重渲预览后刷新页面即可看到新缩略图。
+- 看板 API：`/api/search` 支持 `type=model|reference|slice|print`（默认 `model`）及对应 `status` 过滤；`/api/facets` 返回各类型计数 `types` 与所选类型的 `status` 分布；`/api/detail` 返回 `entity`、`provenance` 与 `related`（关联记录摘要，省略 `path` 与构建日志等大字段）。非法 `type` 或该类型不支持的 `status` 返回 400 和可用取值提示。浏览端点只支持 GET/HEAD；`POST /api/export` 与 `POST /api/slice` 是仅有的两个写端点，其余写方法返回 405；`GET /api/job?id=<job_id>` 查询任务状态与结果（轮询到切片任务终态时看板自动重新索引）。
+- 启动时自动重建一次索引；轮询到切片任务终态时重新索引，使新切片立即出现在「切片」模块；Ctrl+C 停止（退出时关闭自建的切片任务线程池）。
 
-P2 已把参考图、切片和打印记录接入索引与看板；MCP 工具、参数和确认串保持不变，模型写入路径不变。
+P2 已把参考图、切片和打印记录接入索引与看板；模型抽屉支持导出 STL 与发起切片（结果进入切片模块）。MCP 工具、参数和确认串保持不变，模型写入路径不变。
 
 ---
 

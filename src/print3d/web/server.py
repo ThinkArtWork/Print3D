@@ -1,7 +1,8 @@
-"""Read-only web dashboard for the asset hub — ``print3d asset serve``.
+"""Local web dashboard for the asset hub — ``print3d asset serve``.
 
-Binds ``127.0.0.1`` only, serves GET/HEAD only, reads the SQLite catalog only, and
-serves cached preview PNGs / existing viewers without rendering or scanning assets.
+Binds ``127.0.0.1`` only, serves read views from the SQLite catalog, and exposes two
+explicit loopback actions: export an STL and start a slice job whose record lands in
+the slice module. It never renders previews or scans assets on request.
 """
 
 from __future__ import annotations
@@ -14,20 +15,26 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from ..assets import AssetStore, validate_asset_id
 from ..catalog import IMAGE_MIME
 from ..catalog_service import CatalogService
 from ..errors import InvalidArgument, NotFound, Print3DError
+from ..runtime import Runtime
+from ..tools.catalog import dispatch as catalog_dispatch
+from ..tools.slicing import dispatch as slice_dispatch
 from ..viewer import viewer_alias_path
 from ..workspace import Workspace
 
 DEFAULT_PORT = 8765
 _LOOPBACK = "127.0.0.1"
+_LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 _JSON_TYPE = "application/json; charset=utf-8"
 _HTML_TYPE = "text/html; charset=utf-8"
 _PNG_TYPE = "image/png"
+_STL_TYPE = "model/stl"
+_MAX_JSON_BODY = 64 * 1024
 _INITIAL_TOKEN = "__PRINT3D_INITIAL__"
 _INITIAL_LIMIT = 60
 _REFERENCE_ID_RE = re.compile(r"^r_[A-Za-z0-9_]{6,64}$")
@@ -52,13 +59,15 @@ class _Server(ThreadingHTTPServer):
 
 
 class Dashboard:
-    """Workspace + CatalogService + loopback read-only HTTP server."""
+    """Workspace + CatalogService + loopback HTTP server."""
 
     def __init__(self, workspace: Workspace | str | Path, *, catalog: Any | None = None) -> None:
         self.workspace = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         self.service = CatalogService(self.workspace, catalog=catalog) if catalog is not None else CatalogService(self.workspace)
         self._store = AssetStore(self.workspace)
         self.service.reindex()
+        self._runtime: Runtime | None = None
+        self._runtime_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -82,13 +91,17 @@ class Dashboard:
             self._thread.join()
 
     def shutdown(self) -> None:
-        """Stop the server thread and close the catalog (safe to call twice)."""
+        """Stop the server thread, drain write work and close the catalog (safe twice)."""
         server, thread, self._server, self._thread = self._server, self._thread, None, None
         if server is not None:
             server.shutdown()
             server.server_close()
             if thread is not None:
                 thread.join(timeout=5)
+        with self._runtime_lock:
+            runtime, self._runtime = self._runtime, None
+        if runtime is not None and runtime.runner is not None:
+            runtime.runner.shutdown(wait=False)
         self.service.close()
 
     def __enter__(self) -> Dashboard:
@@ -107,9 +120,63 @@ class Dashboard:
             raise InvalidArgument("Dashboard is not started", hint="Use serve() or Dashboard.start() first.")
         return int(self._server.server_address[1])
 
+    def runtime(self) -> Runtime:
+        """Lazily build the tool runtime (config + job runner) used by write actions."""
+        with self._runtime_lock:
+            if self._runtime is None:
+                self._runtime = Runtime.create(workspace=self.workspace)
+        return self._runtime
+
+    def export_stl(self, asset_id: str) -> tuple[Path, dict[str, Any]]:
+        """Run the confirm-gated asset export and return the written STL path."""
+        payload = catalog_dispatch(
+            self.runtime(), action="export", asset_id=asset_id, confirm=f"EXPORT {asset_id}"
+        )
+        return Path(str(payload["path"])), payload
+
+    def start_slice(self, asset_id: str, target: str = "") -> dict[str, Any]:
+        """Slice the asset's latest usable revision with a ready target (first ready by default)."""
+        rt = self.runtime()
+        capabilities = slice_dispatch(rt, "capabilities")
+        targets = [item for item in capabilities.get("targets") or [] if isinstance(item, dict)]
+        ready = [item for item in targets if item.get("ready")]
+        if target:
+            chosen = next((item for item in ready if item.get("name") == target), None)
+            if chosen is None:
+                raise InvalidArgument(
+                    f"Slice target is not ready: {target!r}",
+                    hint="Check `print3d capabilities` or configure targets.<name> in config.json.",
+                )
+        elif ready:
+            chosen = ready[0]
+        else:
+            problems = [str(problem) for item in targets for problem in (item.get("problems") or [])]
+            raise InvalidArgument(
+                "No ready slicing target is configured",
+                hint="; ".join(problems) or "Add targets.<name> to config.json with slicer, printer_model and presets.",
+            )
+        name = str(chosen["name"])
+        return slice_dispatch(
+            rt, action="run", asset_id=asset_id, target=name, confirm=f"SLICE {asset_id} {name}"
+        )
+
+    def job_view(self, job_id: str) -> dict[str, Any]:
+        """Return a small job view; finishing slice jobs re-index so the slice module is current."""
+        job = self.runtime().store.load(job_id)
+        if job.is_terminal and job.kind == "slice.run":
+            self.service.reindex()
+        return {
+            "job_id": job.id,
+            "kind": job.kind,
+            "state": job.state,
+            "error": job.error,
+            "message": job.message,
+            "slice_id": (job.result or {}).get("slice_id"),
+        }
+
 
 def serve(workspace: Workspace | str | Path, *, port: int = DEFAULT_PORT, host: str = _LOOPBACK) -> Dashboard:
-    """Index ``workspace`` and start the read-only dashboard; returns a handle."""
+    """Index ``workspace`` and start the dashboard; returns a handle."""
     dashboard = Dashboard(workspace)
     try:
         return dashboard.start(port=port, host=host)
@@ -161,20 +228,131 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             405, _JSON_TYPE,
             _json_bytes(_fail_envelope(
                 f"{self.command} is not allowed", code="method_not_allowed",
-                hint="The dashboard is read-only; writes go through MCP confirm.",
+                hint="Only POST /api/export and POST /api/slice accept writes; other routes are GET/HEAD.",
             )),
             extra_headers={"Allow": "GET, HEAD", **({"Connection": "close"} if too_large else {})},
         )
 
-    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _method_not_allowed
+    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _method_not_allowed
+
+    def do_POST(self) -> None:
+        if not self._valid_host():
+            return
+        if not self._origin_allowed():
+            return
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/export":
+                self._post_export()
+            elif path == "/api/slice":
+                self._post_slice()
+            else:
+                self._method_not_allowed()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Print3DError as exc:
+            self.close_connection = True
+            self._send_error(exc)
+        except Exception:
+            self.close_connection = True
+            traceback.print_exc()
+            self._send_internal_error()
+
+    def _valid_host(self, *, head_only: bool = False) -> bool:
+        if _host_allowed(self.headers.get("Host")):
+            return True
+        if self.command not in {"GET", "HEAD"}:
+            self.close_connection = True
+        self._respond(403, _JSON_TYPE, _json_bytes(_fail_envelope(
+            "Host not allowed",
+            code="forbidden_host",
+            hint="Open the dashboard via http://127.0.0.1:<port>/ or http://localhost:<port>/.",
+        )), head_only=head_only)
+        return False
+
+    def _origin_allowed(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        parsed = urlparse(origin)
+        host = (self.headers.get("Host") or "").strip().lower()
+        if parsed.scheme != "http" or parsed.hostname not in _LOCAL_HOSTS or parsed.netloc.lower() != host:
+            self.close_connection = True
+            self._respond(403, _JSON_TYPE, _json_bytes(_fail_envelope(
+                "Cross-origin writes are not allowed",
+                code="forbidden_origin",
+                hint="Call the dashboard from its own http://127.0.0.1:<port>/ page.",
+            )))
+            return False
+        return True
+
+    def _read_json_body(self) -> dict[str, Any]:
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self.close_connection = True
+            raise InvalidArgument(
+                "Content-Type must be application/json",
+                hint='Send a JSON object, for example {"id": "a_<timestamp>_<suffix>"}.',
+            )
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self.close_connection = True
+            raise InvalidArgument("Invalid Content-Length header") from None
+        if length <= 0:
+            self.close_connection = True
+            raise InvalidArgument("Request body must not be empty", hint='Send {"id": "<asset_id>"}.')
+        if length > _MAX_JSON_BODY:
+            self.close_connection = True
+            raise InvalidArgument(
+                "Request body is too large",
+                hint=f"Send only {{\"id\": \"<asset_id>\"}} (max {_MAX_JSON_BODY} bytes).",
+            )
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except (UnicodeDecodeError, ValueError):
+            raise InvalidArgument("Request body must be valid JSON", hint='Send {"id": "<asset_id>"}.') from None
+        if not isinstance(payload, dict):
+            raise InvalidArgument("Request body must be a JSON object", hint='Send {"id": "<asset_id>"}.')
+        return payload
+
+    def _post_export(self) -> None:
+        asset_id = _require_asset_id(self._read_json_body())
+        path, result = self.dashboard.export_stl(asset_id)
+        self._respond(200, _STL_TYPE, path.read_bytes(), extra_headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name)}",
+            "X-Export-Revision": str(result.get("revision") or ""),
+            "X-Export-Sha256": str(result.get("sha256") or ""),
+        })
+
+    def _post_slice(self) -> None:
+        payload = self._read_json_body()
+        asset_id = _require_asset_id(payload)
+        target = payload.get("target", "")
+        if not isinstance(target, str):
+            raise InvalidArgument("target must be a string", hint="Omit target to use the first ready slice target.")
+        result = self.dashboard.start_slice(asset_id, target.strip())
+        self._respond(200, _JSON_TYPE, _json_bytes({
+            "ok": True,
+            "job_id": result["job_id"],
+            "slice_id": result["slice_id"],
+            "target": result.get("target"),
+            "printer_model": result.get("printer_model"),
+        }))
+
+    def _send_error(self, exc: Print3DError, *, head_only: bool = False) -> None:
+        status = 404 if isinstance(exc, NotFound) else 400 if isinstance(exc, InvalidArgument) else 500
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self._respond(status, _JSON_TYPE, _json_bytes({"ok": False, "error": exc.to_dict()}), head_only=head_only)
+
+    def _send_internal_error(self, *, head_only: bool = False) -> None:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self._respond(500, _JSON_TYPE, _json_bytes(_fail_envelope(
+                "internal error", code="internal_error", hint="See the dashboard console for the traceback."
+            )), head_only=head_only)
 
     def _dispatch(self, *, head_only: bool) -> None:
-        if not _host_allowed(self.headers.get("Host")):
-            self._respond(403, _JSON_TYPE, _json_bytes(_fail_envelope(
-                "Host not allowed",
-                code="forbidden_host",
-                hint="Open the dashboard via http://127.0.0.1:<port>/ or http://localhost:<port>/.",
-            )), head_only=head_only)
+        if not self._valid_host(head_only=head_only):
             return
         url = urlparse(self.path)
         path, query = url.path, url.query
@@ -190,6 +368,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 if not entity_id:
                     raise InvalidArgument("Missing required parameter: id", hint="Example: /api/detail?id=a_...")
                 self._respond(200, _JSON_TYPE, _json_bytes(_web_detail(self.dashboard.service, entity_id)), head_only=head_only)
+            elif path == "/api/job":
+                job_id = _query_first(query, "id")
+                if not job_id:
+                    raise InvalidArgument("Missing required parameter: id", hint="Example: /api/job?id=j_...")
+                self._respond(200, _JSON_TYPE, _json_bytes({"ok": True, "job": self.dashboard.job_view(job_id)}), head_only=head_only)
             elif path.startswith("/thumb/"):
                 self._send_thumbnail(path.removeprefix("/thumb/"), head_only)
             elif path.startswith("/viewer/"):
@@ -197,20 +380,17 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             else:
                 raise NotFound(
                     f"No such route: {path}",
-                    hint="The dashboard serves /, /api/search, /api/facets, /api/detail, /thumb/<asset_id>, /viewer/<asset_id>.",
+                    hint="Serves /, /api/search, /api/facets, /api/detail, /api/job, /thumb/<id>, /viewer/<id>; POST /api/export and /api/slice.",
                 )
         except Print3DError as exc:
-            status = 404 if isinstance(exc, NotFound) else 400 if isinstance(exc, InvalidArgument) else 500
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self._respond(status, _JSON_TYPE, _json_bytes({"ok": False, "error": exc.to_dict()}), head_only=head_only)
+                self._send_error(exc, head_only=head_only)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
             traceback.print_exc()
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self._respond(500, _JSON_TYPE, _json_bytes(_fail_envelope(
-                    "internal error", code="internal_error", hint="See the dashboard console for the traceback."
-                )), head_only=head_only)
+                self._send_internal_error(head_only=head_only)
 
     def _render_index(self) -> bytes:
         service = self.dashboard.service
@@ -316,7 +496,6 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(body)
 
-
 def _json_bytes(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
@@ -328,6 +507,13 @@ def _host_allowed(value: str | None) -> bool:
     if name not in {"127.0.0.1", "localhost"}:
         return False
     return not sep or (port.isdigit() and 0 <= int(port) <= 65535)
+
+
+def _require_asset_id(payload: dict[str, Any]) -> str:
+    asset_id = payload.get("id")
+    if not isinstance(asset_id, str) or not asset_id.strip():
+        raise InvalidArgument("Missing required field: id", hint='Send {"id": "a_<timestamp>_<suffix>"}.')
+    return asset_id.strip()
 
 
 def _web_detail(service: CatalogService, entity_id: str) -> dict[str, Any]:
