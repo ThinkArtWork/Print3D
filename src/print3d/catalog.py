@@ -9,6 +9,7 @@ index (`entity`, `entity_fts`, append-only `provenance`, `relation`).
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -80,7 +81,16 @@ def _str(value: Any) -> str | None:
 
 
 def _num(value: Any) -> int | float | None:
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
 def _basename(value: Any) -> str | None:
