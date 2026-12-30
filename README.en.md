@@ -73,6 +73,17 @@ For exact tools, parameters and limits, see [Supported](#supported) and the [man
 - **Platforms and Agents**: macOS, Linux and Windows 10/11 x64; Python 3.11+; MCP over stdio or streamable HTTP; DSH, Claude Desktop, Claude Code, Codex, WorkBuddy, Trae and other Agents; `print3d install-mcp` writes host config and `print3d bundle` builds a `.mcpb`.
 - **Security boundaries**: workspace path sandbox, static script review plus POSIX subprocess limits, exact confirmation strings and secret redaction; printer credentials come only from environment variables or `secrets.json`, and a printer with stored credentials cannot be moved to another origin through a tool; SSRF guard for concept-image URLs, Bambu certificate verification by default and asset exports restricted to `exports/`. Windows has no rlimit equivalent: only wall-clock timeout and process-tree termination.
 
+## 1.0.1 Dashboard thumbnail fix (released)
+
+- **Asset dashboard thumbnails**: fixes real preview thumbnails never loading because `hidden` and `loading="lazy"` conflict. Assets with a preview now show it directly and fade it in once loaded; when loading fails or no preview exists, the glyph fallback remains. The detail drawer, search, status and tag filters are unchanged.
+- **Docs and examples**: the README showcase now includes the read-only Asset Hub dashboard screenshot and the main battle tank split-exploded view (12 parts, 9 wedge sockets), in both languages.
+- **Version and compatibility**: the Python package, `server.json`, DSH bundle and npm launcher move together to 1.0.1; `print3d-mcp@1.0.1` pins `print3d==1.0.1`. No new tools, schema or data-format changes; tiers remain core 14 / standard 31 / all 41.
+- **Verification**: macOS full suite `PRINT3D_REQUIRE_BLENDER=1 .venv/bin/python -m pytest -q`: **1261 passed / 12 skipped / 0 failed** (238.43 s); `ruff check src`, `print3d tools --check` (core 14 / standard 31 / all 41, 0 issues), version consistency (2 tests) and targeted Asset Hub tests (20 tests) pass; real-Chromium verification confirmed 7 dashboard thumbnails load and fade in, with search, tag filtering and the detail-drawer preview working.
+- **Scope note**: this patch does not include the Bambu Connect handoff; Bambu LAN's known issues are unchanged from 1.0.0 — see the [1.0.0 notes](release-notes/RELEASE_NOTES_1.0.0.md) and this release's notes.
+
+<details>
+<summary>Earlier versions (0.4.2 – 1.0.0)</summary>
+
 ## 1.0.0 Asset Hub and stability hardening (released)
 
 - **Asset Hub**: adds 7 asset tools (`asset_detail`, `asset_list`, `asset_reindex`, `asset_rename`, `asset_search`, `asset_status`, `asset_tag`); the tier distribution is **14 / 31 / 41**, with existing tool names, schemas and confirm strings unchanged. On-disk manifests stay the source of truth; a rebuildable SQLite index and FTS5 Chinese/English full-text search cover name, tags and prompt, alongside statuses (active/archived/trashed), controlled tags and a provenance timeline. The read-only `print3d asset serve` web dashboard binds `127.0.0.1` only, validates `Host`, and projects detail responses to display fields only.
@@ -81,8 +92,6 @@ For exact tools, parameters and limits, see [Supported](#supported) and the [man
 - **Docs and verification**: corrects `Cache-Control`, `Host` validation, `standard/all` tier counts and write descriptions. macOS full suite `1259 passed / 12 skipped`; Windows 11 x64 regression ran `1200 passed / 71 skipped` without the Blender gate and `1218 passed / 53 skipped / 0 failed` with the Blender 5.3.0 gate; `ruff check src` and `tools --check` pass. The 8 first-round Windows failures were test-fixture environment issues (shebangs written without UTF-8 under cp936, Blender absent from PATH); the r2 test fixes made the suite green. The `probe_slots` fix found during the Windows regression is included in 1.0.0: Bambu's adapter now implements `filament_slots()` and returns a structured unavailable error instead of crashing or clearing manually configured slots; the macOS full suite was re-run afterwards with `1260 passed / 12 skipped`.
 - **Compatibility**: adds 7 `asset_*` tools; `standard` is 31 and `all` is 41 (0.9.1 was 14 / 28 / 34); existing tool names, schemas and confirm strings are unchanged. The npm launcher `print3d-mcp@1.0.0` pins `print3d==1.0.0`.
 
-<details>
-<summary>Earlier versions (0.4.2 – 0.9.1)</summary>
 
 ## Engine loop, on-demand context and 3MF mesh editing in 0.9.1 (released)
 
@@ -235,42 +244,42 @@ Repository: https://github.com/ThinkArtWork/Print3D
 Requirements: Python 3.11+, uv; git only for a source install.
 
 1. Check the OS and dependencies. If uv is missing, install it the official way. If Python is too old, tell me; do not change the system Python.
-2. Run: uvx --python 3.11 --from "print3d==1.0.0" print3d init. Do not add [cad]; the core package carries no CAD dependency.
+2. Run: uvx --python 3.11 --from "print3d==1.0.1" print3d init. Do not add [cad]; the core package carries no CAD dependency.
 3. Run print3d doctor and print3d capabilities (or uv run for a source install) and report the modelling engines, render, slicer and printer status.
 4. Check whether OrcaSlicer and Blender are installed. If missing, only report it; do not download large installers automatically.
 5. Generate a stdio config for my Agent (DSH / Claude Desktop / Codex / WorkBuddy / Trae), preferring uvx. If the GUI cannot find uvx, use the absolute path from command -v uvx. Show me the config before writing it.
-6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d.
+6. Do not install a modelling engine yet. When I ask for parametric modelling, run: uvx --python 3.11 --from "print3d==1.0.1" print3d engines install build123d.
 7. Do not ask for API keys; the core features do not need them. Finish with one test prompt I can try.
 ```
 
 ### Recommended: uvx
 
 ```bash
-uvx --python 3.11 --from "print3d==1.0.0" print3d init
-uvx --python 3.11 --from "print3d==1.0.0" print3d capabilities
-uvx --python 3.11 --from "print3d==1.0.0" print3d doctor
+uvx --python 3.11 --from "print3d==1.0.1" print3d init
+uvx --python 3.11 --from "print3d==1.0.1" print3d capabilities
+uvx --python 3.11 --from "print3d==1.0.1" print3d doctor
 ```
 
 The core package no longer pulls in CAD dependencies: the first run downloads only Python 3.11 (if missing) and the core dependencies, which is enough for slicing, printing, Blender, cloud/local mesh generation, STL import and preview. Parametric modelling and STEP feature measurement need a modelling engine; install the default build123d engine when you need it:
 
 ```bash
-uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d
+uvx --python 3.11 --from "print3d==1.0.1" print3d engines install build123d
 ```
 
-That installs build123d/OCP (about 250 MB) into the same uvx environment used above; `print3d engines` shows every engine's status. You can use FreeCAD instead (install it yourself; `print3d engines install freecad` only prints the download link), Sculta (`print3d engines install sculta`), or a third-party engine declared in `cad.engines`. To get CAD in one step, replace `print3d==1.0.0` with `print3d[cad]==1.0.0` in the commands.
+That installs build123d/OCP (about 250 MB) into the same uvx environment used above; `print3d engines` shows every engine's status. You can use FreeCAD instead (install it yourself; `print3d engines install freecad` only prints the download link), Sculta (`print3d engines install sculta`), or a third-party engine declared in `cad.engines`. To get CAD in one step, replace `print3d==1.0.1` with `print3d[cad]==1.0.1` in the commands.
 
-`uvx` runs the command in an isolated environment and installs nothing globally; when that environment's cache is cleared or the spec changes, engines installed into it are not kept. The first start downloads Python and the core dependencies; how long that takes depends on your network and package mirror and may exceed a client's default timeout. For regular use, install it persistently instead: run `uv tool install "print3d==1.0.0"`, set `command` to `print3d`, and install modelling engines with the same `print3d` command. Until build123d is installed, the `cad` check in `print3d doctor` is a `warn` (it does not affect `ok`) and prints the install command; it becomes `pass` once build123d is installed (in 0.9.0 this check is still a `fail`; the next patch release changes it to `warn`). That check only covers build123d: installing FreeCAD does not turn it into `pass`; use `print3d engines` for the full engine list.
+`uvx` runs the command in an isolated environment and installs nothing globally; when that environment's cache is cleared or the spec changes, engines installed into it are not kept. The first start downloads Python and the core dependencies; how long that takes depends on your network and package mirror and may exceed a client's default timeout. For regular use, install it persistently instead: run `uv tool install "print3d==1.0.1"`, set `command` to `print3d`, and install modelling engines with the same `print3d` command. Until build123d is installed, the `cad` check in `print3d doctor` is a `warn` (it does not affect `ok`) and prints the install command; it becomes `pass` once build123d is installed (in 0.9.0 this check is still a `fail`; the next patch release changes it to `warn`). That check only covers build123d: installing FreeCAD does not turn it into `pass`; use `print3d engines` for the full engine list.
 
 ### Alternative: npx
 
-With Node 18+, the npm launcher delegates to the same `print3d==1.0.0`:
+With Node 18+, the npm launcher delegates to the same `print3d==1.0.1`:
 
 ```bash
 npx -y print3d-mcp init
 npx -y print3d-mcp doctor
 ```
 
-Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package likewise ships without CAD dependencies; when you need modelling, run `npx -y print3d-mcp engines install build123d`, or set `PRINT3D_SPEC="print3d[cad]==1.0.0"` to install CAD in one step.
+Set the MCP client's `command` to `npx` and `args` to `["-y", "print3d-mcp", "serve", "--stdio"]`. The npm package likewise ships without CAD dependencies; when you need modelling, run `npx -y print3d-mcp engines install build123d`, or set `PRINT3D_SPEC="print3d[cad]==1.0.1"` to install CAD in one step.
 
 Starting with 0.3.0 the PyPI package is split into core and a CAD extra: `print3d` installs only the MCP server, slicing and printer control; `print3d[cad]` adds build123d/OCP (about 250 MB). Since 0.8.0 modelling engines are pluggable and the core package no longer requires build123d: `print3d engines` lists engines, `print3d engines install build123d|sculta` installs them on demand, and FreeCAD must be installed separately. For a source checkout use `uv sync --extra dev --extra cad`; omit `--extra cad` if you only slice and print and run `uv run print3d engines install build123d` later. Run `print3d doctor` after installing.
 
@@ -281,13 +290,13 @@ Register Print3D with your Agent (DSH, Claude Desktop, Codex, WorkBuddy, Trae, e
   "mcpServers": {
     "print3d": {
       "command": "uvx",
-      "args": ["--python", "3.11", "--from", "print3d==1.0.0", "print3d", "serve", "--stdio"]
+      "args": ["--python", "3.11", "--from", "print3d==1.0.1", "print3d", "serve", "--stdio"]
     }
   }
 }
 ```
 
-`command` must be discoverable by the Agent: either on `PATH` or an absolute path (use `uvx.exe` on Windows). Agents launched from a GUI may not have `~/.local/bin` on `PATH`; use the output of `command -v uvx` in that case. If you switch to `uv tool install`, set `command` to `print3d` and `args` to `["serve", "--stdio"]`. When you need parametric modelling, run `uvx --python 3.11 --from "print3d==1.0.0" print3d engines install build123d` with the same `--from` spec so the engine lands in the environment the Agent actually uses; or change the spec in the config to `print3d[cad]==1.0.0`. Note that a temporary `uvx` environment loses engines when its cache is cleared; use `uv tool install` for regular use.
+`command` must be discoverable by the Agent: either on `PATH` or an absolute path (use `uvx.exe` on Windows). Agents launched from a GUI may not have `~/.local/bin` on `PATH`; use the output of `command -v uvx` in that case. If you switch to `uv tool install`, set `command` to `print3d` and `args` to `["serve", "--stdio"]`. When you need parametric modelling, run `uvx --python 3.11 --from "print3d==1.0.1" print3d engines install build123d` with the same `--from` spec so the engine lands in the environment the Agent actually uses; or change the spec in the config to `print3d[cad]==1.0.1`. Note that a temporary `uvx` environment loses engines when its cache is cleared; use `uv tool install` for regular use.
 
 Core modelling, preview and export need no API keys. Only optional paths do:
 
@@ -339,7 +348,7 @@ uv sync --extra dev --extra cad
 - **A guarantee that a print will succeed**: geometry checks and printability scores are decision aids, not structural simulation or certification.
 - **Weaker isolation on Windows**: Windows has no POSIX `rlimit` equivalent, so generated code is bounded only by the wall-clock timeout and a process-tree kill; macOS and Linux additionally cap CPU time, file size and open files. The `sandbox` field of `print3d capabilities` reports exactly what the machine enforces.
 - **Hardware-verified Bambu LAN / PrusaLink**: Bambu LAN has been verified on a Bambu Lab A1 for MQTT/TLS authentication, status, headless Bambu Studio slicing, FTPS upload and the send handshake; **the physical print is not yet complete** — A1 firmware rejects LAN start commands that do not come through Bambu Connect (`0500-4003`). `printer(action="probe_slots")` returns a structured unavailable error for Bambu without crashing or clearing manually configured slots, and `cancel` / `flow_calibrate` have not been hardware-verified; X1 / P1 are unverified. PrusaLink still has simulated tests only. The Snapmaker U1 remains the only target with a full verified print.
-- **A stable release**: `1.0.0` was released on 2026-12-30 on GitHub Releases, PyPI and npm. Starting with 1.0 the project follows semantic versioning, so breaking changes only land in major versions — read the release notes before upgrading.
+- **A stable release**: the latest stable release is `1.0.1`, published on 2026-12-30 on GitHub Releases, PyPI and npm (`1.0.0` shipped earlier the same day; this patch fixes dashboard thumbnails). Starting with 1.0 the project follows semantic versioning, so breaking changes only land in major versions — read the release notes before upgrading.
 
 ## Version history
 
@@ -347,6 +356,7 @@ Each release has its own tag and GitHub Release; published versions are never ov
 
 | Version | Released | Install | Notes |
 | --- | --- | --- | --- |
+| 1.0.1 | 2026-12-30 | `print3d[cad]==1.0.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v1.0.1) |
 | 1.0.0 | 2026-12-30 | `print3d[cad]==1.0.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v1.0.0) |
 | 0.9.1 | 2026-12-22 | `print3d[cad]==0.9.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.9.1) |
 | 0.9.0 | 2026-12-22 | `print3d[cad]==0.9.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.9.0) |
