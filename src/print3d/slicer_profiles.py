@@ -152,6 +152,42 @@ def _patch_json(path: Path, values: dict[str, Any]) -> Path:
     return path
 
 
+
+#: Bed-temperature keys a slicer start gcode can read, and the bed temperature
+#: Bambu Studio targets slice at when nothing overrides it.  Bambu Studio's
+#: built-in printer start gcode falls back to 35 °C with no override, which
+#: delaminated a PLA cube on the A1's textured PEI plate (2027-01-02); the
+#: user's standing default for the default plate is 55 °C.  Every plate key is
+#: set so an explicit plate pick without bed_temp also stays in PLA range.
+_BED_PLATE_KEYS = (
+    "hot_plate",
+    "textured_plate",
+    "cool_plate",
+    "eng_plate",
+    "supertack_plate",
+    "graphic_effect_plate",
+)
+_BED_KEYS = frozenset(
+    {"bed_temperature", "first_layer_bed_temperature"}
+    | {
+        f"{plate}{suffix}"
+        for plate in _BED_PLATE_KEYS
+        for suffix in ("_temp", "_temp_initial_layer")
+    }
+)
+_BED_DEFAULT_OVERRIDES: dict[str, str] = {
+    "bed_temperature": "55",
+    "first_layer_bed_temperature": "55",
+    **{f"{plate}_temp": "55" for plate in _BED_PLATE_KEYS},
+    **{f"{plate}_temp_initial_layer": "55" for plate in _BED_PLATE_KEYS},
+}
+
+
+def _has_bed_override(*sources: dict[str, Any]) -> bool:
+    """True when any source already pins one of the bed-temperature keys."""
+    return any(key in source for source in sources for key in _BED_KEYS)
+
+
 def prepare_profiles(
     target: TargetSettings,
     workdir: Path,
@@ -184,6 +220,11 @@ def prepare_profiles(
     elif options is not None:
         overrides.update(options.process_overrides())
         filament_overrides = options.filament_overrides()
+
+    if adapter == "bambustudio" and not _has_bed_override(overrides, filament_overrides):
+        # Without an override Bambu Studio's built-in start gcode heats the bed
+        # to 35 °C (2027-01-02 A1 delamination); pin the standing 55 °C default.
+        filament_overrides.update(_BED_DEFAULT_OVERRIDES)
 
     if adapter == "prusaslicer" or (not overrides and not filament_overrides and toolhead <= 0):
         return PreparedProfiles(
