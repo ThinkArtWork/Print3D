@@ -1027,7 +1027,7 @@ Successful slices are reused by default: the cache key covers the STL content, e
 | `fan_speed` / `aux_fan_speed` / `fan_first_layers` | Part fan, auxiliary/chamber fan, and turning the fan off for the first layers |
 | `printer` + `slot` | Bind a printer and a filament slot; the slot's material/colour is picked up automatically, and a material conflict is rejected |
 
-Material temperatures are mapped automatically from `material`; for fine-tuning, override them explicitly with `bed_temp` / `nozzle_temp`. On Bambu Studio targets, when neither `bed_temp` nor `material` is given, the bed defaults to 55 °C (the slicer's built-in start gcode falls back to 35 °C without an override, which delaminated PLA on an A1 on 2027-01-02); supplying `material` keeps the material-mapped value. For multi-toolhead and filament slot configuration on the U1, see §9.3.
+Material temperatures are mapped automatically from `material`; for fine-tuning, override them explicitly with `bed_temp` / `nozzle_temp`. The bed temperature can be overridden manually with `bed_temp`; when untouched it defaults to 65 °C, and supplying `material` keeps the material-mapped value. The Bambu Studio slicer's built-in start gcode falls back to 35 °C without an override (which delaminated PLA on an A1 on 2027-01-02), so Print3D always supplies an explicit bed-temperature override for it. For multi-toolhead and filament slot configuration on the U1, see §9.3.
 
 ### 8.5 Common slicing problems
 

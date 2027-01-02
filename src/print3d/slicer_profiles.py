@@ -157,7 +157,7 @@ def _patch_json(path: Path, values: dict[str, Any]) -> Path:
 #: Bambu Studio targets slice at when nothing overrides it.  Bambu Studio's
 #: built-in printer start gcode falls back to 35 °C with no override, which
 #: delaminated a PLA cube on the A1's textured PEI plate (2027-01-02); the
-#: user's standing default for the default plate is 55 °C.  Every plate key is
+#: user's standing default for the default plate is 65 °C.  Every plate key is
 #: set so an explicit plate pick without bed_temp also stays in PLA range.
 _BED_PLATE_KEYS = (
     "hot_plate",
@@ -176,10 +176,10 @@ _BED_KEYS = frozenset(
     }
 )
 _BED_DEFAULT_OVERRIDES: dict[str, str] = {
-    "bed_temperature": "55",
-    "first_layer_bed_temperature": "55",
-    **{f"{plate}_temp": "55" for plate in _BED_PLATE_KEYS},
-    **{f"{plate}_temp_initial_layer": "55" for plate in _BED_PLATE_KEYS},
+    "bed_temperature": "65",
+    "first_layer_bed_temperature": "65",
+    **{f"{plate}_temp": "65" for plate in _BED_PLATE_KEYS},
+    **{f"{plate}_temp_initial_layer": "65" for plate in _BED_PLATE_KEYS},
 }
 
 
@@ -223,7 +223,7 @@ def prepare_profiles(
 
     if adapter == "bambustudio" and not _has_bed_override(overrides, filament_overrides):
         # Without an override Bambu Studio's built-in start gcode heats the bed
-        # to 35 °C (2027-01-02 A1 delamination); pin the standing 55 °C default.
+        # to 35 °C (2027-01-02 A1 delamination); pin the standing 65 °C default.
         filament_overrides.update(_BED_DEFAULT_OVERRIDES)
 
     if adapter == "prusaslicer" or (not overrides and not filament_overrides and toolhead <= 0):

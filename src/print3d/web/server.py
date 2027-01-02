@@ -1164,10 +1164,9 @@ def _target_preset_defaults(rt: Runtime, target_name: str) -> dict[str, Any]:
         "top_shells": _opt_num(merged("top_shell_layers", proc)),
         "bottom_shells": _opt_num(merged("bottom_shell_layers", proc)),
         "nozzle_temp": _opt_num(over.get("nozzle_temperature", fil.get("nozzle_temperature"))),
-        "bed_temp": _opt_num(
-            over.get("textured_plate_temp") or over.get("hot_plate_temp")
-            or fil.get("textured_plate_temp") or fil.get("hot_plate_temp")
-        ),
+        # 2027-01-02 user directive: an untouched bed temperature slices at 65 °C
+        # on every target, so the placeholder must not advertise a preset bed.
+        "bed_temp": 65,
     }
     return {key: value for key, value in defaults.items() if value is not None}
 

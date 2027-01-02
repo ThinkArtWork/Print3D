@@ -7,9 +7,12 @@ from typing import Any
 
 from .errors import InvalidArgument
 
+#: Nozzle/bed defaults per material.  PLA's bed follows the 2027-01-02 user
+#: directive: PLA-on-PEI stays inside 50-65 °C and 65 matches the Bambu
+#: filament profiles, so an untouched bed never lands below the safe band.
 MATERIAL_TEMPS: dict[str, tuple[int, int]] = {
-    "PLA": (210, 60),
-    "PLA+": (215, 60),
+    "PLA": (210, 65),
+    "PLA+": (215, 65),
     "PETG": (240, 80),
     "ABS": (260, 100),
     "ASA": (260, 100),
@@ -166,8 +169,13 @@ class SliceOptions:
             if pair is not None:
                 nozzle = nozzle if nozzle is not None else pair[0]
                 bed = bed if bed is not None else pair[1]
-                if plate and self.bed_temp is None:
-                    bed = max(0, bed + int(BUILD_PLATES[plate]["adjust"]))
+            if plate and self.bed_temp is None:
+                bed = max(0, bed + int(BUILD_PLATES[plate]["adjust"]))
+        if bed is None:
+            # 2027-01-02 user directive: an untouched bed temperature slices at
+            # 65 °C (PLA-on-PEI safe band 50-65 °C).  Bambu Studio's built-in
+            # start gcode otherwise falls back to 35 °C and delaminated a cube.
+            bed = 65
         _check_range(nozzle, 150, 350, "nozzle_temp must be between 150 and 350 °C", int)
         _check_range(bed, 0, 150, "bed_temp must be between 0 and 150 °C", int)
 

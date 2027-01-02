@@ -1027,7 +1027,7 @@ slice(action="inspect", slice_id="s_…")
 | `fan_speed` / `aux_fan_speed` / `fan_first_layers` | 模型风扇、辅助/腔体风扇、前几层关风扇 |
 | `printer` + `slot` | 绑定打印机和耗材槽；自动取槽的材质/颜色，材质冲突会拒绝 |
 
-材料温度会按 `material` 自动映射；需要精调时用 `bed_temp` / `nozzle_temp` 显式覆盖。Bambu Studio 目标在既未给 `bed_temp` 也未给 `material` 时默认 55 °C 热床（切片器内置启动代码在没有覆盖时回退 35 °C，2027-01-02 曾导致 PLA 在 A1 上脱板）；给了 `material` 则仍按材料映射值。U1 的多工具头与耗材槽配置见 §9.3。
+材料温度会按 `material` 自动映射；需要精调时用 `bed_temp` / `nozzle_temp` 显式覆盖。热床温度可用 `bed_temp` 手动覆盖；不覆盖时默认 65 °C，给了 `material` 则按材料映射值。Bambu Studio 切片器内置启动代码在没有覆盖时回退 35 °C（2027-01-02 曾导致 PLA 在 A1 上脱板），Print3D 为其始终补显式床温覆盖。U1 的多工具头与耗材槽配置见 §9.3。
 
 ### 8.5 切片常见问题
 
