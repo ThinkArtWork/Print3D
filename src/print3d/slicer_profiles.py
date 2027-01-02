@@ -152,6 +152,62 @@ def _patch_json(path: Path, values: dict[str, Any]) -> Path:
     return path
 
 
+def _included_presets(path: Path) -> list[Path]:
+    """Sibling template files named by a Bambu Studio preset's ``include`` list."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    names = data.get("include") if isinstance(data, dict) else None
+    if not isinstance(names, list):
+        return []
+    found: list[Path] = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        stem = name.strip()
+        if Path(stem).name != stem:  # include entries are sibling preset names
+            continue
+        candidate = path.parent / f"{stem}.json"
+        if candidate.is_file():
+            found.append(candidate)
+    return found
+
+
+def _materialize_includes(path: Path) -> None:
+    """Copy ``include`` template values into a private machine preset.
+
+    Bambu Studio's GUI resolves ``include`` entries (machine_start_gcode and
+    friends) from the system preset bundle, but its CLI reads the passed machine
+    JSON directly and otherwise falls back to a bare ``G28`` start sequence.
+    Without the stock start macro the printer never sees the conditional
+    calibration blocks, so Connect's bed-leveling / flow-calibration flags do
+    nothing.  Explicit leaf keys win over the templates.
+    """
+    includes = _included_presets(path)
+    if not includes:
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    for include in includes:
+        try:
+            template = json.loads(include.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(template, dict):
+            continue
+        for key, value in template.items():
+            if key in {"name", "instantiation", "include", "inherits"}:
+                continue
+            data.setdefault(key, value)
+    data.pop("include", None)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
 #: Bed-temperature keys a slicer start gcode can read, and the bed temperature
 #: Bambu Studio targets slice at when nothing overrides it.  Bambu Studio's
 #: built-in printer start gcode falls back to 35 °C with no override, which
@@ -200,6 +256,7 @@ def prepare_profiles(
     options_summary = options.resolved() if options is not None else None
     warnings: list[str] = []
     toolhead = int(options.toolhead) if options is not None else 0
+    machine_includes = _included_presets(machine)
 
     if adapter == "prusaslicer":
         if overrides or filament_overrides or requests_process_material(options):
@@ -228,7 +285,9 @@ def prepare_profiles(
         # to 35 °C (2027-01-02 A1 delamination); pin the standing 65 °C default.
         filament_overrides.update(_BED_DEFAULT_OVERRIDES)
 
-    if adapter == "prusaslicer" or (not overrides and not filament_overrides and toolhead <= 0):
+    if adapter == "prusaslicer" or (
+        not overrides and not filament_overrides and toolhead <= 0 and not machine_includes
+    ):
         return PreparedProfiles(
             machine,
             process,
@@ -249,7 +308,13 @@ def prepare_profiles(
         shutil.copyfile(process, folder / process.name)
         for item in filaments:
             shutil.copyfile(item, folder / item.name)
-        machine_copy = machine
+        if machine_includes:
+            shutil.copyfile(machine, folder / machine.name)
+            for include in machine_includes:
+                shutil.copyfile(include, folder / include.name)
+            machine_copy = folder / machine.name
+        else:
+            machine_copy = machine
         datadir_copy = datadir
         process_copy = folder / process.name
         filament_copy = [folder / item.name for item in filaments]
@@ -272,6 +337,7 @@ def prepare_profiles(
             "process/material overrides were written to a private copy of the vendor profiles; "
             f"the installed profiles stay untouched ({source_root})"
         )
+    _materialize_includes(machine_copy)
     _patch_json(process_copy, overrides)
     for item in filament_copy:
         _patch_json(item, filament_overrides)
