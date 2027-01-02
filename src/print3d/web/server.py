@@ -47,6 +47,7 @@ _HTML_TYPE = "text/html; charset=utf-8"
 _PNG_TYPE = "image/png"
 _EXPORT_MIME = {"stl": "model/stl", "step": "model/step", "3mf": "model/3mf"}
 _MAX_JSON_BODY = 64 * 1024
+_MAX_DRAIN_BODY = 1024 * 1024  # bounded drain so normal over-limit clients can read the 400
 _INITIAL_TOKEN = "__PRINT3D_INITIAL__"
 _INITIAL_LIMIT = 60
 _REFERENCE_ID_RE = re.compile(r"^r_[A-Za-z0-9_]{6,64}$")
@@ -479,9 +480,30 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _drain_body(self, length: int) -> None:
+        """Discard a bounded request body before closing, so Windows does not reset the reply."""
+        remaining = min(max(length, 0), _MAX_DRAIN_BODY)
+        if remaining <= 0:
+            return
+        previous = self.connection.gettimeout()
+        try:
+            self.connection.settimeout(2.0)
+            while remaining > 0:
+                chunk = self.rfile.read(min(64 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                self.connection.settimeout(previous)
+
     def _read_json_body(self) -> dict[str, Any]:
         content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
+            with contextlib.suppress(ValueError):
+                self._drain_body(int(self.headers.get("Content-Length") or "0"))
             self.close_connection = True
             raise InvalidArgument(
                 "Content-Type must be application/json",
@@ -496,6 +518,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise InvalidArgument("Request body must not be empty", hint='Send {"id": "<asset_id>"}.')
         if length > _MAX_JSON_BODY:
+            self._drain_body(length)
             self.close_connection = True
             raise InvalidArgument(
                 "Request body is too large",
@@ -652,7 +675,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        for key, value in (extra_headers or {}).items():
+        headers = dict(extra_headers or {})
+        # Write-path validation errors set close_connection (the request body may
+        # be unread). HTTP/1.1 defaults to keep-alive, so tell pooled clients the
+        # connection is ending instead of letting them reuse a closing socket.
+        if self.close_connection and not any(key.lower() == "connection" for key in headers):
+            headers["Connection"] = "close"
+        for key, value in headers.items():
             self.send_header(key, value)
         self.end_headers()
         if not head_only:
