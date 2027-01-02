@@ -1,9 +1,13 @@
 """Local web dashboard for the asset hub — ``print3d asset serve``.
 
-Binds ``127.0.0.1`` only, serves read views from the SQLite catalog, and exposes two
-explicit loopback actions: export a model (STL, STEP when present, or 3MF built from
-the verified STL) and start a slice job (with optional target/parameters) whose record
-lands in the slice module. It never renders previews or scans assets on request.
+Binds ``127.0.0.1`` only, serves read views from the SQLite catalog, and exposes
+explicit loopback actions: export a model (STL, STEP when present, or 3MF built
+from the verified STL), start a slice job (with optional target/parameters)
+whose record lands in the slice module, send a slice's G-code to a configured
+printer (also the reprint path), and manage printers — the loopback UI acts as
+the operator for config.json entries and secrets.json printer credentials.
+It never renders previews or scans assets on request, and never echoes a
+credential value.
 """
 
 from __future__ import annotations
@@ -26,15 +30,26 @@ from xml.sax.saxutils import escape as xml_escape
 from ..assets import AssetStore, validate_asset_id
 from ..catalog import IMAGE_MIME
 from ..catalog_service import CatalogService
+from ..config import PRINTER_SECRET_ROLES
 from ..errors import InvalidArgument, NotFound, Print3DError
 from ..jobs import sha256_file
 from ..preview import load_stl
+from ..printer_http import same_origin
+from ..printers import printer_credential_role, validate_printer_id
 from ..runtime import Runtime
 from ..slicer_discovery import normalise_slicer
 from ..slicer_options import BUILD_PLATES, INFILL_PATTERNS, MATERIAL_TEMPS, SliceOptions
 from ..slicer_profiles import load_preset, resolve_profiles
 from ..tools.catalog import dispatch as catalog_dispatch
 from ..tools.common import SLICE_OPTION_KEYS
+
+# The dashboard reuses the MCP send/printer implementations verbatim (they own
+# the locks, idempotency markers, model/slot checks and confirm strings); only
+# the transport differs, so nothing here re-implements a send.
+from ..tools.printers import _send_impl as tool_send
+from ..tools.printers import printer_remove as tool_printer_remove
+from ..tools.printers import printer_save as tool_printer_save
+from ..tools.printers import printer_status as tool_printer_status
 from ..tools.slicing import dispatch as slice_dispatch
 from ..viewer import viewer_alias_path
 from ..workspace import Workspace
@@ -65,6 +80,16 @@ _PRINT_FIELDS = (
     "printer_id", "slice_id", "asset_id", "revision", "started", "flow_calibrate",
     "filename", "error", "error_code", "duration_seconds", "finished_at",
 )
+# The dashboard form offers the four concrete vendor protocols; the generic
+# ``http`` adapter stays config.json-only (its declarative endpoint table has
+# no simple form equivalent).  Each maps to exactly one credential role.
+_DASHBOARD_ADAPTERS = ("bambu_lan", "moonraker", "octoprint", "prusalink")
+_CREDENTIAL_FIELD = {
+    "bambu_lan": "access_code",
+    "moonraker": "api_key",
+    "octoprint": "api_key",
+    "prusalink": "password",
+}
 
 _TEMPLATE = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
 if _INITIAL_TOKEN not in _TEMPLATE:  # pragma: no cover - packaging guard
@@ -278,6 +303,160 @@ class Dashboard:
             confirm=f"SLICE {asset_id} {name}",
         )
 
+    # -- printers -----------------------------------------------------------
+
+    def printers(self) -> list[dict[str, Any]]:
+        """Configured printers with credential status; never the values."""
+        rt = self.runtime()
+        out: list[dict[str, Any]] = []
+        for entry in rt.loaded.config.printers:
+            role = printer_credential_role(entry)
+            out.append({
+                "id": entry.id,
+                "model": entry.model or "",
+                "adapter": (entry.adapter or "").lower(),
+                "base_url": entry.base_url or "",
+                "serial": entry.serial or "",
+                "username": entry.username or "",
+                "enabled": bool(entry.enabled),
+                "credential_role": role,
+                "credential_source": rt.secrets.printer_secret_source(entry.id, role) if role else None,
+            })
+        return out
+
+    def printer_status(self, printer_id: str) -> dict[str, Any]:
+        """Live status for one printer; offline/unreachable degrades to ``ok: false``."""
+        validate_printer_id(printer_id)
+        rt = self.runtime()
+        try:
+            payload = tool_printer_status(rt, printer_id)
+        except Print3DError as exc:
+            return {"id": printer_id, "ok": False, "error": exc.to_dict()}
+        except Exception as exc:  # a third-party adapter may raise anything
+            return {
+                "id": printer_id,
+                "ok": False,
+                "error": {
+                    "code": "adapter_unavailable",
+                    "message": str(exc) or exc.__class__.__name__,
+                    "hint": None,
+                },
+            }
+        return {"id": printer_id, "ok": True, "state": payload.get("state") or {}}
+
+    def save_printer(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Add or update one printer from the dashboard form (the loopback operator UI).
+
+        Validation, the confirm ritual and the credential-origin guard stay in
+        ``printer_save``; this wrapper only maps the form onto it and writes the
+        credential into secrets.json (the sole secret write the dashboard does).
+        """
+        rt = self.runtime()
+        printer_id = _require_printer_id(body)
+        validate_printer_id(printer_id)
+        adapter = str(body.get("adapter") or "").strip().lower()
+        if adapter not in _DASHBOARD_ADAPTERS:
+            raise InvalidArgument(
+                f"Unknown printer brand: {adapter or '(none)'}",
+                hint=f"Supported brands: {', '.join(_DASHBOARD_ADAPTERS)}.",
+            )
+        base_url = str(body.get("base_url") or "").strip()
+        if not base_url:
+            raise InvalidArgument(
+                "Printer address (base_url) is required",
+                hint="Example: http://192.168.1.50:7125 (Moonraker) or http://192.168.1.50 (OctoPrint).",
+            )
+        enabled = body.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise InvalidArgument("enabled must be a boolean")
+        role = _CREDENTIAL_FIELD[adapter]
+        credential = str(body.get(role) or "").strip()
+        current = next((item for item in rt.loaded.config.printers if item.id == printer_id), None)
+        if credential and rt.secrets.printer_secret_source(printer_id, role) == "env":
+            raise InvalidArgument(
+                f"Printer {printer_id} already takes its {role} from the environment",
+                hint="Change or unset the PRINT3D_PRINTER_* variable; a file entry would be shadowed by it.",
+            )
+        if current is not None and current.base_url and not same_origin(current.base_url, base_url):
+            # The credential is bound to its origin: an address change must carry
+            # a fresh one, which replaces the stored file entry on success.
+            # Environment credentials are the operator's own and simply follow
+            # the address the operator just chose here.
+            if _has_file_secret(rt.secrets, printer_id) and not credential:
+                raise InvalidArgument(
+                    f"Printer {printer_id} has a stored credential; changing its address requires re-entering the credential",
+                    hint="Enter the access code / password / API key again, or keep the current address.",
+                )
+        elif current is None and _has_file_secret(rt.secrets, printer_id) and not credential:
+            # remove -> re-add: the old file credential is orphaned; require a fresh one.
+            raise InvalidArgument(
+                f"Printer {printer_id} still has credentials in secrets.json from a previous configuration",
+                hint="Enter the credential again, or remove the entry from secrets.json as the operator.",
+            )
+        tool_printer_save(
+            rt,
+            printer_id,
+            f"SAVE PRINTER {printer_id}",
+            adapter=adapter,
+            base_url=base_url,
+            model=str(body.get("model") or "").strip(),
+            serial=str(body.get("serial") or "").strip(),
+            username=str(body.get("username") or "").strip(),
+            enabled=enabled if isinstance(enabled, bool) else None,
+            operator=True,
+        )
+        if credential:
+            rt.secrets.set_printer_secret(printer_id, role, credential)
+        saved = next((item for item in rt.loaded.config.printers if item.id == printer_id), None)
+        return {
+            "ok": True,
+            "printer": {
+                "id": printer_id,
+                "adapter": adapter,
+                "base_url": base_url,
+                "model": (saved.model if saved else "") or "",
+                "serial": (saved.serial if saved else "") or "",
+                "username": (saved.username if saved else "") or "",
+                "enabled": bool(saved.enabled) if saved else True,
+                "credential_role": role,
+                "credential_source": rt.secrets.printer_secret_source(printer_id, role),
+            },
+        }
+
+    def remove_printer(self, printer_id: str) -> dict[str, Any]:
+        """Delete one printer; the loopback UI also drops its orphaned file credential."""
+        rt = self.runtime()
+        validate_printer_id(printer_id)
+        tool_printer_remove(rt, printer_id, f"REMOVE PRINTER {printer_id}")
+        _clear_file_secrets(rt.secrets, printer_id)
+        return {"ok": True, "printer_id": printer_id}
+
+    def send_slice(self, slice_id: str, printer_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Send one slice's G-code to a printer; returns the job the UI polls.
+
+        ``force`` is the reprint path: it skips only the idempotency marker's
+        "already submitted" answer.  Locks, model/slot checks and the live
+        printer-state preflight all still run inside the shared implementation.
+        """
+        rt = self.runtime()
+        if not rt.loaded.config.printers:
+            raise InvalidArgument(
+                "No printer is configured yet",
+                hint="Add a printer first: dashboard top bar > Printers > Add.",
+            )
+        result = tool_send(
+            rt, slice_id, printer_id, f"PRINT {printer_id} {slice_id}", True, False, force=force
+        )
+        if result.get("ok") is False:
+            raise _error_from_payload(result.get("error") or {})
+        return {
+            "ok": True,
+            "job_id": result.get("job_id"),
+            "printer_id": result.get("printer_id"),
+            "slice_id": result.get("slice_id"),
+            "duplicate": bool(result.get("duplicate")),
+        }
+
     def latest_model_preview(self, asset_id: str) -> Path | None:
         """Cached PNG for the model's latest indexed revision (never renders)."""
         validate_asset_id(asset_id)
@@ -355,9 +534,9 @@ class Dashboard:
         return candidate
 
     def job_view(self, job_id: str) -> dict[str, Any]:
-        """Return a small job view; finishing slice jobs re-index so the slice module is current."""
+        """Return a small job view; finishing slice/print jobs re-index so those modules are current."""
         job = self.runtime().store.load(job_id)
-        if job.is_terminal and job.kind == "slice.run":
+        if job.is_terminal and job.kind in ("slice.run", "print.send"):
             self.service.reindex()
         return {
             "job_id": job.id,
@@ -366,6 +545,7 @@ class Dashboard:
             "error": job.error,
             "message": job.message,
             "slice_id": (job.result or {}).get("slice_id"),
+            "printer_id": (job.result or {}).get("printer_id") or (job.params or {}).get("printer_id"),
         }
 
 
@@ -422,7 +602,10 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             405, _JSON_TYPE,
             _json_bytes(_fail_envelope(
                 f"{self.command} is not allowed", code="method_not_allowed",
-                hint="Only POST /api/export and POST /api/slice accept writes; other routes are GET/HEAD.",
+                hint=(
+                    "Only POST /api/export, /api/slice, /api/send, /api/printer-save and "
+                    "/api/printer-remove accept writes; other routes are GET/HEAD."
+                ),
             )),
             extra_headers={"Allow": "GET, HEAD", **({"Connection": "close"} if too_large else {})},
         )
@@ -440,6 +623,12 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self._post_export()
             elif path == "/api/slice":
                 self._post_slice()
+            elif path == "/api/printer-save":
+                self._post_printer_save()
+            elif path == "/api/printer-remove":
+                self._post_printer_remove()
+            elif path == "/api/send":
+                self._post_send()
             else:
                 self._method_not_allowed()
         except (BrokenPipeError, ConnectionResetError):
@@ -561,6 +750,36 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             "printer_model": result.get("printer_model"),
         }))
 
+    def _post_printer_save(self) -> None:
+        payload = self._read_json_body()
+        self._respond(200, _JSON_TYPE, _json_bytes(self.dashboard.save_printer(payload)))
+
+    def _post_printer_remove(self) -> None:
+        payload = self._read_json_body()
+        printer_id = payload.get("id")
+        if not isinstance(printer_id, str) or not printer_id.strip():
+            raise InvalidArgument(
+                "Missing required field: id", hint='Send {"id": "<printer_id>"}.',
+            )
+        self._respond(200, _JSON_TYPE, _json_bytes(self.dashboard.remove_printer(printer_id.strip())))
+
+    def _post_send(self) -> None:
+        payload = self._read_json_body()
+        slice_id = payload.get("slice_id")
+        printer_id = payload.get("printer_id")
+        if not isinstance(slice_id, str) or not slice_id.strip():
+            raise InvalidArgument(
+                "Missing required field: slice_id",
+                hint='Send {"slice_id": "s_<timestamp>_<suffix>", "printer_id": "<id>"}.',
+            )
+        if not isinstance(printer_id, str) or not printer_id.strip():
+            raise InvalidArgument(
+                "Missing required field: printer_id",
+                hint="Pick a printer in the dashboard, or send its id.",
+            )
+        result = self.dashboard.send_slice(slice_id.strip(), printer_id.strip(), force=bool(payload.get("force")))
+        self._respond(200, _JSON_TYPE, _json_bytes(result))
+
     def _send_error(self, exc: Print3DError, *, head_only: bool = False) -> None:
         status = 404 if isinstance(exc, NotFound) else 400 if isinstance(exc, InvalidArgument) else 500
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
@@ -596,6 +815,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self._respond(200, _JSON_TYPE, _json_bytes({"ok": True, "job": self.dashboard.job_view(job_id)}), head_only=head_only)
             elif path == "/api/slice/options":
                 self._respond(200, _JSON_TYPE, _json_bytes(self.dashboard.slice_options()), head_only=head_only)
+            elif path == "/api/printers":
+                self._respond(200, _JSON_TYPE, _json_bytes({"ok": True, "printers": self.dashboard.printers()}), head_only=head_only)
+            elif path == "/api/printer-status":
+                printer_id = _query_first(query, "id")
+                if not printer_id:
+                    raise InvalidArgument("Missing required parameter: id", hint="Example: /api/printer-status?id=a1")
+                self._respond(200, _JSON_TYPE, _json_bytes({"ok": True, "status": self.dashboard.printer_status(printer_id)}), head_only=head_only)
             elif path.startswith("/thumb/"):
                 self._send_thumbnail(path.removeprefix("/thumb/"), head_only)
             elif path.startswith("/viewer/"):
@@ -603,7 +829,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             else:
                 raise NotFound(
                     f"No such route: {path}",
-                    hint="Serves /, /api/search, /api/facets, /api/detail, /api/job, /api/slice/options, /thumb/<id>, /viewer/<id>; POST /api/export and /api/slice.",
+                    hint=(
+                        "Serves /, /api/search, /api/facets, /api/detail, /api/job, /api/slice/options, "
+                        "/api/printers, /api/printer-status, /thumb/<id>, /viewer/<id>; "
+                        "POST /api/export, /api/slice, /api/send, /api/printer-save, /api/printer-remove."
+                    ),
                 )
         except Print3DError as exc:
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
@@ -705,6 +935,46 @@ def _require_asset_id(payload: dict[str, Any]) -> str:
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise InvalidArgument("Missing required field: id", hint='Send {"id": "a_<timestamp>_<suffix>"}.')
     return asset_id.strip()
+
+
+def _require_printer_id(payload: dict[str, Any]) -> str:
+    printer_id = payload.get("id")
+    if not isinstance(printer_id, str) or not printer_id.strip():
+        raise InvalidArgument(
+            "Missing required field: id",
+            hint='Send {"id": "<printer_id>", "adapter": "bambu_lan", "base_url": "http://..."}',
+        )
+    return printer_id.strip()
+
+
+def _clear_file_secrets(secrets: Any, printer_id: str) -> None:
+    """Remove secrets.json-held credentials for one printer (env is untouched)."""
+    for role in PRINTER_SECRET_ROLES:
+        if secrets.printer_secret_source(printer_id, role) == "secrets":
+            secrets.set_printer_secret(printer_id, role, "")
+
+
+def _has_file_secret(secrets: Any, printer_id: str) -> bool:
+    """Whether secrets.json (not the environment) holds a credential for *printer_id*."""
+    return any(
+        secrets.printer_secret_source(printer_id, role) == "secrets" for role in PRINTER_SECRET_ROLES
+    )
+
+
+def _error_from_payload(payload: dict[str, Any]) -> Print3DError:
+    """Rebuild a typed error from a tool envelope so :meth:`_send_error` maps it."""
+    message = str(payload.get("message") or "printer action failed")
+    hint = payload.get("hint") if isinstance(payload.get("hint"), str) else None
+    details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
+    code = str(payload.get("code") or "")
+    if code == "not_found":
+        return NotFound(message, hint=hint, details=details)
+    if code == "invalid_argument":
+        return InvalidArgument(message, hint=hint, details=details)
+    try:
+        return Print3DError(message, hint=hint, details=details, code=code or None)
+    except ValueError:
+        return Print3DError(message, hint=hint, details=details)
 
 
 def _web_detail(dashboard: Dashboard, entity_id: str) -> dict[str, Any]:

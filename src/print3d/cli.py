@@ -523,7 +523,7 @@ def cmd_asset(args: argparse.Namespace) -> int:
             "ok": True,
             "url": f"http://127.0.0.1:{dashboard.port}",
             "readonly": False,
-            "writes": ["export", "slice"],
+            "writes": ["export", "slice", "print", "printer"],
             "workspace": str(ws.root),
         }
     )

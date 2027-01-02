@@ -216,6 +216,7 @@ def printer_save(
     flow_calibration: dict[str, Any] | None = None,
     enabled: bool | None = None,
     mode: str = "merge",
+    operator: bool = False,
 ) -> dict[str, Any]:
     validate_printer_id(printer_id)
     expected = f"SAVE PRINTER {printer_id}"
@@ -244,11 +245,13 @@ def printer_save(
             "base_url is required",
             hint=("Moonraker: http://printer.local:7125 ; OctoPrint: http://printer.local"),
         )
-    if rt.secrets.printer_has_any_secret(printer_id):
+    if rt.secrets.printer_has_any_secret(printer_id) and not operator:
         # A printer with credentials in the printer-only namespace is
         # operator-managed: the tool must not be able to point those
         # credentials at another origin (including remove -> re-add for a new
         # or edited base_url).  Same-origin edits and non-URL fields are fine.
+        # ``operator`` marks the loopback dashboard, which acts as the trusted
+        # operator and enforces its own credential policy before calling in.
         if current is None:
             raise InvalidArgument(
                 f"Printer {printer_id} already has stored credentials; add its config.json entry as the operator",
@@ -473,7 +476,7 @@ def dispatch(
 
     if config is not None and not isinstance(config, dict):
         raise InvalidArgument("invalid printer config: config must be an object")
-    reserved = sorted(set(config or {}) & {"printer_id", "confirm"})
+    reserved = sorted(set(config or {}) & {"printer_id", "confirm", "operator"})
     if reserved:
         raise InvalidArgument(
             f"invalid printer config: {', '.join(reserved)} belong to the tool arguments",
@@ -566,7 +569,17 @@ def _send_impl(
     confirm: str,
     start: bool = True,
     flow_calibrate: bool = False,
+    *,
+    force: bool = False,
 ) -> dict[str, Any]:
+    """Preflight one send and submit the upload/start job.
+
+    ``force`` is the dashboard's explicit reprint: it skips the idempotency
+    marker's "already submitted" answer so the same G-code can be sent again
+    on purpose.  The per-printer lock, the model/slot checks and the live
+    printer-state preflight still apply — a reprint never races another send
+    and never starts on a busy or unreachable printer.
+    """
     adapter: Any = None
     submitted = False
     try:
@@ -708,7 +721,7 @@ def _send_impl(
             marker = read_marker(rt.workspace, key)
             if marker:
                 prior = _prior_send(rt, marker)
-                if prior is not None and prior.state in {"queued", "running", "succeeded"}:
+                if not force and prior is not None and prior.state in {"queued", "running", "succeeded"}:
                     return _duplicate_send(printer_id, slice_id, prior, in_flight=False)
                 clear_marker(rt.workspace, key)
             remote_name = f"{slice_id}.gcode"

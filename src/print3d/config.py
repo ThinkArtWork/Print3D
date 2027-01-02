@@ -629,6 +629,57 @@ class Secrets:
             self._printer_secret_source(printer_id, role)[0] for role in PRINTER_SECRET_ROLES
         )
 
+    def set_printer_secret(self, printer_id: str, role: str, value: str) -> None:
+        """Store — or, with an empty *value*, remove — one printer credential.
+
+        This is the local-operator write path (the dashboard).  It merges into
+        the file *on disk* under the same lock config saves use, so concurrent
+        edits of other printers or providers survive.  A credential that
+        currently resolves from the environment is managed there and is never
+        silently shadowed by a secrets.json entry.
+        """
+        if role not in PRINTER_SECRET_ROLES:
+            raise ValueError(f"unknown printer secret role: {role!r}")
+        if self._printer_secret_source(printer_id, role)[0] == "env":
+            raise ConfigError(
+                f"Printer {printer_id} credential {role!r} comes from the environment",
+                hint=(
+                    f"Change or unset {_printer_env_name(printer_id, role)} in the environment; "
+                    "a secrets.json entry would be shadowed by it."
+                ),
+            )
+        target = self.path
+        if target is None:
+            raise ConfigError(
+                "These secrets have no file path to write to",
+                hint="Load secrets from a workspace path (Secrets.load) before writing.",
+            )
+        cleaned = str(value or "").strip()
+        with exclusive(target):
+            data = _read_json(target) if target.exists() else {}
+            if not isinstance(data, dict):
+                raise ConfigError(
+                    f"{target} must contain a JSON object",
+                    hint='Expected {"printers": {"<id>": {"<role>": "..."}}}.',
+                )
+            printers = data.get("printers")
+            printers = dict(printers) if isinstance(printers, dict) else {}
+            entry = printers.get(printer_id)
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            if cleaned:
+                entry[role] = cleaned
+            else:
+                entry.pop(role, None)
+            if entry:
+                printers[printer_id] = entry
+            else:
+                printers.pop(printer_id, None)
+            data["printers"] = printers
+            atomic_write_text(
+                target, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600
+            )
+        self._data = data
+
 
 def redact(text: str, secrets: list[str | None]) -> str:
     """Mask every known secret inside ``text`` (for logs and errors)."""
