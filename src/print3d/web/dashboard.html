@@ -173,7 +173,10 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 .btn-primary:hover{filter:brightness(1.08)}
 .btn-ghost{border:1px solid var(--border-strong);color:var(--text-2);background:var(--surface-2)}
 .btn-ghost:hover{color:var(--text)}
-.btn-ghost:disabled,.btn-primary:disabled{opacity:.45;cursor:not-allowed}
+/* print/reprint actions: accent outline, rightmost slot — never looks like the filled primary */
+.btn-print{border:1px solid var(--accent);color:var(--accent);background:transparent}
+.btn-print:hover{background:var(--accent-soft)}
+.btn-ghost:disabled,.btn-primary:disabled,.btn-print:disabled{opacity:.45;cursor:not-allowed}
 
 /* export format popover & slice settings modal */
 .drawer-pop{position:absolute;left:18px;right:18px;bottom:72px;z-index:45;padding:12px 14px;
@@ -809,14 +812,16 @@ function actionsHTML(entity, type, related) {
     if (slice) actions.push(`<button class="btn-ghost" data-open-id="${esc(slice.id)}">${esc(t("action.viewSlice"))}</button>`);
     const meta = entity.meta || {};
     const reprintSlice = meta.slice_id || (slice && slice.id) || "";
-    actions.unshift(`<button class="btn-primary" type="button" data-print-action="reprint" data-id="${esc(reprintSlice)}"`
+    // Reprint sits rightmost, styled .btn-print so it never matches the primary button.
+    actions.push(`<button class="btn-print" type="button" data-print-action="reprint" data-id="${esc(reprintSlice)}"`
       + ` data-printer="${esc(meta.printer_id || "")}"${reprintSlice ? "" : " disabled"}`
       + ` title="${esc(reprintSlice ? t("action.reprintTitle") : t("print.noSlice"))}">${esc(t("action.reprint"))}</button>`);
   } else if (type === "slice") {
-    actions.unshift(`<button class="btn-primary" type="button" data-print-action="send" data-id="${id}"`
-      + ` title="${esc(t("action.printTitle"))}">${esc(t("action.print"))}</button>`);
     const print = related.find((r) => r.type === "print");
     if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">${esc(t("action.viewPrint"))}</button>`);
+    // Print sits rightmost, styled .btn-print so it never matches the primary button.
+    actions.push(`<button class="btn-print" type="button" data-print-action="send" data-id="${id}"`
+      + ` title="${esc(t("action.printTitle"))}">${esc(t("action.print"))}</button>`);
   } else {
     const print = related.find((r) => r.type === "print");
     if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">${esc(t("action.viewPrint"))}</button>`);
