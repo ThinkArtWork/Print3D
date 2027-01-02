@@ -77,6 +77,18 @@ BUILD_PLATES: dict[str, dict[str, object]] = {
     },
 }
 
+#: Plate-temperature keys shared by the filament overrides and the Bambu Studio
+#: default fill in ``slicer_profiles``.
+BED_PLATE_KEYS: tuple[str, ...] = (
+    "hot_plate",
+    "textured_plate",
+    "cool_plate",
+    "eng_plate",
+    "supertack_plate",
+    "textured_cool_plate",
+    "graphic_effect_plate",
+)
+
 #: Accepted spellings per plate, including the canonical id itself.
 BUILD_PLATE_ALIASES: dict[str, str] = {
     alias: plate
@@ -169,13 +181,13 @@ class SliceOptions:
             if pair is not None:
                 nozzle = nozzle if nozzle is not None else pair[0]
                 bed = bed if bed is not None else pair[1]
-            if plate and self.bed_temp is None:
-                bed = max(0, bed + int(BUILD_PLATES[plate]["adjust"]))
         if bed is None:
             # 2027-01-02 user directive: an untouched bed temperature slices at
             # 65 °C (PLA-on-PEI safe band 50-65 °C).  Bambu Studio's built-in
             # start gcode otherwise falls back to 35 °C and delaminated a cube.
             bed = 65
+        if material and plate and self.bed_temp is None:
+            bed = max(0, bed + int(BUILD_PLATES[plate]["adjust"]))
         _check_range(nozzle, 150, 350, "nozzle_temp must be between 150 and 350 °C", int)
         _check_range(bed, 0, 150, "bed_temp must be between 0 and 150 °C", int)
 
@@ -302,14 +314,7 @@ class SliceOptions:
                 overrides[key] = bed
                 overrides[f"{key}_initial_layer"] = bed
             else:
-                for plate in (
-                    "hot_plate",
-                    "textured_plate",
-                    "cool_plate",
-                    "eng_plate",
-                    "supertack_plate",
-                    "graphic_effect_plate",
-                ):
+                for plate in BED_PLATE_KEYS:
                     overrides[f"{plate}_temp"] = bed
                     overrides[f"{plate}_temp_initial_layer"] = bed
         if data.get("fan_speed") is not None:

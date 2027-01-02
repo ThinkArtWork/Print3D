@@ -31,7 +31,7 @@ from .. import bambu_connect
 from ..assets import AssetStore, validate_asset_id
 from ..catalog import IMAGE_MIME
 from ..catalog_service import CatalogService
-from ..config import PRINTER_SECRET_ROLES
+from ..config import PRINTER_SECRET_ROLES, redact
 from ..errors import InvalidArgument, NotFound, Print3DError
 from ..jobs import sha256_file
 from ..preview import load_stl
@@ -114,6 +114,8 @@ class Dashboard:
         self._runtime_lock = threading.Lock()
         self._slice_opts_cache: tuple[float, dict[str, Any]] | None = None
         self._slice_opts_refreshing = False
+        self._reindexed_jobs: set[str] = set()
+        self._reindex_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -325,24 +327,33 @@ class Dashboard:
         """Slice the asset's latest usable revision with a ready target and validated options."""
         cleaned = _clean_slice_options(options)
         rt = self.runtime()
-        capabilities = slice_dispatch(rt, "capabilities")
-        targets = [item for item in capabilities.get("targets") or [] if isinstance(item, dict)]
-        ready = [item for item in targets if item.get("ready")]
-        if target:
-            chosen = next((item for item in ready if item.get("name") == target), None)
+        with self._runtime_lock:
+            cached = self._slice_opts_cache
+        targets: list[dict[str, Any]] | None = None
+        if cached is not None and time.monotonic() - cached[0] < _SLICE_OPTIONS_TTL_S:
+            cached_targets = cached[1].get("targets")
+            if isinstance(cached_targets, list):
+                targets = [item for item in cached_targets if isinstance(item, dict)]
+        # The slice dialog just fetched these options; reuse them while fresh
+        # instead of probing every slicer a second time.  A missing/stale cache
+        # or a target that is not listed ready falls back to the live probe so
+        # newly added targets work and the error stays precise.
+        chosen = _pick_slice_target(targets, target) if targets is not None else None
+        if chosen is None:
+            capabilities = slice_dispatch(rt, "capabilities")
+            targets = [item for item in capabilities.get("targets") or [] if isinstance(item, dict)]
+            chosen = _pick_slice_target(targets, target)
             if chosen is None:
+                if target:
+                    raise InvalidArgument(
+                        f"Slice target is not ready: {target!r}",
+                        hint="Check `print3d capabilities` or configure targets.<name> in config.json.",
+                    )
+                problems = [str(problem) for item in targets for problem in (item.get("problems") or [])]
                 raise InvalidArgument(
-                    f"Slice target is not ready: {target!r}",
-                    hint="Check `print3d capabilities` or configure targets.<name> in config.json.",
+                    "No ready slicing target is configured",
+                    hint="; ".join(problems) or "Add targets.<name> to config.json with slicer, printer_model and presets.",
                 )
-        elif ready:
-            chosen = ready[0]
-        else:
-            problems = [str(problem) for item in targets for problem in (item.get("problems") or [])]
-            raise InvalidArgument(
-                "No ready slicing target is configured",
-                hint="; ".join(problems) or "Add targets.<name> to config.json with slicer, printer_model and presets.",
-            )
         name = str(chosen["name"])
         return slice_dispatch(
             rt, action="run", asset_id=asset_id, target=name, options=cleaned,
@@ -377,18 +388,17 @@ class Dashboard:
         try:
             payload = tool_printer_status(rt, printer_id)
         except Print3DError as exc:
-            return {"id": printer_id, "ok": False, "error": exc.to_dict()}
+            error = exc.to_dict()
         except Exception as exc:  # a third-party adapter may raise anything
-            return {
-                "id": printer_id,
-                "ok": False,
-                "error": {
-                    "code": "adapter_unavailable",
-                    "message": str(exc) or exc.__class__.__name__,
-                    "hint": None,
-                },
+            error = {
+                "code": "adapter_unavailable",
+                "message": str(exc) or exc.__class__.__name__,
+                "hint": None,
             }
-        return {"id": printer_id, "ok": True, "state": payload.get("state") or {}}
+        else:
+            return {"id": printer_id, "ok": True, "state": payload.get("state") or {}}
+        secrets = [rt.secrets.printer_secret(printer_id, role) for role in PRINTER_SECRET_ROLES]
+        return {"id": printer_id, "ok": False, "error": _redact_secrets(error, secrets)}
 
     def save_printer(self, body: dict[str, Any]) -> dict[str, Any]:
         """Add or update one printer from the dashboard form (the loopback operator UI).
@@ -406,7 +416,10 @@ class Dashboard:
                 f"Unknown printer brand: {adapter or '(none)'}",
                 hint=f"Supported brands: {', '.join(_DASHBOARD_ADAPTERS)}.",
             )
-        base_url = str(body.get("base_url") or "").strip()
+        raw_base_url = body.get("base_url")
+        if raw_base_url is not None and not isinstance(raw_base_url, str):
+            raise InvalidArgument("base_url must be a string")
+        base_url = (raw_base_url or "").strip()
         if not base_url:
             raise InvalidArgument(
                 "Printer address (base_url) is required",
@@ -416,7 +429,10 @@ class Dashboard:
         if enabled is not None and not isinstance(enabled, bool):
             raise InvalidArgument("enabled must be a boolean")
         role = _CREDENTIAL_FIELD[adapter]
-        credential = str(body.get(role) or "").strip()
+        raw_credential = body.get(role)
+        if raw_credential is not None and not isinstance(raw_credential, str):
+            raise InvalidArgument(f"{role} must be a string")
+        credential = (raw_credential or "").strip()
         current = next((item for item in rt.loaded.config.printers if item.id == printer_id), None)
         if credential and rt.secrets.printer_secret_source(printer_id, role) == "env":
             raise InvalidArgument(
@@ -439,6 +455,12 @@ class Dashboard:
                 f"Printer {printer_id} still has credentials in secrets.json from a previous configuration",
                 hint="Enter the credential again, or remove the entry from secrets.json as the operator.",
             )
+        # Stored file credentials are bound to the configured origin.  Drop the
+        # whole file entry *before* an origin change / re-add so a failed
+        # secrets write can never pair an old secret with the new origin.
+        moved = current is None or not current.base_url or not same_origin(current.base_url, base_url)
+        if moved:
+            _clear_file_secrets(rt.secrets, printer_id)
         tool_printer_save(
             rt,
             printer_id,
@@ -473,8 +495,12 @@ class Dashboard:
         """Delete one printer; the loopback UI also drops its orphaned file credential."""
         rt = self.runtime()
         validate_printer_id(printer_id)
+        if any(item.id == printer_id for item in rt.loaded.config.printers):
+            # Drop the file credential before the config write: a failed removal
+            # then leaves a printer needing its credential re-entered, never an
+            # orphaned secret that could bind to a later origin.
+            _clear_file_secrets(rt.secrets, printer_id)
         tool_printer_remove(rt, printer_id, f"REMOVE PRINTER {printer_id}")
-        _clear_file_secrets(rt.secrets, printer_id)
         return {"ok": True, "printer_id": printer_id}
 
     def send_slice(self, slice_id: str, printer_id: str, *, force: bool = False) -> dict[str, Any]:
@@ -580,10 +606,13 @@ class Dashboard:
         return candidate
 
     def job_view(self, job_id: str) -> dict[str, Any]:
-        """Return a small job view; finishing slice/print jobs re-index so those modules are current."""
+        """Return a small job view; a finished slice/print job re-indexes once so those modules are current."""
         job = self.runtime().store.load(job_id)
         if job.is_terminal and job.kind in ("slice.run", "print.send"):
-            self.service.reindex()
+            with self._reindex_lock:
+                if job_id not in self._reindexed_jobs:
+                    self.service.reindex()
+                    self._reindexed_jobs.add(job_id)
         return {
             "job_id": job.id,
             "kind": job.kind,
@@ -635,14 +664,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self._dispatch(head_only=True)
 
     def _method_not_allowed(self) -> None:
-        too_large = False
-        with contextlib.suppress(ValueError):
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > 0:
-                self.rfile.read(min(length, 64 * 1024))
-                too_large = length > 64 * 1024
-        if too_large:
-            # Do not let the unread request body be parsed as the next request.
+        if not self._discard_body():
+            # The unread request body must not be parsed as the next request.
             self.close_connection = True
         self._respond(
             405, _JSON_TYPE,
@@ -653,7 +676,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     "/api/printer-remove accept writes; other routes are GET/HEAD."
                 ),
             )),
-            extra_headers={"Allow": "GET, HEAD", **({"Connection": "close"} if too_large else {})},
+            extra_headers={"Allow": "GET, HEAD"},
         )
 
     do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _method_not_allowed
@@ -690,7 +713,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def _valid_host(self, *, head_only: bool = False) -> bool:
         if _host_allowed(self.headers.get("Host")):
             return True
-        if self.command not in {"GET", "HEAD"}:
+        complete = self._discard_body()
+        if self.command not in {"GET", "HEAD"} or not complete:
             self.close_connection = True
         self._respond(403, _JSON_TYPE, _json_bytes(_fail_envelope(
             "Host not allowed",
@@ -706,6 +730,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(origin)
         host = (self.headers.get("Host") or "").strip().lower()
         if parsed.scheme != "http" or parsed.hostname not in _LOCAL_HOSTS or parsed.netloc.lower() != host:
+            self._discard_body()  # bounded drain so the 403 reaches Windows clients before close
             self.close_connection = True
             self._respond(403, _JSON_TYPE, _json_bytes(_fail_envelope(
                 "Cross-origin writes are not allowed",
@@ -734,11 +759,33 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             with contextlib.suppress(OSError):
                 self.connection.settimeout(previous)
 
+    def _discard_body(self) -> bool:
+        """Drain the request body; returns False when it cannot be fully consumed.
+
+        Reading the body before replying keeps Windows from resetting the
+        socket (and losing the error response) while unread bytes remain.
+        """
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            return False
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return False
+        if length <= 0:
+            return length == 0
+        self._drain_body(length)
+        return length <= _MAX_DRAIN_BODY
+
     def _read_json_body(self) -> dict[str, Any]:
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            self.close_connection = True
+            raise InvalidArgument(
+                "Transfer-Encoding is not supported",
+                hint="Send the JSON body with a Content-Length header.",
+            )
         content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
-            with contextlib.suppress(ValueError):
-                self._drain_body(int(self.headers.get("Content-Length") or "0"))
+            self._discard_body()
             self.close_connection = True
             raise InvalidArgument(
                 "Content-Type must be application/json",
@@ -823,7 +870,10 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 "Missing required field: printer_id",
                 hint="Pick a printer in the dashboard, or send its id.",
             )
-        result = self.dashboard.send_slice(slice_id.strip(), printer_id.strip(), force=bool(payload.get("force")))
+        force = payload.get("force", False)
+        if not isinstance(force, bool):
+            raise InvalidArgument("force must be a boolean", hint="Pass true only for an explicit reprint.")
+        result = self.dashboard.send_slice(slice_id.strip(), printer_id.strip(), force=force)
         self._respond(200, _JSON_TYPE, _json_bytes(result))
 
     def _send_error(self, exc: Print3DError, *, head_only: bool = False) -> None:
@@ -998,10 +1048,8 @@ def _require_printer_id(payload: dict[str, Any]) -> str:
 
 
 def _clear_file_secrets(secrets: Any, printer_id: str) -> None:
-    """Remove secrets.json-held credentials for one printer (env is untouched)."""
-    for role in PRINTER_SECRET_ROLES:
-        if secrets.printer_secret_source(printer_id, role) == "secrets":
-            secrets.set_printer_secret(printer_id, role, "")
+    """Remove the whole ``printers.<id>`` entry from secrets.json (env is untouched)."""
+    secrets.clear_printer_secrets(printer_id)
 
 
 def _has_file_secret(secrets: Any, printer_id: str) -> bool:
@@ -1025,6 +1073,17 @@ def _error_from_payload(payload: dict[str, Any]) -> Print3DError:
         return Print3DError(message, hint=hint, details=details, code=code or None)
     except ValueError:
         return Print3DError(message, hint=hint, details=details)
+
+
+def _redact_secrets(value: Any, secrets: list[str | None]) -> Any:
+    """Mask known printer credentials in an error envelope before it reaches the page."""
+    if isinstance(value, str):
+        return redact(value, secrets)
+    if isinstance(value, dict):
+        return {key: _redact_secrets(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_secrets(item, secrets) for item in value]
+    return value
 
 
 def _web_detail(dashboard: Dashboard, entity_id: str) -> dict[str, Any]:
@@ -1116,6 +1175,14 @@ def _write_3mf(stl_path: Path, destination: Path, *, title: str, preview_png: Pa
         tmp.unlink(missing_ok=True)
 
 
+def _pick_slice_target(targets: list[dict[str, Any]], target: str) -> dict[str, Any] | None:
+    """First ready target (or the named one) from a capabilities/options target list."""
+    ready = [item for item in targets if item.get("ready")]
+    if target:
+        return next((item for item in ready if item.get("name") == target), None)
+    return ready[0] if ready else None
+
+
 def _clean_slice_options(raw: Any) -> dict[str, Any] | None:
     """Validate web slice overrides at the HTTP boundary (keys, types and ranges)."""
     if raw is None or raw == {}:
@@ -1144,8 +1211,12 @@ def _clean_slice_options(raw: Any) -> dict[str, Any] | None:
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise InvalidArgument(f"{key} must be a number")
-            if not math.isfinite(value):
-                raise InvalidArgument(f"{key} must be finite")
+            if isinstance(value, float):
+                if not math.isfinite(value):
+                    raise InvalidArgument(f"{key} must be finite")
+            elif value.bit_length() > 64:
+                # isfinite()/float() would raise OverflowError on huge JSON ints.
+                raise InvalidArgument(f"{key} is out of range")
         cleaned[key] = value
     if not cleaned:
         return None
@@ -1166,7 +1237,7 @@ def _opt_num(value: Any) -> int | float | None:
         return None
     try:
         num = float(value)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     if not math.isfinite(num):
         return None

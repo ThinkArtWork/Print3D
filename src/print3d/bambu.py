@@ -36,6 +36,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as _xml_escape_text
 
 from .errors import AdapterUnavailable, InvalidArgument
 from .printer_state import PrinterState
@@ -165,12 +166,18 @@ def _gcode_slice_meta(gcode: bytes) -> dict[str, Any]:
     # grams from the (reliable) extruded length with PLA's density instead.
     used_g = round(length_mm * math.pi * 0.875**2 / 1000 * 1.24, 2)
     volume_type = _search(_VOLUME_TYPE_RE, "Standard")
+    nozzle = _search(_NOZZLE_DIAMETER_RE, "0.4")
+    try:
+        if not math.isfinite(float(nozzle)) or float(nozzle) <= 0:
+            nozzle = "0.4"
+    except ValueError:
+        nozzle = "0.4"
     prediction = 0
     if (time_match := _MODEL_TIME_RE.search(text)) is not None:
         hours, minutes, seconds = time_match.groups()
         prediction = int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(seconds or 0)
     return {
-        "nozzle_diameter": _search(_NOZZLE_DIAMETER_RE, "0.4"),
+        "nozzle_diameter": nozzle,
         "filament_colour": _search(_FILAMENT_COLOUR_RE, "#000000"),
         "filament_type": _search(_FILAMENT_TYPE_RE, "PLA"),
         "volume_type": volume_type,
@@ -182,8 +189,12 @@ def _gcode_slice_meta(gcode: bytes) -> dict[str, Any]:
     }
 
 
+_XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_XML_ATTR_ENTITIES = {'"': "&quot;", "'": "&apos;"}
+
+
 def _xml_escape(value: str) -> str:
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _xml_escape_text(_XML_INVALID.sub("", str(value)), _XML_ATTR_ENTITIES)
 
 
 def _slice_info_config(meta: dict[str, Any], name: str) -> str:
@@ -195,6 +206,15 @@ def _slice_info_config(meta: dict[str, Any], name: str) -> str:
     white-screens the import page even when the config trio parses fine.
     """
     nozzle = f"{float(meta['nozzle_diameter']):.2f}"
+    diameter = _xml_escape(meta["nozzle_diameter"])
+    filament_type = _xml_escape(meta["filament_type"])
+    colour = _xml_escape(meta["filament_colour"])
+    volume_type = _xml_escape(meta["volume_type"])
+    volume_code = _xml_escape(meta["volume_code"])
+    used_m = _xml_escape(meta["used_m"])
+    used_g = _xml_escape(meta["used_g"])
+    prediction = _xml_escape(meta["prediction"])
+    total_layers = _xml_escape(meta["total_layers"])
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         "<config>\n"
@@ -204,12 +224,12 @@ def _slice_info_config(meta: dict[str, Any], name: str) -> str:
         "  <plate>\n"
         '    <metadata key="index" value="1"/>\n'
         '    <metadata key="extruder_type" value="0"/>\n'
-        f'    <metadata key="nozzle_volume_type" value="{meta["volume_code"]}"/>\n'
+        f'    <metadata key="nozzle_volume_type" value="{volume_code}"/>\n'
         '    <metadata key="printer_model_id" value="N2S"/>\n'
-        f'    <metadata key="nozzle_diameters" value="{meta["nozzle_diameter"]}"/>\n'
+        f'    <metadata key="nozzle_diameters" value="{diameter}"/>\n'
         '    <metadata key="timelapse_type" value="0"/>\n'
-        f'    <metadata key="prediction" value="{meta["prediction"]}"/>\n'
-        f'    <metadata key="weight" value="{meta["used_g"]}"/>\n'
+        f'    <metadata key="prediction" value="{prediction}"/>\n'
+        f'    <metadata key="weight" value="{used_g}"/>\n'
         '    <metadata key="pause_count" value="0"/>\n'
         '    <metadata key="first_layer_time" value="0"/>\n'
         '    <metadata key="outside" value="false"/>\n'
@@ -223,15 +243,15 @@ def _slice_info_config(meta: dict[str, Any], name: str) -> str:
         '    <metadata key="limit_filament_maps" value="0"/>\n'
         f'    <object identify_id="1" name="{_xml_escape(name)}" skipped="false" />\n'
         f'    <filament id="1" tray_info_idx="GFA00"'
-        f' type="{meta["filament_type"]}" color="{meta["filament_colour"]}"'
-        f' used_m="{meta["used_m"]}" used_g="{meta["used_g"]}"'
-        f' group_id="0" nozzle_diameter="{nozzle}" volume_type="{meta["volume_type"]}"'
+        f' type="{filament_type}" color="{colour}"'
+        f' used_m="{used_m}" used_g="{used_g}"'
+        f' group_id="0" nozzle_diameter="{nozzle}" volume_type="{volume_type}"'
         ' used_for_object="true" used_for_support="false" directly_used="true"'
         ' total_load_time="0.00" total_unload_time="0.00" />\n'
-        f'    <nozzle id="0" extruder_id="1" nozzle_diameter="{meta["nozzle_diameter"]}"'
-        f' volume_type="{meta["volume_type"]}"/>\n'
+        f'    <nozzle id="0" extruder_id="1" nozzle_diameter="{diameter}"'
+        f' volume_type="{volume_type}"/>\n'
         "    <layer_filament_lists>\n"
-        f'      <layer_filament_list filament_list="0" layer_ranges="0 {meta["total_layers"]}"/>\n'
+        f'      <layer_filament_list filament_list="0" layer_ranges="0 {total_layers}"/>\n'
         "    </layer_filament_lists>\n"
         "  </plate>\n"
         "</config>\n"
@@ -285,6 +305,8 @@ def _project_settings_config(meta: dict[str, Any]) -> str:
     a bare string — or a missing key — white-screens the import page.  Values
     follow the A1 / 0.4 mm / single-filament profile Bambu Studio emits.
     """
+    # shortcut: handoff metadata assumes A1 / 0.4 mm / Textured PEI; derive it
+    # from the target/printer once other Bambu models are validated on hardware.
     nozzle = [meta["nozzle_diameter"]]
     return json.dumps(
         {

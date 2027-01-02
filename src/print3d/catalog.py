@@ -88,9 +88,11 @@ def _num(value: Any) -> int | float | None:
             return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    return int(value) if isinstance(value, float) and value.is_integer() else value
+    if isinstance(value, float):
+        if not math.isfinite(value) or abs(value) >= 2**63:
+            return None  # SQLite INTEGER is 64-bit; larger values would fail binding
+        return int(value) if value.is_integer() else value
+    return value if -(2**63) <= value < 2**63 else None
 
 
 def _basename(value: Any) -> str | None:
@@ -119,17 +121,18 @@ def _iso_ts(value: Any, fallback: Path) -> str:
             if moment.tzinfo is None:
                 moment = moment.replace(tzinfo=UTC)
             return moment.astimezone(UTC).isoformat(timespec="seconds")
-        except ValueError:
+        except (ValueError, OverflowError):
             pass
     try:
         return datetime.fromtimestamp(fallback.stat().st_mtime, UTC).isoformat(timespec="seconds")
-    except OSError:
+    except (OSError, OverflowError, ValueError):
         return ""
 
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        # utf-8-sig matches JobStore/SliceStore readers, so BOM records stay indexable.
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
 
@@ -158,6 +161,38 @@ def _entity_dict(row: sqlite3.Row) -> dict[str, Any]:
     return data
 
 
+def _reference_row(directory: Path, meta: Any) -> dict[str, Any] | None:
+    file = meta.get("file") if isinstance(meta, dict) else None
+    if (
+        not isinstance(meta, dict)
+        or meta.get("reference_id") != directory.name
+        or not _safe_id(file)
+        or not (directory / file).is_file()
+    ):
+        return None
+    prompt = _str(meta.get("prompt")) or ""
+    name = (prompt.strip() or Path(file).stem or directory.name)[:80]
+    created = _iso_ts(meta.get("created_at"), directory)
+    image_bytes = _num(meta.get("bytes"))
+    if image_bytes is None:
+        try:
+            image_bytes = (directory / file).stat().st_size
+        except OSError:
+            image_bytes = None
+    return {
+        "id": directory.name, "type": "reference", "name": name, "status": "active",
+        "created_at": created, "updated_at": created, "path": str(directory),
+        "sha256": _str(meta.get("sha256")), "bytes": image_bytes, "tags": [],
+        "prompt": prompt,
+        "meta": {
+            "kind": "reference", "file": file, "prompt": prompt,
+            "provider": _str(meta.get("provider")), "model": _str(meta.get("model")),
+            "size": _str(meta.get("size")),
+            "mime": IMAGE_MIME.get(Path(file).suffix.lower()),
+        },
+    }
+
+
 def _scan_references(workspace: Workspace, skipped: list[int]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if not workspace.references_dir.is_dir():
@@ -165,37 +200,11 @@ def _scan_references(workspace: Workspace, skipped: list[int]) -> list[dict[str,
     for directory in sorted(workspace.references_dir.iterdir()):
         if not directory.is_dir() or not _REFERENCE_ID_RE.match(directory.name):
             continue
-        meta = _read_json(directory / "meta.json")
-        file = meta.get("file") if isinstance(meta, dict) else None
-        if (
-            not isinstance(meta, dict)
-            or meta.get("reference_id") != directory.name
-            or not _safe_id(file)
-            or not (directory / file).is_file()
-        ):
+        row = _reference_row(directory, _read_json(directory / "meta.json"))
+        if row is None:
             skipped[0] += 1
             continue
-        prompt = _str(meta.get("prompt")) or ""
-        name = (prompt.strip() or Path(file).stem or directory.name)[:80]
-        created = _iso_ts(meta.get("created_at"), directory)
-        image_bytes = _num(meta.get("bytes"))
-        if image_bytes is None:
-            try:
-                image_bytes = (directory / file).stat().st_size
-            except OSError:
-                image_bytes = None
-        rows.append({
-            "id": directory.name, "type": "reference", "name": name, "status": "active",
-            "created_at": created, "updated_at": created, "path": str(directory),
-            "sha256": _str(meta.get("sha256")), "bytes": image_bytes, "tags": [],
-            "prompt": prompt,
-            "meta": {
-                "kind": "reference", "file": file, "prompt": prompt,
-                "provider": _str(meta.get("provider")), "model": _str(meta.get("model")),
-                "size": _str(meta.get("size")),
-                "mime": IMAGE_MIME.get(Path(file).suffix.lower()),
-            },
-        })
+        rows.append(row)
     return rows
 
 
@@ -301,29 +310,22 @@ def _scan_prints(
     return rows
 
 
-def _link_relations(
-    conn: sqlite3.Connection,
-    models: list[tuple[dict[str, Any], Path]],
-    references: list[dict[str, Any]],
-    slices: list[dict[str, Any]],
-    prints: list[dict[str, Any]],
-) -> None:
-    """Rebuild symmetric ``relation`` edges: model ↔ reference/slice/print, slice ↔ print."""
-    model_ids = {manifest["asset_id"] for manifest, _ in models}
-    ref_ids = {row["id"] for row in references}
-    slice_ids = {row["id"] for row in slices}
-    known = model_ids | ref_ids | slice_ids | {row["id"] for row in prints}
+def _link_relations(conn: sqlite3.Connection, models: list[dict[str, Any]]) -> None:
+    """Rebuild symmetric edges for ``models`` from their manifests and the indexed rows.
+
+    References, slices and prints are read back from ``entity``, so an incremental
+    ``upsert_entity`` refreshes the model's edges without a full rebuild.
+    """
+    model_ids = {manifest["asset_id"] for manifest in models}
+    refs = conn.execute("SELECT id, sha256 FROM entity WHERE type='reference'").fetchall()
+    ref_ids = {row["id"] for row in refs}
     refs_by_sha: dict[str, list[str]] = {}
-    for row in references:
-        if row.get("sha256"):
+    for row in refs:
+        if row["sha256"]:
             refs_by_sha.setdefault(row["sha256"], []).append(row["id"])
     edges: set[tuple[str, str, str]] = set()
 
-    def link(source: str, target: str, kind: str) -> None:
-        if source in known and target in known and source != target:
-            edges.add((source, target, kind))
-
-    for manifest, _ in models:
+    for manifest in models:
         model_id = manifest["asset_id"]
         for revision in manifest.get("revisions") or []:
             reference = revision.get("reference") if isinstance(revision, dict) else None
@@ -331,27 +333,27 @@ def _link_relations(
                 continue
             meta = reference.get("meta") if isinstance(reference.get("meta"), dict) else {}
             declared = meta.get("reference_id")
-            if isinstance(declared, str) and declared in ref_ids:
-                link(model_id, declared, "reference")
-                link(declared, model_id, "model")
             sha = reference.get("sha256") or meta.get("sha256")
-            if isinstance(sha, str):
-                for ref_id in refs_by_sha.get(sha, ()):
-                    link(model_id, ref_id, "reference")
-                    link(ref_id, model_id, "model")
+            matched = set(refs_by_sha.get(sha, ())) if isinstance(sha, str) else set()
+            if isinstance(declared, str) and declared in ref_ids:
+                matched.add(declared)
+            for ref_id in matched:
+                edges.update({(model_id, ref_id, "reference"), (ref_id, model_id, "model")})
+    slices = conn.execute("SELECT id, meta FROM entity WHERE type='slice'").fetchall()
+    slice_ids = {row["id"] for row in slices}
     for row in slices:
-        model_id = row["meta"]["asset_id"]
-        link(model_id, row["id"], "slice")
-        link(row["id"], model_id, "model")
-    for row in prints:
-        meta = row["meta"]
+        model_id = json.loads(row["meta"]).get("asset_id")
+        if model_id in model_ids:
+            edges.update({(model_id, row["id"], "slice"), (row["id"], model_id, "model")})
+    for row in conn.execute("SELECT id, meta FROM entity WHERE type='print'"):
+        meta = json.loads(row["meta"])
         slice_id, asset_id = meta.get("slice_id"), meta.get("asset_id")
         if slice_id in slice_ids:
-            link(row["id"], slice_id, "slice")
-            link(slice_id, row["id"], "print")
+            edges.update({(row["id"], slice_id, "slice"), (slice_id, row["id"], "print")})
         if asset_id in model_ids:
-            link(row["id"], asset_id, "model")
-            link(asset_id, row["id"], "print")
+            edges.update({(row["id"], asset_id, "model"), (asset_id, row["id"], "print")})
+    for model_id in model_ids:
+        conn.execute("DELETE FROM relation WHERE from_id=? OR to_id=?", (model_id, model_id))
     conn.executemany(
         "INSERT OR IGNORE INTO relation(from_id, to_id, kind) VALUES(?,?,?)", sorted(edges)
     )
@@ -447,7 +449,7 @@ class Catalog:
                     self._upsert(manifest, directory)
                 for row in (*references, *slices, *prints):
                     self._upsert_row(row)
-                _link_relations(conn, models, references, slices, prints)
+                _link_relations(conn, [manifest for manifest, _ in models])
                 conn.commit()
             except BaseException:
                 if conn.in_transaction:
@@ -467,8 +469,21 @@ class Catalog:
             )
         with self._lock, self._conn:
             self._upsert(manifest, self.workspace.assets_dir / asset_id, type_=type_)
+            if type_ == "model":
+                _link_relations(self._conn, [manifest])
             if provenance is not None:
                 self._insert_provenance(asset_id, **provenance)
+
+    def upsert_reference(self, meta: dict[str, Any]) -> None:
+        """Index one freshly written reference so the live dashboard sees it without a rebuild."""
+        reference_id = meta.get("reference_id") if isinstance(meta, dict) else None
+        if not isinstance(reference_id, str) or not _REFERENCE_ID_RE.match(reference_id):
+            raise InvalidArgument("reference metadata has an invalid reference_id")
+        row = _reference_row(self.workspace.references_dir / reference_id, meta)
+        if row is None:
+            raise InvalidArgument(f"reference {reference_id} has no safe image file")
+        with self._lock, self._conn:
+            self._upsert_row(row)
 
     def _upsert(self, manifest: dict[str, Any], directory: Path, *, type_: str = "model") -> None:
         revisions = manifest.get("revisions") or []

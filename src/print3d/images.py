@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
 import secrets
 import time
@@ -33,6 +34,8 @@ from PIL import Image
 from .cloud import _REDIRECT_CODES, MAX_REDIRECTS, _checked_url
 from .errors import AdapterUnavailable, InvalidArgument, NotFound
 from .workspace import Workspace, atomic_write_bytes, atomic_write_text
+
+_LOG = logging.getLogger(__name__)
 
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
@@ -465,7 +468,18 @@ class ReferenceStore:
             json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
             mode=0o644,
         )
+        self._sync_catalog(meta)
         return meta
+
+    def _sync_catalog(self, meta: dict[str, Any]) -> None:
+        """Best-effort index sync; a failed sync still leaves the files and a rebuild recovers it."""
+        try:
+            from .catalog import Catalog
+
+            with Catalog(self.workspace) as catalog:
+                catalog.upsert_reference(meta)
+        except Exception:
+            _LOG.exception("catalog sync failed for reference %s", meta.get("reference_id"))
 
     def load(self, reference_id: str) -> dict[str, Any]:
         path = self.directory(reference_id) / "meta.json"

@@ -32,7 +32,6 @@ from ..errors import (
 from ..jobs import sha256_file
 from ..locks import (
     acquire,
-    clear_marker,
     read_marker,
     release,
     send_key,
@@ -55,6 +54,7 @@ from ..slicers import (
     validate_slice_id,
 )
 from ..tiers import normalise_tier
+from ..workspace import atomic_write_bytes
 from .common import (
     POLL_SUMMARY_HINT,
     _printer_capabilities,
@@ -707,8 +707,17 @@ def _send_impl(
             # A concurrent send already holds the lock. If it is this same
             # send, answer idempotently instead of making the caller retry.
             prior = _prior_send(rt, read_marker(rt.workspace, key))
-            if prior is not None and prior.state in {"queued", "running", "succeeded"}:
-                return _duplicate_send(printer_id, slice_id, prior, in_flight=True)
+            if (
+                not force
+                and prior is not None
+                and prior.state in {"queued", "running", "succeeded"}
+            ):
+                return _duplicate_send(
+                    printer_id,
+                    slice_id,
+                    prior,
+                    in_flight=prior.state in {"queued", "running"},
+                )
             raise
         try:
             # The Connect handoff never talks to the printer from Print3D:
@@ -751,7 +760,8 @@ def _send_impl(
                 prior = _prior_send(rt, marker)
                 if not force and prior is not None and prior.state in {"queued", "running", "succeeded"}:
                     return _duplicate_send(printer_id, slice_id, prior, in_flight=False)
-                clear_marker(rt.workspace, key)
+                # The worker overwrites the marker once the new job exists; keeping
+                # the old marker means a failed queue/force attempt cannot erase it.
             remote_name = f"{slice_id}.gcode"
             runner = rt.runner
             if runner is None:  # pragma: no cover - Runtime always builds one
@@ -801,7 +811,7 @@ def _send_impl(
                         rt.store.set_progress(job_id, 0.4, message="handing off to Bambu Connect")
                         archive = build_3mf(gcode.read_bytes(), name=remote_name)
                         target = store.directory(slice_id) / f"{slice_id}.gcode.3mf"
-                        target.write_bytes(archive)
+                        atomic_write_bytes(target, archive)
                         url = bambu_connect.handoff(target, name=remote_name)
                         return {
                             "printer_id": printer_id,

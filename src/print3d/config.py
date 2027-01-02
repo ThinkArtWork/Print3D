@@ -680,6 +680,30 @@ class Secrets:
             )
         self._data = data
 
+    def clear_printer_secrets(self, printer_id: str) -> None:
+        """Remove ``printers.<id>`` from the secrets file, ignoring env shadowing."""
+        target = self.path
+        if target is None or not target.is_file():
+            return
+        with exclusive(target):
+            data = _read_json(target)
+            if not isinstance(data, dict):
+                raise ConfigError(
+                    f"{target} must contain a JSON object",
+                    hint='Expected {"printers": {"<id>": {"<role>": "..."}}}.',
+                )
+            printers = data.get("printers")
+            if not isinstance(printers, dict) or printer_id not in printers:
+                self._data = data
+                return
+            remaining = dict(printers)
+            remaining.pop(printer_id, None)
+            data["printers"] = remaining
+            atomic_write_text(
+                target, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600
+            )
+        self._data = data
+
 
 def redact(text: str, secrets: list[str | None]) -> str:
     """Mask every known secret inside ``text`` (for logs and errors)."""

@@ -12,7 +12,7 @@ from typing import Any
 from .config import TargetSettings
 from .errors import ConfigError
 from .slicer_discovery import normalise_slicer
-from .slicer_options import SliceOptions
+from .slicer_options import BED_PLATE_KEYS, MATERIAL_TEMPS, SliceOptions
 
 
 def _profile_path(raw: str | Path, label: str) -> Path:
@@ -152,34 +152,25 @@ def _patch_json(path: Path, values: dict[str, Any]) -> Path:
     return path
 
 
-
 #: Bed-temperature keys a slicer start gcode can read, and the bed temperature
 #: Bambu Studio targets slice at when nothing overrides it.  Bambu Studio's
 #: built-in printer start gcode falls back to 35 °C with no override, which
 #: delaminated a PLA cube on the A1's textured PEI plate (2027-01-02); the
 #: user's standing default for the default plate is 65 °C.  Every plate key is
 #: set so an explicit plate pick without bed_temp also stays in PLA range.
-_BED_PLATE_KEYS = (
-    "hot_plate",
-    "textured_plate",
-    "cool_plate",
-    "eng_plate",
-    "supertack_plate",
-    "graphic_effect_plate",
-)
 _BED_KEYS = frozenset(
     {"bed_temperature", "first_layer_bed_temperature"}
     | {
         f"{plate}{suffix}"
-        for plate in _BED_PLATE_KEYS
+        for plate in BED_PLATE_KEYS
         for suffix in ("_temp", "_temp_initial_layer")
     }
 )
 _BED_DEFAULT_OVERRIDES: dict[str, str] = {
     "bed_temperature": "65",
     "first_layer_bed_temperature": "65",
-    **{f"{plate}_temp": "65" for plate in _BED_PLATE_KEYS},
-    **{f"{plate}_temp_initial_layer": "65" for plate in _BED_PLATE_KEYS},
+    **{f"{plate}_temp": "65" for plate in BED_PLATE_KEYS},
+    **{f"{plate}_temp_initial_layer": "65" for plate in BED_PLATE_KEYS},
 }
 
 
@@ -220,6 +211,17 @@ def prepare_profiles(
     elif options is not None:
         overrides.update(options.process_overrides())
         filament_overrides = options.filament_overrides()
+        material = options.material.strip().upper()
+        if (
+            adapter != "bambustudio"
+            and options.bed_temp is None
+            and (not material or material not in MATERIAL_TEMPS)
+        ):
+            # The 65 °C default only covers Bambu Studio's 35 °C start-gcode
+            # fallback; other slicers keep their preset bed temperature.
+            filament_overrides = {
+                key: value for key, value in filament_overrides.items() if key not in _BED_KEYS
+            }
 
     if adapter == "bambustudio" and not _has_bed_override(overrides, filament_overrides):
         # Without an override Bambu Studio's built-in start gcode heats the bed

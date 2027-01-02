@@ -55,8 +55,6 @@ input,select{font:inherit;color:inherit}
   border-radius:var(--r-sm);color:var(--text-2);text-align:left}
 .lib-item:hover,.facet-item:hover{background:var(--surface-2);color:var(--text)}
 .lib-item.on,.facet-item.on{background:var(--accent-soft);color:var(--accent)}
-.lib-item.disabled{color:var(--text-3);cursor:not-allowed}
-.lib-item.disabled:hover{background:none}
 .facet-item .n,.lib-item .n{margin-left:auto;font:11px var(--mono);color:var(--text-3)}
 .facet-item.on .n{color:var(--accent)}
 .dot{width:7px;height:7px;border-radius:50%;flex:none}
@@ -131,8 +129,9 @@ select#sort{height:30px;padding:0 8px;border-radius:var(--r-sm);border:1px solid
 .scrim.open{opacity:1;pointer-events:auto}
 .drawer{position:fixed;top:0;right:0;z-index:40;width:min(480px,100vw);height:100vh;
   display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--border-strong);
-  box-shadow:var(--shadow);transform:translateX(105%);transition:transform .2s ease}
-.drawer.open{transform:none}
+  box-shadow:var(--shadow);transform:translateX(105%);visibility:hidden;
+  transition:transform .2s ease,visibility 0s .2s}
+.drawer.open{transform:none;visibility:visible;transition:transform .2s ease,visibility 0s}
 .drawer-head{display:flex;align-items:center;gap:10px;padding:16px 18px;
   border-bottom:1px solid var(--border)}
 .drawer-head h2{margin:0;font-size:16px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -425,7 +424,7 @@ const MESSAGES = {
     "pm.aria": "打印机管理", "pm.title": "打印机管理", "pm.add": "添加打印机", "pm.editTitle": "编辑打印机", "pm.loading": "正在读取打印机…",
     "pm.empty": "尚未配置打印机。",
     "pm.emptyHint": "点击「添加打印机」，选择品牌、填写地址与凭据后，即可在看板中把切片发送到打印机。",
-    "pm.field.id": "标识 (ID)", "pm.idHint": "1-32 位字母、数字、- 或 _", "pm.field.adapter": "品牌 / 协议",
+    "pm.field.id": "标识 (ID)", "pm.field.adapter": "品牌 / 协议",
     "pm.field.model": "型号", "pm.field.baseUrl": "地址", "pm.field.serial": "序列号", "pm.field.username": "用户名",
     "pm.credential.access_code": "LAN 访问码", "pm.credential.api_key": "API Key", "pm.credential.password": "密码",
     "pm.credential.keep": "留空则保留已保存的凭据", "pm.credential.env": "凭据由环境变量提供，看板不修改",
@@ -510,7 +509,7 @@ const MESSAGES = {
     "pm.aria": "Printer management", "pm.title": "Printer Management", "pm.add": "Add Printer", "pm.editTitle": "Edit Printer", "pm.loading": "Loading printers…",
     "pm.empty": "No printers configured yet.",
     "pm.emptyHint": "Click “Add Printer”, pick a brand and fill in the address and credential, then send slices to the printer from this dashboard.",
-    "pm.field.id": "ID", "pm.idHint": "1-32 letters, digits, - or _", "pm.field.adapter": "Brand / Protocol",
+    "pm.field.id": "ID", "pm.field.adapter": "Brand / Protocol",
     "pm.field.model": "Model", "pm.field.baseUrl": "Address", "pm.field.serial": "Serial Number", "pm.field.username": "Username",
     "pm.credential.access_code": "LAN Access Code", "pm.credential.api_key": "API Key", "pm.credential.password": "Password",
     "pm.credential.keep": "Leave blank to keep the stored credential", "pm.credential.env": "Credential comes from the environment; the dashboard does not change it",
@@ -555,7 +554,7 @@ function t(key, params) {
   if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
   return s;
 }
-const statusLabel = (s) => t(`status.${s}`) === `status.${s}` ? (s || "") : t(`status.${s}`);
+const statusLabel = (s) => { const key = `status.${s}`; const label = t(key); return label === key ? (s || "") : label; };
 function applyStaticI18n() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -575,8 +574,8 @@ function setLang(next, persist = true) {
   renderFacets();
   if (drawerId && lastDrawerData && $("#drawer").classList.contains("open")) renderDrawer(lastDrawerData, true);
   if (!$("#slice-modal").hidden && sliceModalAsset && $("#sp-target")) updateSliceTargetUI();
-  if (printerModalOpen && printerFormEditing === null) renderPrinterModal();
-  if (printModalCtx && !$("#print-modal").hidden) renderPrintModal();
+  if (printerModalOpen) localizeOpenPrinterModal();
+  if (printModalCtx && !$("#print-modal").hidden) renderPrintModal(false);
 }
 const state = {
   q: "", tags: [], status: null, type: "model", sort: "updated_desc",
@@ -662,6 +661,13 @@ async function fetchJSON(url, signal) {
   if (!res.ok) throw new Error(await responseError(res));
   return res.json();
 }
+async function postJSON(url, body) {
+  const res = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await responseError(res));
+  return res.json();
+}
 const thumbHTML = (item, image = true) => `<div class="thumb" style="--hue:${hueFor(item.id)}"><div class="glow"></div>`
   + `${glyphSVG(item.name, item.id)}`
   + `${image ? `<img src="/thumb/${encodeURIComponent(item.id)}" alt="" loading="lazy" class="thumb-img">` : ""}</div>`;
@@ -675,17 +681,28 @@ async function load(reset = true) {
   try {
     const data = await fetchJSON(searchURL(), ctrl.signal);
     if (seq !== loadSeq) return;
-    const seen = new Set(state.items.map((old) => old.id));
-    state.items = reset ? data.items : [...state.items, ...data.items.filter((item) => !seen.has(item.id))];
     state.nextCursor = data.next_cursor ?? null;
-    render();
-  } catch (err) { if (err.name !== "AbortError") showError(err.message); }
+    if (reset) {
+      state.items = data.items;
+      render();
+    } else {
+      const seen = new Set(state.items.map((old) => old.id));
+      const added = data.items.filter((item) => !seen.has(item.id));
+      state.items = [...state.items, ...added];
+      if (added.length) $("#grid").insertAdjacentHTML("beforeend", added.map(cardHTML).join(""));
+      renderSummary();
+    }
+  } catch (err) { if (seq === loadSeq && err.name !== "AbortError") showError(err.message); }
 }
+let facetsSeq = 0;
 async function loadFacets() {
+  const seq = ++facetsSeq;
   try {
-    state.facets = await fetchJSON("/api/facets?type=" + encodeURIComponent(state.type));
+    const data = await fetchJSON("/api/facets?type=" + encodeURIComponent(state.type));
+    if (seq !== facetsSeq) return;
+    state.facets = data;
     renderFacets();
-  } catch (err) { showError(err.message); }
+  } catch (err) { if (seq === facetsSeq) showError(err.message); }
 }
 function searchURL() {
   const p = new URLSearchParams({ type: state.type, sort: state.sort, limit: String(state.limit) });
@@ -709,8 +726,11 @@ function renderView() {
   for (const b of $("#view-seg").querySelectorAll("button")) b.classList.toggle("on", b.dataset.view === state.view);
 }
 function render() {
-  const meta = typeMeta(state.type);
   $("#grid").innerHTML = state.items.map(cardHTML).join("");
+  renderSummary();
+}
+function renderSummary() {
+  const meta = typeMeta(state.type);
   renderView();
   $("#count").textContent = `${state.items.length} ${meta.noun}`;
   $("#empty-text").textContent = meta.empty;
@@ -762,9 +782,6 @@ async function openDrawer(id) {
 function closeDrawer() {
   drawerSeq++; drawerId = null; lastDrawerData = null;
   closeExportMenu();
-  closeSliceModal();
-  closePrintModal();
-  closePrinterModal();
   $("#drawer").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
   $("#scrim").classList.remove("open");
@@ -835,9 +852,12 @@ function actionsHTML(entity, type, related) {
   } else if (type === "slice") {
     const print = related.find((r) => r.type === "print");
     if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">${esc(t("action.viewPrint"))}</button>`);
-    // Print sits rightmost, styled .btn-print so it never matches the primary button.
-    actions.push(`<button class="btn-print" type="button" data-print-action="send" data-id="${id}"`
-      + ` title="${esc(t("action.printTitle"))}">${esc(t("action.print"))}</button>`);
+    // Only a succeeded slice has G-code to send; a failed one can never print.
+    if (entity.status === "succeeded") {
+      // Print sits rightmost, styled .btn-print so it never matches the primary button.
+      actions.push(`<button class="btn-print" type="button" data-print-action="send" data-id="${id}"`
+        + ` title="${esc(t("action.printTitle"))}">${esc(t("action.print"))}</button>`);
+    }
   } else {
     const print = related.find((r) => r.type === "print");
     if (print) actions.push(`<button class="btn-ghost" data-open-id="${esc(print.id)}">${esc(t("action.viewPrint"))}</button>`);
@@ -913,15 +933,18 @@ async function exportModel(id, format, btn) {
     if (btn.isConnected) { btn.disabled = false; btn.textContent = t("action.export"); delete btn.dataset.busy; }
   }
 }
-async function showSliceModule(sliceId) {
+function selectLib(type) {
+  for (const b of $("#lib").querySelectorAll("button[data-type]")) b.classList.toggle("on", b.dataset.type === type);
+}
+async function showModule(type, openId) {
   closeDrawer();
-  state.type = "slice";
+  state.type = type;
   state.q = ""; state.tags = []; state.status = null;
   state.sort = "updated_desc";
   $("#q").value = ""; $("#sort").value = "updated_desc";
-  for (const b of $("#lib").querySelectorAll("button[data-type]")) b.classList.toggle("on", b.dataset.type === "slice");
+  selectLib(type);
   await Promise.all([loadFacets(), load()]);
-  if (sliceId) await openDrawer(sliceId);
+  if (openId) await openDrawer(openId);
 }
 async function runSliceJob(started, btn) {
   if (btn && btn.isConnected) {
@@ -932,7 +955,7 @@ async function runSliceJob(started, btn) {
     const job = await waitJob(started.job_id);
     if (job.state !== "succeeded") throw new Error(jobErrorText(job));
     showNotice(t("slice.doneNotice"));
-    await showSliceModule(started.slice_id);
+    await showModule("slice", started.slice_id);
   } catch (err) {
     showError(err.message);
   } finally {
@@ -953,24 +976,26 @@ const SLICE_FIELDS = [
   { key: "bed_temp", label: "sp.bed_temp", min: 0, max: 150, step: 1 },
   { key: "build_plate", label: "sp.build_plate", kind: "plate" },
 ];
-let sliceModalAsset = null, sliceSubmitBusy = false, sliceModalData = null;
+let sliceModalAsset = null, sliceSubmitBusy = false, sliceModalData = null, sliceModalSeq = 0;
 function closeSliceModal() {
+  sliceModalSeq++;
   sliceModalAsset = null;
   $("#slice-modal").hidden = true;
 }
 async function openSliceModal(id) {
   closeExportMenu();
-  sliceModalAsset = id; sliceSubmitBusy = false;
+  const seq = ++sliceModalSeq;
+  sliceModalAsset = id;
   $("#slice-modal").hidden = false;
   $("#slice-modal-body").innerHTML = `<div class="empty-card">${esc(t("slice.loading"))}</div>`;
   $("#slice-start").disabled = true; $("#slice-start").textContent = t("slice.start");
   try {
     const data = await fetchJSON("/api/slice/options");
-    if (sliceModalAsset !== id) return;
+    if (seq !== sliceModalSeq) return;
     sliceModalData = data;
     renderSliceForm();
   } catch (err) {
-    if (sliceModalAsset !== id) return;
+    if (seq !== sliceModalSeq) return;
     $("#slice-modal-body").innerHTML = `<div class="empty-card error-card">${esc(err.message)}</div>`;
   }
 }
@@ -1051,25 +1076,23 @@ async function submitSlice() {
     options[spec.key] = el.tagName === "INPUT" ? Number(raw) : raw;
   }
   const id = sliceModalAsset;
+  const modalSeq = sliceModalSeq;
   sliceSubmitBusy = true;
   const startBtn = $("#slice-start");
   startBtn.disabled = true; startBtn.textContent = t("slice.submitting");
   try {
-    const res = await fetch("/api/slice", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, target: chosenTarget.value, options }),
-    });
-    if (!res.ok) throw new Error(await responseError(res));
-    const started = await res.json();
-    closeSliceModal();
-    const btn = document.querySelector('#drawer-actions button[data-model-action="slice"]');
+    const started = await postJSON("/api/slice", { id, target: chosenTarget.value, options });
+    if (sliceModalSeq === modalSeq) closeSliceModal();
+    const btn = drawerId === id ? document.querySelector('#drawer-actions button[data-model-action="slice"]') : null;
     runSliceJob(started, btn);
   } catch (err) {
     showError(err.message);
   } finally {
     sliceSubmitBusy = false;
-    startBtn.textContent = t("slice.start");
-    if (sliceModalAsset) startBtn.disabled = false;
+    if (sliceModalAsset) {
+      startBtn.textContent = t("slice.start");
+      if ($("#sp-target")) updateSliceTargetUI(); else startBtn.disabled = true;
+    }
   }
 }
 
@@ -1084,13 +1107,17 @@ const PRINTER_BRANDS = ["bambu_lan", "moonraker", "octoprint", "prusalink"];
 const CREDENTIAL_ROLE = { bambu_lan: "access_code", moonraker: "api_key", octoprint: "api_key", prusalink: "password" };
 const CREDENTIAL_LABEL = { access_code: "pm.credential.access_code", api_key: "pm.credential.api_key", password: "pm.credential.password" };
 const brandLabel = (adapter) => { const key = `pm.brand.${adapter}`; const s = t(key); return s === key ? (adapter || "") : s; };
+const printerName = (p) => p.model || p.id;
+const printerSub = (p) => [brandLabel(p.adapter), p.base_url].filter(Boolean).join(" · ");
 
 let printerModalOpen = false, printerFormEditing = null; // null = list; {} = add; object = edit
 let lastPrinters = [], printerStatusCache = {};          // id -> {checking:true} | {ok, state} | {ok:false}
 let bambuConnectInstalled = false;                       // server-reported: Bambu Connect available on this machine
+let printerModalSeq = 0, printerSaving = false;
 let printModalCtx = null, printSelected = null, printModalPrinters = [], printSendBusy = false;
 
 function closePrinterModal() {
+  printerModalSeq++;
   printerModalOpen = false; printerFormEditing = null;
   $("#printer-modal").hidden = true;
 }
@@ -1106,29 +1133,54 @@ async function renderPrinterModal() {
     ? t("pm.title")
     : (printerFormEditing.id ? t("pm.editTitle") : t("pm.add"));
   if (printerFormEditing !== null) { renderPrinterForm(); return; }
+  const seq = ++printerModalSeq;
   body.innerHTML = `<div class="empty-card">${esc(t("pm.loading"))}</div>`;
   try {
     const data = await fetchJSON("/api/printers");
-    if (!printerModalOpen || printerFormEditing !== null) return;
+    if (seq !== printerModalSeq || !printerModalOpen || printerFormEditing !== null) return;
     lastPrinters = data.printers || [];
     bambuConnectInstalled = Boolean(data.bambu_connect_installed);
     renderPrinterList();
   } catch (err) {
-    if (!printerModalOpen || printerFormEditing !== null) return;
+    if (seq !== printerModalSeq || !printerModalOpen || printerFormEditing !== null) return;
     body.innerHTML = `<div class="empty-card error-card">${esc(err.message)}</div>`;
   }
 }
-function renderPrinterList() {
+function localizeOpenPrinterModal() {
+  if (!printerModalOpen) return;
+  $("#printer-modal-title").textContent = printerFormEditing === null
+    ? t("pm.title")
+    : (printerFormEditing.id ? t("pm.editTitle") : t("pm.add"));
+  if (printerFormEditing === null) {
+    if ($("#pm-add")) renderPrinterList(false);
+    return;
+  }
+  // Rebuild the form for the new language, keeping what the user typed.
+  const ids = ["pm-id", "pm-adapter", "pm-model", "pm-url", "pm-serial", "pm-username", "pm-cred", "pm-enabled"];
+  const vals = ids.map((id) => {
+    const el = document.getElementById(id);
+    return el ? (el.type === "checkbox" ? el.checked : el.value) : null;
+  });
+  renderPrinterForm();
+  ids.forEach((id, i) => {
+    const el = document.getElementById(id);
+    if (!el || vals[i] === null) return;
+    if (el.type === "checkbox") el.checked = vals[i]; else el.value = vals[i];
+  });
+  updatePrinterFormUI(false);
+  if (printerSaving) { const save = $("#pm-save"); save.disabled = true; save.textContent = t("pm.saving"); }
+}
+function renderPrinterList(refreshStatus = true) {
   const rows = lastPrinters.length
     ? `<div class="prn-list">${lastPrinters.map(printerRowHTML).join("")}</div>`
     : `<div class="empty-card">${esc(t("pm.empty"))}<br>${esc(t("pm.emptyHint"))}</div>`;
   $("#printer-modal-body").innerHTML = rows
     + `<button class="btn-primary pm-add" type="button" id="pm-add">${esc(t("pm.add"))}</button>`;
-  for (const p of lastPrinters) if (p.enabled) checkPrinterStatus(p.id);
+  if (refreshStatus) for (const p of lastPrinters) if (p.enabled) checkPrinterStatus(p.id);
 }
 function printerRowHTML(p) {
-  const name = p.model || p.id;
-  const sub = [brandLabel(p.adapter), p.base_url].filter(Boolean).join(" · ");
+  const name = printerName(p);
+  const sub = printerSub(p);
   const connectNote = p.adapter === "bambu_lan"
     ? (bambuConnectInstalled
         ? `<span class="prn-connect"> · ${esc(t("pm.connect.ok"))}</span>`
@@ -1162,12 +1214,15 @@ function statusCls(st) {
   return s.online && s.ready ? "online" : "warn";
 }
 async function checkPrinterStatus(id) {
-  printerStatusCache[id] = { checking: true };
+  const pending = { checking: true };
+  printerStatusCache[id] = pending;
   updatePrinterBadges();
   try {
     const data = await fetchJSON("/api/printer-status?id=" + encodeURIComponent(id));
+    if (printerStatusCache[id] !== pending) return;
     printerStatusCache[id] = data.status || { ok: false };
   } catch (err) {
+    if (printerStatusCache[id] !== pending) return;
     printerStatusCache[id] = { ok: false, error: { message: err.message } };
   }
   updatePrinterBadges();
@@ -1188,14 +1243,10 @@ function updatePrinterBadges() {
 async function deletePrinter(id) {
   if (!window.confirm(t("pm.deleteConfirm", { id }))) return;
   try {
-    const res = await fetch("/api/printer-remove", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id }),
-    });
-    if (!res.ok) throw new Error(await responseError(res));
+    await postJSON("/api/printer-remove", { id });
     delete printerStatusCache[id];
     showNotice(t("pm.removed"));
-    renderPrinterModal();
+    if (printerModalOpen && printerFormEditing === null) renderPrinterModal();
   } catch (err) { showError(err.message); }
 }
 function renderPrinterForm() {
@@ -1228,12 +1279,12 @@ function renderPrinterForm() {
     + `<div class="pm-foot"><button class="btn-ghost" type="button" id="pm-cancel">${esc(t("action.cancel"))}</button>`
     + `<button class="btn-primary" type="submit" id="pm-save">${esc(t("pm.save"))}</button></div>`
     + `</form>`;
-  $("#pm-adapter").addEventListener("change", updatePrinterFormUI);
+  $("#pm-adapter").addEventListener("change", () => updatePrinterFormUI(true));
   $("#pm-cancel").addEventListener("click", () => { printerFormEditing = null; renderPrinterModal(); });
   $("#pm-form").addEventListener("submit", (e) => { e.preventDefault(); savePrinterForm(); });
   updatePrinterFormUI();
 }
-function updatePrinterFormUI() {
+function updatePrinterFormUI(resetCred = true) {
   const adapter = $("#pm-adapter").value;
   const role = CREDENTIAL_ROLE[adapter] || null;
   const editing = printerFormEditing || {};
@@ -1251,7 +1302,7 @@ function updatePrinterFormUI() {
   $("#pm-brand-hint").textContent = hintText === hintKey ? "" : hintText;
   const credWrap = $("#pm-cred-wrap"), credInput = $("#pm-cred"), hint = $("#pm-cred-hint");
   credWrap.hidden = !role;
-  credInput.value = "";
+  if (resetCred) credInput.value = "";
   if (!role) return;
   $("#pm-cred-label").textContent = t(CREDENTIAL_LABEL[role]);
   if (editing.credential_source === "env") {
@@ -1267,7 +1318,10 @@ function updatePrinterFormUI() {
   }
 }
 async function savePrinterForm() {
+  if (printerSaving) return;
   const editing = printerFormEditing || {};
+  const btn = $("#pm-save");
+  if (!btn) return;
   const id = String(editing.id || $("#pm-id").value || "").trim();
   const adapter = $("#pm-adapter").value;
   const body = {
@@ -1282,32 +1336,29 @@ async function savePrinterForm() {
   const role = CREDENTIAL_ROLE[adapter];
   const cred = role && !$("#pm-cred").disabled ? $("#pm-cred").value : "";
   if (cred) body[role] = cred;
-  const btn = $("#pm-save");
+  printerSaving = true;
   btn.disabled = true; btn.textContent = t("pm.saving");
   try {
-    const res = await fetch("/api/printer-save", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(await responseError(res));
+    await postJSON("/api/printer-save", body);
     delete printerStatusCache[id];
-    printerFormEditing = null;
     showNotice(t("pm.saved"));
-    renderPrinterModal();
+    if (printerFormEditing === editing) { printerFormEditing = null; renderPrinterModal(); }
   } catch (err) {
     showError(err.message);
-    btn.disabled = false; btn.textContent = t("pm.save");
+  } finally {
+    printerSaving = false;
+    const current = $("#pm-save");
+    if (current && printerFormEditing === editing) { current.disabled = false; current.textContent = t("pm.save"); }
   }
 }
 function closePrintModal() {
-  printModalCtx = null; printSelected = null; printSendBusy = false;
+  printModalCtx = null; printSelected = null;
   $("#print-modal").hidden = true;
 }
 async function openPrintModal(ctx) {
   printModalCtx = ctx; // {sliceId, printerId?, force}
   printSelected = ctx.printerId || null;
   printModalPrinters = [];
-  printSendBusy = false;
   $("#print-modal").hidden = false;
   $("#print-modal-title").textContent = t(ctx.force ? "print.reprintTitle" : "print.title");
   $("#print-send").textContent = t(ctx.force ? "print.reprint" : "print.send");
@@ -1315,21 +1366,23 @@ async function openPrintModal(ctx) {
   $("#print-modal-body").innerHTML = `<div class="empty-card">${esc(t("pm.loading"))}</div>`;
   try {
     const data = await fetchJSON("/api/printers");
-    if (!printModalCtx) return;
+    if (printModalCtx !== ctx) return;
     bambuConnectInstalled = Boolean(data.bambu_connect_installed);
     printModalPrinters = (data.printers || []).filter((p) => p.enabled);
     renderPrintModal();
   } catch (err) {
-    if (!printModalCtx) return;
+    if (printModalCtx !== ctx) return;
     $("#print-modal-body").innerHTML = `<div class="empty-card error-card">${esc(err.message)}</div>`;
   }
 }
-function renderPrintModal() {
+function renderPrintModal(refreshStatus = true) {
   const body = $("#print-modal-body");
+  const ctx = printModalCtx || {};
+  $("#print-modal-title").textContent = t(ctx.force ? "print.reprintTitle" : "print.title");
   if (!printModalPrinters.length) {
     body.innerHTML = `<div class="empty-card">${esc(t("print.noPrinters"))}<br>${esc(t("print.noPrintersHint"))}</div>`
       + `<button class="btn-primary pm-add" type="button" id="print-goto-config">${esc(t("print.configure"))}</button>`;
-    $("#print-send").disabled = true;
+    updatePrintSendState();
     return;
   }
   if (printSelected && !printModalPrinters.some((p) => p.id === printSelected)) printSelected = null;
@@ -1337,20 +1390,19 @@ function renderPrintModal() {
   body.innerHTML = `<div class="form-hint">${esc(t("print.selectPrinter"))}</div>`
     + `<div class="prn-list">${printModalPrinters.map(printSelectRowHTML).join("")}</div>`
     + `<div class="form-warn" id="print-warn" hidden></div>`;
-  for (const p of printModalPrinters) checkPrinterStatus(p.id);
+  if (refreshStatus) for (const p of printModalPrinters) checkPrinterStatus(p.id);
   updatePrintSendState();
 }
 function printSelectRowHTML(p) {
-  const name = p.model || p.id;
-  const sub = [brandLabel(p.adapter), p.base_url].filter(Boolean).join(" · ");
   const st = printerStatusCache[p.id];
   return `<button type="button" class="prn-row${p.id === printSelected ? " on" : ""}" data-print-select="${esc(p.id)}">`
-    + `<div class="prn-main"><div class="prn-name">${esc(name)}</div><div class="prn-sub">${esc(sub)}</div></div>`
+    + `<div class="prn-main"><div class="prn-name">${esc(printerName(p))}</div><div class="prn-sub">${esc(printerSub(p))}</div></div>`
     + `<span class="pstat ${statusCls(st)}" data-pstat="${esc(p.id)}">${esc(statusText(st))}</span></button>`;
 }
 function updatePrintSendState() {
   const btn = $("#print-send"), warn = $("#print-warn");
   if (!btn || !printModalCtx) return;
+  btn.textContent = t(printSendBusy ? "print.sending" : (printModalCtx.force ? "print.reprint" : "print.send"));
   const chosen = printModalPrinters.find((p) => p.id === printSelected);
   if (!chosen) { btn.disabled = true; if (warn) warn.hidden = true; return; }
   const st = printerStatusCache[chosen.id];
@@ -1359,7 +1411,7 @@ function updatePrintSendState() {
   // the job, so disable the button and say why.  Unknown/checking status stays
   // sendable: the server preflight re-checks live state.
   const connectMissing = chosen.adapter === "bambu_lan" && !bambuConnectInstalled;
-  btn.disabled = connectMissing;
+  btn.disabled = connectMissing || printSendBusy;
   if (warn) {
     warn.hidden = !(knownOffline || connectMissing);
     if (connectMissing) warn.textContent = t("print.connectWarn");
@@ -1368,45 +1420,32 @@ function updatePrintSendState() {
 }
 async function submitPrint() {
   if (!printModalCtx || printSendBusy || !printSelected) return;
+  const ctx = printModalCtx;
   printSendBusy = true;
   const btn = $("#print-send");
   btn.disabled = true; btn.textContent = t("print.sending");
   try {
-    const res = await fetch("/api/send", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slice_id: printModalCtx.sliceId, printer_id: printSelected, force: Boolean(printModalCtx.force) }),
+    const started = await postJSON("/api/send", {
+      slice_id: ctx.sliceId, printer_id: printSelected, force: Boolean(ctx.force),
     });
-    if (!res.ok) throw new Error(await responseError(res));
-    const started = await res.json();
-    const ctx = printModalCtx;
-    closePrintModal();
+    if (printModalCtx === ctx) closePrintModal();
     runPrintJob(started, ctx);
   } catch (err) {
     showError(err.message);
-    if (printModalCtx) { btn.disabled = false; btn.textContent = t(printModalCtx.force ? "print.reprint" : "print.send"); }
   } finally {
     printSendBusy = false;
+    if (printModalCtx && !$("#print-modal").hidden) updatePrintSendState();
   }
 }
 async function runPrintJob(started, ctx) {
   try {
     const job = await waitJob(started.job_id);
     if (job.state !== "succeeded") throw new Error(jobErrorText(job));
-    showNotice(t("print.doneNotice", { id: ctx.printerId || started.printer_id || "" }));
-    await showPrintModule(started.job_id);
+    showNotice(t("print.doneNotice", { id: started.printer_id || ctx.printerId || "" }));
+    await showModule("print", started.job_id);
   } catch (err) {
     showError(err.message);
   }
-}
-async function showPrintModule(jobId) {
-  closeDrawer();
-  state.type = "print";
-  state.q = ""; state.tags = []; state.status = null;
-  state.sort = "updated_desc";
-  $("#q").value = ""; $("#sort").value = "updated_desc";
-  for (const b of $("#lib").querySelectorAll("button[data-type]")) b.classList.toggle("on", b.dataset.type === "print");
-  await Promise.all([loadFacets(), load()]);
-  if (jobId) await openDrawer(jobId);
 }
 function renderDrawer(data, keepScroll = false) {
   closeExportMenu();
@@ -1499,7 +1538,7 @@ $("#lib").addEventListener("click", (event) => {
   if (!btn || btn.disabled) return;
   if (state.type !== btn.dataset.type) { state.status = null; state.tags = []; }
   state.type = btn.dataset.type;
-  for (const b of $("#lib").querySelectorAll("button[data-type]")) b.classList.toggle("on", b === btn);
+  selectLib(state.type);
   loadFacets(); load();
 });
 $("#drawer-close").addEventListener("click", closeDrawer);

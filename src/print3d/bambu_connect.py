@@ -102,7 +102,7 @@ def handoff(path: Path, *, name: str) -> str:
             subprocess.run(["open", url], check=True)
         else:  # pragma: no cover - the Linux build is still in development
             subprocess.run(["xdg-open", url], check=True)
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise AdapterUnavailable(
             "Could not open Bambu Connect; launch it once, then send again",
             hint=f"{_INSTALL_HINT} ({exc})",
