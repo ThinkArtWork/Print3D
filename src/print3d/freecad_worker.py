@@ -13,10 +13,17 @@ user script, the work directory, an optional STEP input and where to write
 
 from __future__ import annotations
 
+# ruff: noqa: E402 - sys.dont_write_bytecode must be set before the imports below
+import sys
+
+# FreeCAD's embedded Python ignores PYTHONDONTWRITEBYTECODE while importing its
+# standard library.  Writing .pyc files into the signed .app bundle breaks its
+# code signature, after which macOS Gatekeeper refuses to open the app.
+sys.dont_write_bytecode = True
+
 import importlib.util
 import json
 import os
-import sys
 import traceback
 from pathlib import Path
 from typing import Any
