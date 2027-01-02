@@ -73,15 +73,18 @@ macOS / Linux / Windows · [使用手册](https://github.com/ThinkArtWork/Print3
 - **平台与 Agent**：macOS、Linux、Windows 10/11 x64；Python 3.11+；MCP stdio 与 streamable HTTP；DSH、Claude Desktop、Claude Code、Codex、WorkBuddy、Trae 等 Agent；`print3d install-mcp` 写宿主配置，`print3d bundle` 生成 `.mcpb`。
 - **安全边界**：工作区路径沙箱、脚本静态审查 + POSIX 子进程限额、精确确认串、凭据脱敏；打印机凭据只从环境变量或 `secrets.json` 读取，已有凭据的打印机不能经工具跨源改 `base_url`；概念图 URL 防 SSRF、Bambu 默认证书校验、`asset` 导出路径限于 `exports/`。Windows 无 rlimit 等价物，只有墙钟超时 + 进程树终止。
 
-## 1.1.0 资产平台 P2：参考图、切片与打印记录（发布候选，待发布）
+## 1.1.0 资产平台 P2：参考图、切片与打印记录（已发布）
 
 - **参考图、切片与打印记录**：资产平台把工作区里的参考图（`references/`）、切片记录（`slices/`）和 `print.send` 打印记录（`jobs/`）纳入同一 SQLite 索引与本地看板；磁盘记录仍是唯一来源，坏记录跳过并计入 `skipped`，MCP 工具、参数与确认串不变（仍为 core 14 / standard 31 / all 41）。
 - **检索、筛选与关联**：看板新增模型 / 参考图 / 切片 / 打印记录四类库，按类型与对应状态筛选（模型 active/archived/trashed，参考图 active，切片 succeeded/failed，打印记录 queued/running/succeeded/failed/cancelled），参考图卡片与抽屉显示原图，切片卡片与抽屉显示源模型的缓存缩略图（优先切片所用版本，无则取模型最新版本缩略图）；切片与打印记录展示元数据、失败原因与可点击的关联记录，模型详情可反查引用它的参考图、切片与打印记录。`/api/search`、`/api/facets` 支持 `type`，`/api/detail` 增加轻量 `related` 摘要。
 - **看板中英文切换**：看板右上角提供「中文 / English」切换按钮，界面菜单、筛选、卡片状态、详情抽屉、导出菜单、切片参数弹窗与操作提示即时切换，无需刷新页面；首次打开按浏览器语言选择默认语言（中文浏览器为中文，其余为英文），选择保存在浏览器本地，多个看板标签页自动同步。左侧库菜单首项为「模型」（英文 `Models`）。资产名称、prompt、标签与后端错误详情保持原文。
-- **看板多格式导出与自定义切片**：模型详情抽屉的「导出」弹出格式菜单，支持 STL、STEP（当前版本有 STEP 产物时可选，否则禁用提示）与 3MF（由最新可用版本 STL 现场封装为标准 3MF 并内嵌缓存缩略图，不额外依赖 lxml）；「切片」打开切片参数设置弹窗，可选择就绪切片目标并设置材料、层高、填充密度/图案、壁层数、顶层/底层数、喷嘴/热床温度、热床板类型（占位提示实时显示所选目标预设值，留空沿用预设；PrusaSlicer 目标提示覆盖限制）。切片完成后结果进入「切片」模块并自动打开新切片详情，失败时展示错误原因。看板写操作仅限 `POST /api/export` 与 `POST /api/slice` 两个 loopback 端点，校验 `Host`、同源 `Origin` 与 `Content-Type`，不改模型状态、标签或名称。
-- **迁移与性能**：索引 schema 升至 v3，首次启动自动迁移并重建；本机合成基准（714 条记录、8 个真实模型）全量重建约 79 ms，按类型检索中位 0.09–0.22 ms、facets 0.09 ms、详情 0.01 ms、模型关联查询 1.58 ms；单页 12 条搜索响应约 2.3 KB，详情响应按字段白名单裁剪。新增 API 保持看板响应轻量，MCP 工具协议载荷不变。
-- **文档与验证**：`docs/MANUAL.md` / `docs/MANUAL.en.md` 补充 §10 P2 说明；macOS 全量 `PRINT3D_REQUIRE_BLENDER=1 .venv/bin/python -m pytest -q`：**1269 passed / 12 skipped / 0 failed**（213.25 s）；`ruff check src`、`print3d tools --check`（0 issues）通过；真实 Chromium 验证四类库切换、参考图原图加载、切片卡片与抽屉加载源模型缩略图、关联跳转、按类型搜索与失败原因展示，中英文切换与库首项「模型」菜单、以及模型抽屉多格式导出（STL/STEP/3MF，STEP 无产物时禁用）与切片参数设置弹窗发起自定义参数切片（隔离工作区 + 真实 BambuStudio，切片 `0.16 mm` / `40%` / `PETG` 生效并自动进入「切片」模块打开新切片详情）；导出的 3MF 另经 BambuStudio CLI 直接切片验证通过。
-- **版本与发布状态**：版本元数据同步为 1.1.0（Python 包、`server.json`、DSH bundle、npm 启动器）；`print3d-mcp@1.1.0` 固定 `print3d==1.1.0`。**本版为发布候选，尚未创建 tag 或发布到 PyPI / GitHub Releases / npm；当前最新已发布版本仍为 1.0.1。** Windows 回归未在本版重跑。
+- **看板多格式导出与自定义切片**：模型详情抽屉的「导出」弹出格式菜单，支持 STL、STEP（当前版本有 STEP 产物时可选，否则禁用提示）与 3MF（由最新可用版本 STL 现场封装为标准 3MF 并内嵌缓存缩略图，不额外依赖 lxml）；「切片」打开切片参数设置弹窗，可选择就绪切片目标并设置材料、层高、填充密度/图案、壁层数、顶层/底层数、喷嘴/热床温度、热床板类型（占位提示实时显示所选目标预设值，留空沿用预设；PrusaSlicer 目标提示覆盖限制）。切片完成后结果进入「切片」模块并自动打开新切片详情，失败时展示错误原因。看板写操作包括导出、切片、发送打印/重打与打印机管理，校验 `Host`、同源 `Origin` 与 `Content-Type`，不改模型状态、标签或名称。
+- **看板打印机管理与发送/重打**：顶栏右侧新增「打印机」按钮，可管理 Bambu LAN、Klipper（Moonraker）、OctoPrint、PrusaLink 打印机；凭据只写 `secrets.json` 或读环境变量，永不回显页面。切片抽屉「打印」选择打印机并显示状态，已知离线提示先连接，未配置打印机时引导配置；打印记录抽屉「重新打印」复用同一 G-code（跳过幂等标记，保留锁、源模型校验与状态预检）。Bambu LAN 发送经 Bambu Connect 官方 URL scheme 移交完整切片工程结构的 `gcode.3mf`，移交成功的打印记录标注「已移交 Bambu Connect·待打印机执行」；未安装 Connect 时拒绝并给出安装指引。
+- **床温与 Bambu Studio 切片修复**：未指定 `bed_temp` 与 `material` 时默认热床温度 65 °C（PLA/PLA+ 映射值同步为 65）；Bambu Studio 目标在无床温覆盖时始终补全 65 °C 显式覆盖，避免内置启动段回退 35 °C 导致脱板；解析并物化预设 `include` 模板，修复 A1 动态流量校准与热床调平不生效。看板 `/api/slice/options` 改为 stale-while-revalidate 并在启动时预热。
+- **FreeCAD（macOS）签名保护**：FreeCAD worker 在导入标准库前设置 `sys.dont_write_bytecode = True`，阻止 FreeCAD 26.3.0 内嵌 Python 向签名 `.app` 包写入 `.pyc` 破坏代码签名。
+- **迁移与性能**：索引 schema 升至 v3，首次启动自动迁移并重建；本机合成基准（714 条记录、8 个真实模型）全量重建约 79 ms，按类型检索中位 0.09–0.22 ms、facets 0.09 ms、详情 0.01 ms、模型关联查询 1.58 ms；单页 12 条搜索响应约 2.3 KB，详情响应按字段白名单裁剪。
+- **文档与验证**：`docs/MANUAL.md` / `docs/MANUAL.en.md` 同步更新；macOS 全量 `PRINT3D_REQUIRE_BLENDER=1 .venv/bin/python -m pytest -q`：**1270 passed / 12 skipped / 0 failed**（238.97 s）；Windows x64 回归验收 **21 passed**（P2 15 项 + 打印机管理/发送/重打 6 项）、Bambu Connect 修复后 **32/32**，真实 Edge 浏览器与真实 Bambu Studio 切片覆盖；Bambu Lab A1 真机完成「切片 → `gcode.3mf` 移交 → Bambu Connect 导入 → 发送打印机 → 物理打印完成」全链，动态流量校准与热床调平生效；`ruff check src`、`print3d tools --check`（0 issues）通过；真实 Chromium 验证看板四类库、中英切换、关联跳转、多格式导出、自定义切片、打印机管理与发送/重打全流程。
+- **版本与发布状态**：版本元数据同步为 1.1.0（Python 包、`server.json`、DSH bundle、npm 启动器）；`print3d-mcp@1.1.0` 固定 `print3d==1.1.0`。**1.1.0 已于 2027-01-03 发布到 GitHub Releases、PyPI 与 npm。** 详见 [1.1.0 发布说明](release-notes/RELEASE_NOTES_1.1.0.md)。
 
 <details>
 <summary>历史版本（0.4.2 – 1.0.1）</summary>
@@ -360,17 +363,16 @@ uv sync --extra dev --extra cad
 
 - **不保证打印成功**：几何检查和可打印性评分是决策辅助，不是结构仿真或认证。
 - **Windows 的隔离强度**：Windows 没有 POSIX `rlimit` 的等价物，生成代码只受墙钟超时和进程树终止约束；macOS / Linux 上还有 CPU 时间、文件大小和句柄数限额。`print3d capabilities` 的 `sandbox` 字段会如实报告这台机器能做什么。
-- **Bambu LAN / PrusaLink 的真机验证**：Bambu LAN 已在 Bambu Lab A1 上验证 MQTT/TLS 认证、状态读取、Bambu Studio 无头切片、FTPS 上传与发送握手；**物理打印尚未完成**——A1 固件会拒绝未经 Bambu Connect 授权的 LAN 启动打印（`0500-4003`）。`printer(action="probe_slots")` 对 Bambu 返回结构化不可用提示（不会崩溃，也不会清空手工配置的槽位表），`cancel` / `flow_calibrate` 未做真机验证；X1 / P1 未验证。PrusaLink 仍只有模拟测试。完成完整真机打印验证的硬件目前是 Snapmaker U1。
-- **正式发行版**：`1.1.0` 是发布候选，尚未发布；当前最新已发布版本仍为 `1.0.1`（2026-12-30 发布到 GitHub Releases、PyPI 与 npm）。1.0 起遵循语义化版本，破坏性变更只会在主版本发生，升级前请看 Release notes。
+- **Bambu LAN / PrusaLink 的真机验证**：Bambu LAN 已在 Bambu Lab A1 上完成「切片 → `gcode.3mf` 移交 → Bambu Connect 导入 → 发送打印机 → 物理打印」全链真机验证，动态流量校准与热床调平生效；A1 固件仍拒绝未经 Bambu Connect 的 LAN 直连启动（`0500-4003`），官方通道是 Bambu Connect 深链移交。`printer(action="probe_slots")` 对 Bambu 返回结构化不可用提示（不会崩溃，也不会清空手工配置的槽位表），`cancel` / `flow_calibrate` 未做真机验证；X1 / P1 未验证。PrusaLink 仍只有模拟测试。完成完整真机打印验证的硬件为 Snapmaker U1 与 Bambu Lab A1（经 Bambu Connect）。
+- **正式发行版**：`1.1.0` 已于 2027-01-03 发布到 GitHub Releases、PyPI 与 npm；上一版本为 `1.0.1`（2026-12-30）。1.0 起遵循语义化版本，破坏性变更只会在主版本发生，升级前请看 Release notes。
 
 ## 历史版本
 
 已发布版本使用独立 tag 与 GitHub Release，不覆盖、不移动；固定版本时用精确版本号安装。各版本发布说明归档在 [release-notes/](release-notes/README.md)。
 
-`1.1.0` 尚在发布候选阶段，未创建 tag，也未发布；以下为已发布版本。
-
 | 版本 | 发布 | 安装 | 说明 |
 | --- | --- | --- | --- |
+| 1.1.0 | 2027-01-03 | `print3d[cad]==1.1.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v1.1.0) |
 | 1.0.1 | 2026-12-30 | `print3d[cad]==1.0.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v1.0.1) |
 | 1.0.0 | 2026-12-30 | `print3d[cad]==1.0.0` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v1.0.0) |
 | 0.9.1 | 2026-12-22 | `print3d[cad]==0.9.1` | [Release](https://github.com/ThinkArtWork/Print3D/releases/tag/v0.9.1) |
