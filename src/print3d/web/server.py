@@ -113,6 +113,7 @@ class Dashboard:
         self._runtime: Runtime | None = None
         self._runtime_lock = threading.Lock()
         self._slice_opts_cache: tuple[float, dict[str, Any]] | None = None
+        self._slice_opts_refreshing = False
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -128,6 +129,10 @@ class Dashboard:
         self._server = _Server((host, port), _make_handler(self))
         self._thread = threading.Thread(target=self._server.serve_forever, name="print3d-dashboard", daemon=True)
         self._thread.start()
+        # Prime the slice-options cache so the first dialog click never waits
+        # for the (slow) slicer probes; failures leave the cache empty and the
+        # first request builds synchronously as before.
+        threading.Thread(target=self._warm_slice_options, name="print3d-slice-opts-warm", daemon=True).start()
         return self
 
     def wait(self) -> None:
@@ -233,11 +238,51 @@ class Dashboard:
         return {"formats": formats, "revision": target}
 
     def slice_options(self) -> dict[str, Any]:
-        """Ready slice targets, preset-derived defaults and option vocabularies (30 s cache)."""
+        """Ready slice targets, preset-derived defaults and option vocabularies.
+
+        Cached for ``_SLICE_OPTIONS_TTL_S``.  Past the TTL the last payload is
+        returned immediately while one background thread rebuilds it: the
+        rebuild probes every slicer binary (``--help`` subprocesses, roughly a
+        second in total and much slower while a slice job is running), and
+        that cost must never sit in front of the dashboard's slice dialog.
+        Only the very first call with no cached payload builds synchronously;
+        :meth:`start` warms the cache eagerly so even that first click is fast.
+        """
         with self._runtime_lock:
             cached = self._slice_opts_cache
-            if cached is not None and time.monotonic() - cached[0] < _SLICE_OPTIONS_TTL_S:
+            if cached is not None:
+                if time.monotonic() - cached[0] < _SLICE_OPTIONS_TTL_S:
+                    return cached[1]
+                if not self._slice_opts_refreshing:
+                    self._slice_opts_refreshing = True
+                    threading.Thread(
+                        target=self._refresh_slice_options,
+                        name="print3d-slice-opts-refresh",
+                        daemon=True,
+                    ).start()
                 return cached[1]
+        return self._build_slice_options()
+
+    def _refresh_slice_options(self) -> None:
+        """Rebuild the options cache in the background; failures keep the last payload."""
+        try:
+            self._build_slice_options()
+        except (Print3DError, OSError, ValueError):
+            pass  # stale payload keeps serving; the next request retries
+        finally:
+            with self._runtime_lock:
+                self._slice_opts_refreshing = False
+
+    def _warm_slice_options(self) -> None:
+        """Prime the options cache once at startup so the first dialog is instant."""
+        with self._runtime_lock:
+            if self._slice_opts_cache is not None:
+                return
+        with contextlib.suppress(Print3DError, OSError, ValueError):
+            self._build_slice_options()
+
+    def _build_slice_options(self) -> dict[str, Any]:
+        """Probe slicer binaries and preset files; slow, so keep it off the request path."""
         rt = self.runtime()
         capabilities = slice_dispatch(rt, "capabilities")
         raw_targets = [item for item in capabilities.get("targets") or [] if isinstance(item, dict)]
