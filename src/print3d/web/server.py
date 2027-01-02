@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 from xml.sax.saxutils import escape as xml_escape
 
+from .. import bambu_connect
 from ..assets import AssetStore, validate_asset_id
 from ..catalog import IMAGE_MIME
 from ..catalog_service import CatalogService
@@ -78,7 +79,7 @@ _SLICE_FIELDS = (
 )
 _PRINT_FIELDS = (
     "printer_id", "slice_id", "asset_id", "revision", "started", "flow_calibrate",
-    "filename", "error", "error_code", "duration_seconds", "finished_at",
+    "filename", "transport", "error", "error_code", "duration_seconds", "finished_at",
 )
 # The dashboard form offers the four concrete vendor protocols; the generic
 # ``http`` adapter stays config.json-only (its declarative endpoint table has
@@ -816,7 +817,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             elif path == "/api/slice/options":
                 self._respond(200, _JSON_TYPE, _json_bytes(self.dashboard.slice_options()), head_only=head_only)
             elif path == "/api/printers":
-                self._respond(200, _JSON_TYPE, _json_bytes({"ok": True, "printers": self.dashboard.printers()}), head_only=head_only)
+                self._respond(200, _JSON_TYPE, _json_bytes({
+                    "ok": True,
+                    "printers": self.dashboard.printers(),
+                    "bambu_connect_installed": bambu_connect.is_installed(),
+                }), head_only=head_only)
             elif path == "/api/printer-status":
                 printer_id = _query_first(query, "id")
                 if not printer_id:

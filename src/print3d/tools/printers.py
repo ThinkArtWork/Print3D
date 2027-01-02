@@ -13,13 +13,16 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from .. import bambu_connect
 from ..assets import AssetStore
+from ..bambu import build_3mf
 from ..config import (
     PrinterSettings,
     remove_printer,
     save_printer,
 )
 from ..errors import (
+    AdapterUnavailable,
     ConfigError,
     InvalidArgument,
     NotFound,
@@ -576,9 +579,16 @@ def _send_impl(
 
     ``force`` is the dashboard's explicit reprint: it skips the idempotency
     marker's "already submitted" answer so the same G-code can be sent again
-    on purpose.  The per-printer lock, the model/slot checks and the live
-    printer-state preflight still apply — a reprint never races another send
-    and never starts on a busy or unreachable printer.
+    on purpose.  The per-printer lock and the model/slot checks always apply;
+    the live printer-state preflight applies to direct upload/start adapters.
+
+    For ``bambu_lan`` printers the upload/start pair is replaced by a Bambu
+    Connect handoff: recent Bambu firmware refuses third-party direct start
+    commands, so the sliced 3MF is handed to the official forwarding app
+    instead.  Connect owns the printer's LAN session (and may hold its single
+    MQTT slot), so the handoff deliberately skips the direct-MQTT state
+    preflight — it is a local package-and-open-URL step, and Connect validates
+    the printer when the user imports.  The lock and job semantics still apply.
     """
     adapter: Any = None
     submitted = False
@@ -670,6 +680,17 @@ def _send_impl(
                 "printer has no filament-slot metadata; material/colour cannot be verified"
             )
         adapter = build_printer(entry, secrets=rt.secrets)
+        via_connect = (entry.adapter or "").lower() == "bambu_lan"
+        if via_connect and not bambu_connect.is_installed():
+            raise AdapterUnavailable(
+                f"Printer {printer_id} is a Bambu LAN printer; sending prints to it "
+                "requires the Bambu Connect forwarding app",
+                hint=(
+                    "Recent Bambu firmware refuses third-party direct start commands; "
+                    f"Bambu Connect is the official channel. Install it from {bambu_connect.WIKI_URL}, "
+                    "launch it once and log in, then send again."
+                ),
+            )
         gcode_sha256 = sha256_file(gcode)
         key = send_key(
             printer_id,
@@ -690,13 +711,20 @@ def _send_impl(
                 return _duplicate_send(printer_id, slice_id, prior, in_flight=True)
             raise
         try:
-            state = adapter.status()
-            if state.busy:
+            # The Connect handoff never talks to the printer from Print3D:
+            # Connect owns the LAN session and may hold the printer's single
+            # MQTT slot, so a direct status() here would only race it - and the
+            # TLS handshake can block for a long while when it does.  The
+            # handoff is a local package-and-open-URL step; Connect validates
+            # the printer when the user imports.  Other adapters keep the live
+            # busy/ready preflight.
+            state = None if via_connect else adapter.status()
+            if state is not None and state.busy:
                 raise InvalidArgument(
                     f"Printer {printer_id} is busy ({state.state})",
                     hint="Wait for it to finish, or call printer(action='cancel') first.",
                 )
-            if not state.ready:
+            if state is not None and not state.ready:
                 raise InvalidArgument(
                     f"Printer {printer_id} is not ready ({state.state})",
                     hint=(
@@ -744,14 +772,16 @@ def _send_impl(
                     )
                     # Second confirmation: the printer may have become busy
                     # between preflight and the worker actually running.
-                    current = adapter.status()
-                    if current.busy:
+                    # Skipped for the Connect handoff - Print3D holds no LAN
+                    # session there (see the preflight note above).
+                    current = None if via_connect else adapter.status()
+                    if current is not None and current.busy:
                         raise InvalidArgument(
                             f"Printer {printer_id} became busy ({current.state}) "
                             "before the upload started",
                             hint="Wait for it to finish, then send again.",
                         )
-                    if not current.ready:
+                    if current is not None and not current.ready:
                         raise InvalidArgument(
                             f"Printer {printer_id} is not ready ({current.state}) "
                             "before the upload started",
@@ -765,6 +795,30 @@ def _send_impl(
                     if flow_calibrate:
                         rt.store.set_progress(job_id, 0.1, message="enabling flow calibration")
                         adapter.set_flow_calibrate(True)
+                    if via_connect:
+                        # Fire-and-forget handoff: Connect (user logged in) owns
+                        # the transfer; Print3D cannot observe the print itself.
+                        rt.store.set_progress(job_id, 0.4, message="handing off to Bambu Connect")
+                        archive = build_3mf(gcode.read_bytes(), name=remote_name)
+                        target = store.directory(slice_id) / f"{slice_id}.gcode.3mf"
+                        target.write_bytes(archive)
+                        url = bambu_connect.handoff(target, name=remote_name)
+                        return {
+                            "printer_id": printer_id,
+                            "slice_id": slice_id,
+                            "filename": remote_name,
+                            "started": bool(start),
+                            "flow_calibrate": bool(flow_calibrate),
+                            "transport": "bambu_connect",
+                            "handoff_file": str(target),
+                            "handoff_url": url,
+                            "printer_state_before": state.to_dict() if state is not None else None,
+                            "slot_checks": slot_checks,
+                            "material_warnings": material_warnings,
+                            "bytes": gcode.stat().st_size,
+                            "sha256": gcode_sha256,
+                            "idempotency_key": key,
+                        }
                     rt.store.set_progress(job_id, 0.2, message="uploading G-code")
                     uploaded = adapter.upload(gcode, name=remote_name)
                     rt.store.set_progress(job_id, 0.7, message="starting print")
@@ -814,7 +868,7 @@ def _send_impl(
                 filename=remote_name,
                 started=bool(start),
                 flow_calibrate=bool(flow_calibrate),
-                printer_state=state.to_dict(),
+                printer_state=state.to_dict() if state is not None else None,
                 slot_checks=slot_checks,
                 material_warnings=material_warnings,
                 hint=f"{POLL_SUMMARY_HINT} This job is the upload/start result (job_id={job.id!r}).",

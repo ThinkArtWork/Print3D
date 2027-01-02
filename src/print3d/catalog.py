@@ -292,6 +292,7 @@ def _scan_prints(
                 "revision": info.get("revision"),
                 "started": bool(params.get("start")), "flow_calibrate": bool(params.get("flow_calibrate")),
                 "filename": _basename(result.get("filename")) or _basename(params.get("filename")),
+                "transport": _str(result.get("transport")),
                 "error": _error_text(error),
                 "error_code": _str(error.get("code")) if isinstance(error, dict) else None,
                 "duration_seconds": _num(record.get("duration_seconds")), "finished_at": finished,

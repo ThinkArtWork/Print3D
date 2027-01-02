@@ -18,12 +18,15 @@ unit tests only; a real Bambu printer was not available while writing it.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import ftplib
+import hashlib
 import io
 import json
 import math
 import random
+import re
 import socket
 import ssl
 import string
@@ -89,12 +92,18 @@ _CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8"?>
   <Default Extension="gcode" ContentType="text/x.gcode"/>
   <Default Extension="json" ContentType="application/json"/>
   <Default Extension="config" ContentType="text/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
 </Types>
 """
 
+#: Package relationships mirroring what Bambu Studio writes: the 3D model plus
+#: the plate thumbnail / cover thumbnails Connect's import page dereferences.
 _RELS = """<?xml version="1.0" encoding="UTF-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+  <Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>
+  <Relationship Target="/Metadata/plate_1.png" Id="rel-4" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-middle"/>
+  <Relationship Target="/Metadata/plate_1_small.png" Id="rel-5" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-small"/>
 </Relationships>
 """
 
@@ -114,32 +123,228 @@ _MODEL = """<?xml version="1.0" encoding="UTF-8"?>
 </model>
 """
 
-_SLICE_INFO = """<?xml version="1.0" encoding="UTF-8"?>
-<config>
-  <header>
-    <header_item key="X-BBL-Client-Type" value="slicer"/>
-  </header>
-  <plate>
-    <metadata key="index" value="1"/>
-    <metadata key="prediction" value="0"/>
-    <metadata key="weight" value="0"/>
-  </plate>
-</config>
+#: Placeholder plate thumbnail.  Bambu Connect's import parser reads
+#: ``thumbnail_file`` out of model_settings.config and dereferences it without a
+#: null guard, so the handoff 3MF must ship a real PNG there.  Print3D has no
+#: renderer in the send path, so a tiny neutral image is embedded instead.
+_THUMBNAIL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAChUlEQVR42u3dy42DMBAG4ORXCqEG+q+BGjimjD0gsbskGGPPe+xLpBw/"
+    "8fLMb83z/X4/xjpfGATl9dp+1nVdlmVw7Gue52mafq+gZVnmeR4uu85+ubz2fzejjS3zOtxM/55B0zSt65pc53CJHB/SmY0+db6/xXIafdU5fc1nMzrTKX0H5TEq6Fx8KGYwKutcf0nHNrrUqdpqRDWq0andi8UzqtS5sVmNZFSvc283H8Pols7tcod3o7s6LfUgv0YNOo0FM49GbTrtFUVfRs06XSVXL0Y9Or01aftGnToERXvLRv06NF0Nm0YkOmRtH2tGVDqUfTE7RoQ6xI1DC0a0OvSdVV0jch2W1rOWEYcOV29e3ohJhzG8IGnEp8Ob7pAxYtVhj79wG3HrSOSD+IwEdIQCVBxGMjpyCTNaIzEd0QgelZGkjnRGsd9IWEchxNljJK+jk3JtM1LRUYsB3zXS0tHMSdcbKeooB8lrjHR19JP2ZSN1HRNHEc6MLOhYOavxaWREx9Bhlr9GdnQef48i2DEydRxiHIfyA7TdWdZ6kDDYCzVlBJu9UDtGMNspNmIEy51iC0Yw3kdXN4L9PrquEVykDBSN4CVloGUERxkMFSP4ymDIG8FdQkXYCB4TKpJGcJrfETOC3/yOjBFcp5sEjOA63SRgBNc6AkbwrsNthAA6rEaIocNnhDA6TEaIpMNhhGA65EaIp0NrhJA6hEaIqkNlhMA6JEaIrdNvhPA6nUbIoNNjhCQ6zUbIo9NmhFQ6DUbIpnPXCAl1bhkhp069EdLqVBohs06NEZLrXBph6JSNMHTKRhg6ZaPXYdrGmM9yGDzy3IYfjdE1Z6NrnmM61DgO1bV+AHzQLUCtPqisAAAAAElFTkSuQmCC"
+)
+
+_NOZZLE_DIAMETER_RE = re.compile(r"^;\s*extruder_nozzle_diameter\s*=\s*([0-9.]+)", re.MULTILINE)
+_FILAMENT_COLOUR_RE = re.compile(r"^;\s*filament_colour\s*=\s*(#\w+)", re.MULTILINE)
+_FILAMENT_TYPE_RE = re.compile(r"^;\s*filament_type\s*=\s*(.+?)\s*$", re.MULTILINE)
+_VOLUME_TYPE_RE = re.compile(r"^;\s*extruder_nozzle_volume_type\s*=\s*(.+?)\s*$", re.MULTILINE)
+_FILAMENT_LENGTH_RE = re.compile(r"^;\s*total filament length \[mm\]\s*:\s*([0-9.]+)", re.MULTILINE)
+_MODEL_TIME_RE = re.compile(
+    r"^;\s*model printing time:\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?", re.MULTILINE
+)
+_TOTAL_LAYERS_RE = re.compile(r"^;\s*total layer number:\s*(\d+)", re.MULTILINE)
+#: Bambu Connect maps these strings to its volume-type enum (0 = standard flow).
+_VOLUME_TYPE_CODES = {"Standard": "0", "High Flow": "1", "TPU High Flow": "2"}
+
+
+def _gcode_slice_meta(gcode: bytes) -> dict[str, Any]:
+    """Parse nozzle/filament metadata out of a Bambu Studio G-code header.
+
+    Only feeds the handoff 3MF's config files; every field falls back to a safe
+    default, so a header-less G-code still yields a parseable package.
+    """
+    text = gcode[:200_000].decode("utf-8", errors="ignore")
+
+    def _search(pattern: re.Pattern[str], default: str) -> str:
+        match = pattern.search(text)
+        return match.group(1).strip() if match else default
+
+    try:
+        length_mm = float(_search(_FILAMENT_LENGTH_RE, "0"))
+    except ValueError:
+        length_mm = 0.0
+    # Bambu Studio's CLI writes weight 0.00 and a mislabelled volume, so derive
+    # grams from the (reliable) extruded length with PLA's density instead.
+    used_g = round(length_mm * math.pi * 0.875**2 / 1000 * 1.24, 2)
+    volume_type = _search(_VOLUME_TYPE_RE, "Standard")
+    prediction = 0
+    if (time_match := _MODEL_TIME_RE.search(text)) is not None:
+        hours, minutes, seconds = time_match.groups()
+        prediction = int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(seconds or 0)
+    return {
+        "nozzle_diameter": _search(_NOZZLE_DIAMETER_RE, "0.4"),
+        "filament_colour": _search(_FILAMENT_COLOUR_RE, "#000000"),
+        "filament_type": _search(_FILAMENT_TYPE_RE, "PLA"),
+        "volume_type": volume_type,
+        "volume_code": _VOLUME_TYPE_CODES.get(volume_type, "0"),
+        "used_m": f"{length_mm / 1000:.2f}",
+        "used_g": f"{used_g:.2f}",
+        "prediction": str(prediction),
+        "total_layers": _search(_TOTAL_LAYERS_RE, "100"),
+    }
+
+
+def _xml_escape(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _slice_info_config(meta: dict[str, Any], name: str) -> str:
+    """``Metadata/slice_info.config``: per-plate metadata + filament (XML).
+
+    Mirrors the field set Bambu Studio writes into a sliced project 3MF.  Bambu
+    Connect's renderer reads ``printer_model_id``/``weight``/``prediction`` off
+    this plate, and ``nozzle_diameters`` is split on commas — a missing key
+    white-screens the import page even when the config trio parses fine.
+    """
+    nozzle = f"{float(meta['nozzle_diameter']):.2f}"
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<config>\n"
+        "  <header>\n"
+        '    <header_item key="X-BBL-Client-Type" value="slicer"/>\n'
+        "  </header>\n"
+        "  <plate>\n"
+        '    <metadata key="index" value="1"/>\n'
+        '    <metadata key="extruder_type" value="0"/>\n'
+        f'    <metadata key="nozzle_volume_type" value="{meta["volume_code"]}"/>\n'
+        '    <metadata key="printer_model_id" value="N2S"/>\n'
+        f'    <metadata key="nozzle_diameters" value="{meta["nozzle_diameter"]}"/>\n'
+        '    <metadata key="timelapse_type" value="0"/>\n'
+        f'    <metadata key="prediction" value="{meta["prediction"]}"/>\n'
+        f'    <metadata key="weight" value="{meta["used_g"]}"/>\n'
+        '    <metadata key="pause_count" value="0"/>\n'
+        '    <metadata key="first_layer_time" value="0"/>\n'
+        '    <metadata key="outside" value="false"/>\n'
+        '    <metadata key="support_used" value="false"/>\n'
+        '    <metadata key="label_object_enabled" value="true"/>\n'
+        '    <metadata key="support_material_on_wipe_tower" value="false"/>\n'
+        '    <metadata key="enable_filament_dynamic_map" value="false"/>\n'
+        '    <metadata key="has_filament_switcher" value="false"/>\n'
+        '    <metadata key="multi_nozzle_diameter_mode" value="0"/>\n'
+        '    <metadata key="filament_maps" value="1"/>\n'
+        '    <metadata key="limit_filament_maps" value="0"/>\n'
+        f'    <object identify_id="1" name="{_xml_escape(name)}" skipped="false" />\n'
+        f'    <filament id="1" tray_info_idx="GFA00"'
+        f' type="{meta["filament_type"]}" color="{meta["filament_colour"]}"'
+        f' used_m="{meta["used_m"]}" used_g="{meta["used_g"]}"'
+        f' group_id="0" nozzle_diameter="{nozzle}" volume_type="{meta["volume_type"]}"'
+        ' used_for_object="true" used_for_support="false" directly_used="true"'
+        ' total_load_time="0.00" total_unload_time="0.00" />\n'
+        f'    <nozzle id="0" extruder_id="1" nozzle_diameter="{meta["nozzle_diameter"]}"'
+        f' volume_type="{meta["volume_type"]}"/>\n'
+        "    <layer_filament_lists>\n"
+        f'      <layer_filament_list filament_list="0" layer_ranges="0 {meta["total_layers"]}"/>\n'
+        "    </layer_filament_lists>\n"
+        "  </plate>\n"
+        "</config>\n"
+    )
+
+
+#: ``Metadata/model_settings.config``: Connect reads ``gcode_file`` (matched
+#: against the zip entry name), ``plater_id`` (its own spelling of plate id) and
+#: ``thumbnail_file`` out of each ``<plate>``; the other keys mirror what Bambu
+#: Studio writes so the page has a complete plate record.
+def _model_settings_config(name: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<config>\n"
+        "  <plate>\n"
+        '    <metadata key="plater_id" value="1"/>\n'
+        f'    <metadata key="plater_name" value="{_xml_escape(name)}"/>\n'
+        '    <metadata key="locked" value="false"/>\n'
+        '    <metadata key="filament_map_mode" value="Auto For Flush"/>\n'
+        '    <metadata key="filament_maps" value="1"/>\n'
+        '    <metadata key="filament_volume_maps" value="0"/>\n'
+        '    <metadata key="gcode_file" value="Metadata/plate_1.gcode"/>\n'
+        '    <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>\n'
+        '    <metadata key="thumbnail_no_light_file" value="Metadata/plate_no_light_1.png"/>\n'
+        '    <metadata key="top_file" value="Metadata/top_1.png"/>\n'
+        '    <metadata key="pick_file" value="Metadata/pick_1.png"/>\n'
+        "  </plate>\n"
+        "</config>\n"
+    )
+
+
+#: ``Metadata/_rels/model_settings.config.rels``: points at the gcode, like
+#: Bambu Studio writes for the sliced plate.
+_MODEL_SETTINGS_RELS = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/Metadata/plate_1.gcode" Id="rel-1" Type="http://schemas.bambulab.com/package/2021/gcode"/>
+</Relationships>
 """
+
+#: ``Metadata/filament_sequence.json``: single-filament plate -> empty sequences.
+_FILAMENT_SEQUENCE = (
+    '{"plate_1":{"nozzle_sequence":[],"optimal_assignment":[],"sequence":[]}}'
+)
+
+
+def _project_settings_config(meta: dict[str, Any]) -> str:
+    """``Metadata/project_settings.config``: JSON project settings.
+
+    Bambu Studio writes these values as arrays (``filament_ids: ["GFA00"]``) and
+    Connect's renderer calls ``.map()``/``.join()`` on them without guards, so
+    a bare string — or a missing key — white-screens the import page.  Values
+    follow the A1 / 0.4 mm / single-filament profile Bambu Studio emits.
+    """
+    nozzle = [meta["nozzle_diameter"]]
+    return json.dumps(
+        {
+            "filament_ids": ["GFA00"],
+            "nozzle_diameter": nozzle,
+            "printer_variant": meta["nozzle_diameter"],
+            "filament_type": [meta["filament_type"]],
+            "filament_colour": [meta["filament_colour"]],
+            "filament_colour_type": ["2"],
+            "filament_diameter": ["1.75"],
+            "filament_diameter_map": nozzle,
+            "extruder_colour": [meta["filament_colour"]],
+            "extruder_nozzle_diameter": nozzle,
+            "curr_bed_type": "Textured PEI Plate",
+            "print_compatible_printers": ["Bambu Lab A1 0.4 nozzle"],
+            "single_extruder_multi_material": "1",
+            "nozzle_temperature": ["220"],
+            "nozzle_temperature_initial_layer": ["220"],
+            "nozzle_temperature_range_high": ["240"],
+            "nozzle_temperature_range_low": ["190"],
+            "hot_plate_temp": ["65"],
+            "hot_plate_temp_initial_layer": ["65"],
+        }
+    )
 
 
 def build_3mf(gcode: bytes, *, name: str = "plate") -> bytes:
-    """Wrap sliced G-code in the minimal 3MF layout Bambu printers accept."""
+    """Wrap sliced G-code in the 3MF layout Bambu Connect's import-file accepts.
+
+    Connect's import parser — and the page it renders afterwards — expects the
+    full sliced-project layout Bambu Studio writes: the config trio, the plate
+    thumbnails referenced from model_settings, a filament-sequence file and an
+    md5 of the gcode.  A bare gcode package white-screens the import page: the
+    renderer dereferences missing keys (e.g. ``print_compatible_printers.map``)
+    with no guard.  Nozzle/filament values come from the G-code header.
+    """
     if not gcode:
         raise InvalidArgument("Cannot build a 3MF from empty G-code")
+    meta = _gcode_slice_meta(gcode)
+    md5 = hashlib.md5(gcode).hexdigest()
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
         archive.writestr("_rels/.rels", _RELS)
         archive.writestr("3D/3dmodel.model", _MODEL)
+        for png in (
+            "plate_1.png",
+            "plate_1_small.png",
+            "plate_no_light_1.png",
+            "top_1.png",
+            "pick_1.png",
+        ):
+            archive.writestr(f"Metadata/{png}", _THUMBNAIL_PNG)
+        archive.writestr("Metadata/plate_1.gcode.md5", md5)
         archive.writestr("Metadata/plate_1.gcode", gcode)
-        archive.writestr("Metadata/plate_1.json", json.dumps({"name": name, "index": 1}))
-        archive.writestr("Metadata/slice_info.config", _SLICE_INFO)
+        archive.writestr("Metadata/_rels/model_settings.config.rels", _MODEL_SETTINGS_RELS)
+        archive.writestr("Metadata/model_settings.config", _model_settings_config(name))
+        archive.writestr("Metadata/slice_info.config", _slice_info_config(meta, name))
+        archive.writestr("Metadata/filament_sequence.json", _FILAMENT_SEQUENCE)
+        archive.writestr("Metadata/project_settings.config", _project_settings_config(meta))
     return buffer.getvalue()
 
 
@@ -390,6 +595,23 @@ class BambuLanPrinter:
                 tls_insecure=self.tls_insecure,
             )
         return self.ftp
+
+    def close(self) -> None:
+        """Release the pooled MQTT/FTP clients.
+
+        ``_close_adapter`` looks this up dynamically; without it every
+        status() call would leak a connected paho client and its network
+        thread, which is enough to wedge a Bambu printer's lightweight MQTT
+        broker.
+        """
+        if self.mqtt is not None:
+            with contextlib.suppress(Exception):
+                self.mqtt.close()
+            self.mqtt = None
+        if self.ftp is not None:
+            with contextlib.suppress(Exception):
+                self.ftp.close()
+            self.ftp = None
 
     # -- adapter API ------------------------------------------------------
     def status(self) -> PrinterState:

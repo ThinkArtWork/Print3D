@@ -239,6 +239,7 @@ button.prn-row:hover{border-color:var(--border-strong)}
   font-size:12px;color:var(--text-2);background:var(--surface)}
 .prn-acts button:hover{color:var(--text);border-color:var(--accent)}
 .prn-acts button.danger:hover{color:var(--danger);border-color:var(--danger)}
+.prn-connect.warn{color:var(--warn)}
 .pstat{flex:none;font:10px var(--mono);padding:2px 8px;border-radius:99px;white-space:nowrap;
   border:1px solid var(--border-strong);color:var(--text-3)}
 .pstat.online{color:var(--ok);border-color:rgba(76,195,138,.45)}
@@ -398,6 +399,7 @@ const MESSAGES = {
     "field.sourceModel": "源模型", "field.revision": "版本", "field.target": "目标", "field.printer": "打印机",
     "field.material": "材料", "field.layerHeight": "层高", "field.infill": "填充", "field.duration": "耗时", "field.estimated": "预估",
     "field.slice": "切片", "field.started": "立即启动", "field.filename": "文件名", "field.finished": "结束", "field.time": "时间",
+    "field.transport": "传输方式",
     "common.yes": "是", "common.no": "否",
     "sec.overview": "概览", "sec.timeline": "版本时间线", "sec.provenance": "出处", "sec.error": "错误", "sec.related": "关联",
     "timeline.empty": "尚无版本", "prov.empty": "无出处记录", "prov.tool": "工具", "prov.session": "会话",
@@ -436,6 +438,8 @@ const MESSAGES = {
     "pm.brand.bambu_lan": "Bambu Lab（LAN）", "pm.brand.moonraker": "Klipper（Moonraker）",
     "pm.brand.octoprint": "OctoPrint", "pm.brand.prusalink": "PrusaLink",
     "pm.hint.bambu_lan": "需要序列号与 LAN 访问码（打印机「设置 > 设备」中可查看）。",
+    "pm.connect.ok": "已检测到 Bambu Connect，发送打印将经它转发到打印机。",
+    "pm.connect.missing": "未检测到 Bambu Connect：发送打印需经它转发，请先安装并登录（wiki.bambulab.com/zh/software/bambu-connect）。",
     "pm.hint.moonraker": "地址形如 http://<打印机IP>:7125；API Key 可选。",
     "pm.hint.octoprint": "地址形如 http://<打印机IP>；API Key 在 OctoPrint 设置中添加。",
     "pm.hint.prusalink": "填写 PrusaLink 地址与访问密码（用户名默认 maker）。",
@@ -444,6 +448,8 @@ const MESSAGES = {
     "print.noPrintersHint": "请先在「打印机管理」中添加打印机，并确认其在线。",
     "print.configure": "去配置打印机", "print.send": "发送打印", "print.sending": "发送中…",
     "print.reprint": "重新打印", "print.offlineWarn": "打印机 {id} 未连接或离线，请先连接打印机后再发送。",
+    "print.connectWarn": "该打印机需经 Bambu Connect 转发发送；未检测到安装，请先安装并登录 Bambu Connect 后再发送。",
+    "print.transportNote": "已移交 Bambu Connect · 待打印机执行",
     "print.doneNotice": "打印任务已提交到打印机 {id}", "job.printFallback": "打印{state}",
     "action.print": "打印", "action.reprint": "重新打印",
     "action.printTitle": "把该切片的 G-code 发送到已连接的打印机",
@@ -478,6 +484,7 @@ const MESSAGES = {
     "field.sourceModel": "Source Model", "field.revision": "Revision", "field.target": "Target", "field.printer": "Printer",
     "field.material": "Material", "field.layerHeight": "Layer Height", "field.infill": "Infill", "field.duration": "Duration", "field.estimated": "Estimated",
     "field.slice": "Slice", "field.started": "Start Now", "field.filename": "Filename", "field.finished": "Finished", "field.time": "Time",
+    "field.transport": "Transport",
     "common.yes": "Yes", "common.no": "No",
     "sec.overview": "Overview", "sec.timeline": "Revision Timeline", "sec.provenance": "Provenance", "sec.error": "Error", "sec.related": "Related",
     "timeline.empty": "No revisions yet", "prov.empty": "No provenance records", "prov.tool": "Tool", "prov.session": "Session",
@@ -516,6 +523,8 @@ const MESSAGES = {
     "pm.brand.bambu_lan": "Bambu Lab (LAN)", "pm.brand.moonraker": "Klipper (Moonraker)",
     "pm.brand.octoprint": "OctoPrint", "pm.brand.prusalink": "PrusaLink",
     "pm.hint.bambu_lan": "Needs the serial number and the LAN access code (Settings > Device on the printer).",
+    "pm.connect.ok": "Bambu Connect detected — sends are forwarded through it.",
+    "pm.connect.missing": "Bambu Connect not detected — sends are forwarded through it; install and log in first (wiki.bambulab.com/zh/software/bambu-connect).",
     "pm.hint.moonraker": "Address like http://<printer-ip>:7125; the API key is optional.",
     "pm.hint.octoprint": "Address like http://<printer-ip>; add the API key in OctoPrint settings.",
     "pm.hint.prusalink": "Fill in the PrusaLink address and access password (username defaults to maker).",
@@ -524,6 +533,8 @@ const MESSAGES = {
     "print.noPrintersHint": "Add a printer in Printer Management first and make sure it is online.",
     "print.configure": "Configure Printers", "print.send": "Send", "print.sending": "Sending…",
     "print.reprint": "Reprint", "print.offlineWarn": "Printer {id} is not connected or offline — connect it before sending.",
+    "print.connectWarn": "This printer sends through Bambu Connect, which was not detected — install and log in to Bambu Connect before sending.",
+    "print.transportNote": "Handed off to Bambu Connect — awaiting the printer",
     "print.doneNotice": "Print job submitted to printer {id}", "job.printFallback": "Print {state}",
     "action.print": "Print", "action.reprint": "Reprint",
     "action.printTitle": "Send this slice's G-code to a connected printer",
@@ -785,6 +796,9 @@ function infoRows(entity, meta, type) {
       [t("field.slice"), meta.slice_id || "—", 1], [t("field.started"), meta.started ? t("common.yes") : t("common.no")],
       [t("field.filename"), meta.filename || "—", 1], [t("field.duration"), fmtDuration(meta.duration_seconds), 1],
       [t("field.finished"), shortDate(meta.finished_at) || "—", 1]);
+    if (meta.transport === "bambu_connect") {
+      rows.push([t("field.transport"), t("print.transportNote")]);
+    }
   }
   return rows;
 }
@@ -1073,6 +1087,7 @@ const brandLabel = (adapter) => { const key = `pm.brand.${adapter}`; const s = t
 
 let printerModalOpen = false, printerFormEditing = null; // null = list; {} = add; object = edit
 let lastPrinters = [], printerStatusCache = {};          // id -> {checking:true} | {ok, state} | {ok:false}
+let bambuConnectInstalled = false;                       // server-reported: Bambu Connect available on this machine
 let printModalCtx = null, printSelected = null, printModalPrinters = [], printSendBusy = false;
 
 function closePrinterModal() {
@@ -1096,6 +1111,7 @@ async function renderPrinterModal() {
     const data = await fetchJSON("/api/printers");
     if (!printerModalOpen || printerFormEditing !== null) return;
     lastPrinters = data.printers || [];
+    bambuConnectInstalled = Boolean(data.bambu_connect_installed);
     renderPrinterList();
   } catch (err) {
     if (!printerModalOpen || printerFormEditing !== null) return;
@@ -1113,11 +1129,16 @@ function renderPrinterList() {
 function printerRowHTML(p) {
   const name = p.model || p.id;
   const sub = [brandLabel(p.adapter), p.base_url].filter(Boolean).join(" · ");
+  const connectNote = p.adapter === "bambu_lan"
+    ? (bambuConnectInstalled
+        ? `<span class="prn-connect"> · ${esc(t("pm.connect.ok"))}</span>`
+        : `<span class="prn-connect warn"> · ${esc(t("pm.connect.missing"))}</span>`)
+    : "";
   const badge = p.enabled
     ? `<span class="pstat ${statusCls(printerStatusCache[p.id])}" data-pstat="${esc(p.id)}">${esc(statusText(printerStatusCache[p.id]))}</span>`
     : `<span class="pstat" data-pstat="${esc(p.id)}">${esc(t("pm.status.disabled"))}</span>`;
   return `<div class="prn-row">`
-    + `<div class="prn-main"><div class="prn-name">${esc(name)}</div><div class="prn-sub">${esc(sub)}</div></div>`
+    + `<div class="prn-main"><div class="prn-name">${esc(name)}</div><div class="prn-sub">${esc(sub)}${connectNote}</div></div>`
     + badge
     + `<div class="prn-acts">`
     + `<button type="button" data-prn-action="check" data-id="${esc(p.id)}">${esc(t("pm.status.check"))}</button>`
@@ -1203,6 +1224,7 @@ function renderPrinterForm() {
     + `<span class="form-hint" id="pm-cred-hint"></span></div>`
     + `<label class="pm-enabled"><input id="pm-enabled" type="checkbox"${editing.enabled === false ? "" : " checked"}> <span data-i18n="pm.enabled">${esc(t("pm.enabled"))}</span></label>`
     + `<div class="form-hint" id="pm-brand-hint"></div>`
+    + `<div class="form-hint" id="pm-connect-wrap" hidden></div>`
     + `<div class="pm-foot"><button class="btn-ghost" type="button" id="pm-cancel">${esc(t("action.cancel"))}</button>`
     + `<button class="btn-primary" type="submit" id="pm-save">${esc(t("pm.save"))}</button></div>`
     + `</form>`;
@@ -1217,6 +1239,13 @@ function updatePrinterFormUI() {
   const editing = printerFormEditing || {};
   $("#pm-serial-wrap").hidden = adapter !== "bambu_lan";
   $("#pm-username-wrap").hidden = adapter !== "prusalink";
+  const connectWrap = $("#pm-connect-wrap");
+  const isBambu = adapter === "bambu_lan";
+  connectWrap.hidden = !isBambu;
+  if (isBambu) {
+    connectWrap.textContent = bambuConnectInstalled ? t("pm.connect.ok") : t("pm.connect.missing");
+    connectWrap.className = bambuConnectInstalled ? "form-hint" : "form-warn";
+  }
   const hintKey = `pm.hint.${adapter}`;
   const hintText = t(hintKey);
   $("#pm-brand-hint").textContent = hintText === hintKey ? "" : hintText;
@@ -1287,6 +1316,7 @@ async function openPrintModal(ctx) {
   try {
     const data = await fetchJSON("/api/printers");
     if (!printModalCtx) return;
+    bambuConnectInstalled = Boolean(data.bambu_connect_installed);
     printModalPrinters = (data.printers || []).filter((p) => p.enabled);
     renderPrintModal();
   } catch (err) {
@@ -1325,11 +1355,15 @@ function updatePrintSendState() {
   if (!chosen) { btn.disabled = true; if (warn) warn.hidden = true; return; }
   const st = printerStatusCache[chosen.id];
   const knownOffline = Boolean(st) && !st.checking && !st.ok;
-  // Unknown/checking stays sendable: the server preflight re-checks live state.
-  btn.disabled = false;
+  // Bambu printers send through Bambu Connect; without it the server refuses
+  // the job, so disable the button and say why.  Unknown/checking status stays
+  // sendable: the server preflight re-checks live state.
+  const connectMissing = chosen.adapter === "bambu_lan" && !bambuConnectInstalled;
+  btn.disabled = connectMissing;
   if (warn) {
-    warn.hidden = !knownOffline;
-    if (knownOffline) warn.textContent = t("print.offlineWarn", { id: chosen.id });
+    warn.hidden = !(knownOffline || connectMissing);
+    if (connectMissing) warn.textContent = t("print.connectWarn");
+    else if (knownOffline) warn.textContent = t("print.offlineWarn", { id: chosen.id });
   }
 }
 async function submitPrint() {
